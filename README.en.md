@@ -6,152 +6,117 @@
 [![Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?include_prereleases&label=release)](https://github.com/bdpqlhk/CC-Flash/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-**License: [MIT](LICENSE)** · Contribute: [Contributing Guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+**CC Flash** is an open-source LAN file transfer tool: start the local service on your computer, then open the address or scan the QR code from a phone, tablet, or another computer. **No login, no cloud, no receiver install required** — speed is whatever your local network can do.
 
-Turn your computer into a server with one click — phones on the same Wi-Fi scan a QR code and start transferring. Share files and messages between phones, tablets, and PCs via the browser: **no login, no internet, no setup**. Speed is whatever your router can do.
-
-
+Tech stack: **Tauri 2 + Rust (axum) + Vue 3 + Vite**.
 
 ![CC Flash desktop](docs/assets/screenshot-desktop.png)
 
-Built with **Tauri 2 + Rust (axum) + Vue 3 + Vite** (current app version **1.3.0**, tag **v1.3.0**, with the 2026-11-28 to 11-30 fixes, unified branding/installer, three-round self-test, three-pass slimming and open-source preparation; these changes remain in the working tree and are not tagged yet — tag v1.3.0 is still the 2026-11-27 code; Rust unit tests: **56**). The frontend JS entry is **339,015 B**, plus a 23,123 B intro chunk and a 24,066 B QR chunk loaded on demand, CSS **166,509 B**, `dist` **606,596 B** total; the Rust release binary is **4,184,816 B** (strip + fat LTO + opt-level=z + panic=abort, HTTP/1.1 only); the macOS app is **4,313,176 B** and the installer DMG is **2,610,792 B** (local unsigned UDBZ). The Windows installer uses the WebView2 **bootstrapper** (smallest; the runtime is downloaded when missing, and Windows 10/11 usually ships it), Android keeps only Chinese/English resources, uses optimized launcher icons and ships a single arm64-v8a APK; macOS arm64/Intel dmg files are about **2.4–2.7 MiB** (custom installer window; use CI Release artifacts for exact sizes) (local unsigned builds use bzip2 UDBZ compression; signed/notarized assets come from CI).
+## Highlights
 
-## Features
+- **Conversational transfer** — files and messages share one timeline. Uploads appear as file cards with live progress, cancel, retry, batch groups, Markdown messages, and unread state.
+- **File handling** — drag & drop / click / paste / whole-folder upload, large-file streaming, never overwrite same-name files, and Range-resume downloads.
+- **Nearby devices** — automatically discover other CC Flash nodes on the same Wi-Fi, send directly, multi-select, or use manual `IP:port` sending.
+- **Desktop floating QR** — an edge-docked QR dot for instant browser access, with multi-monitor support, edge snapping, and service-state hints.
+- **Shared clipboard** — optionally sync the system clipboard, or send text to a specific device from the Send panel.
+- **Consistent everywhere** — macOS / Windows / Android apps plus desktop and mobile browsers, all sharing the same timeline and interaction model.
+- **Secure by default** — optional 6-digit access token, one-time share links, public-source rejection, a full CSP, and concurrency quotas.
+- **Updates & feedback** — built-in update checks; the desktop top bar opens the feedback form directly.
 
-- 💬 **Conversational transfer (one entry: "Transfer")** — files and messages share one timeline: uploads appear as **file cards** (waiting / uploading / done / failed, live progress + speed, cancel / retry), and batch uploads collapse into a **file group**. Text stays as bubbles with nicknames, avatars, **Markdown** (headings / lists / quotes / dividers / code blocks / inline code / bold / italic / strikethrough / links), **multi-line input** (desktop: Enter sends, Shift+Enter adds a line; mobile: Enter adds a line, tap Send), unread, and a **200,000-character** per-message cap (Unicode-counted, live counter, send blocked with a clear warning when exceeded). The full shared-file list lives in a **right drawer (340–400px, larger type, full-width pager footer) / mobile App Files page** with sort, pagination, select-all, bulk delete, open / copy / download / share; thumbnails and the "Preview" button open the in-app preview directly
-- 📁 **File capabilities** — drag & drop / click / `Ctrl+V` / whole-folder upload (structure preserved), large files as a **single whole-file streaming request** (streaming to disk, zero memory bloat; failed / timed-out / stopped uploads roll back the partial file), **screen keep-alive during upload** (3-slot client queue + stalled-connection watchdog; server-side upload / download / WebSocket gates of 16 / 32 / 64), same-name files **never overwritten** (auto `file(1).zip`), Range-resume downloads (including `bytes=-N` suffix ranges) and full Unicode filenames; uploads must carry `X-File-Size` or `Content-Length` (the server uses it for completeness checks; missing size returns 411)
-- 🔍 **In-app file preview** — images / PDF / text (txt/md/log/csv) / audio and video open full-screen from a thumbnail or the "Preview" button; the top-right "Close" button or Esc returns to the chat. Office documents and archives still need to be downloaded; html/svg/xml are never opened inline as web pages
-- 💠 **Floating scan orb** — an always-on-top transparent breathing dot docked half-hidden at the screen edge (default: left middle, **position persisted across restarts**), coral breathing ring + viewfinder CC badge; dwell the pointer on it for 1.5s to preview the "Scan with browser" card, leave to collapse; **a breathing ring means the service is running, a still ring means stopped**; a green dot (grouped with the ring, scaling together) flags new files / messages (hidden & cleared while the main window is open); drag it and it snaps to the nearest edge — **multi-monitor ready**: it docks to whichever display you drop it on, remembers that display too, places correctly under Windows mixed DPI, and comes back there after restart — the only off switch lives in Settings
-- 📣 **Feedback entry** — a “Feedback” button in the desktop top bar (same row as copy link / QR code / browser) opens the third-party collection form in the system browser; the URL is a single constant, `FEEDBACK_URL` in `src/config.js`, currently pointing at the WJX feedback form (`https://v.wjx.cn/vm/eBZmaIy.aspx`).
-- 🧰 **Desktop polish (v1.2.9)** — tray “Copy access address”; local file search by name/uploader with instant filtering and counts; drag files onto the floating orb to upload straight into local sharing with progress; the orb right-click now opens a native two-item menu (open share folder / copy address — the old four-item menu is gone); Settings exports a diagnostics ZIP (version / redacted config / logs / `pref-pet-dbg-*`, no chats or access token); the service log page exports the full `.log`.
-- 🛡 **v1.2.9 review fixes** — executable/script files are never launched from the app (reveal in folder instead); orb imports use a hidden temp file + size check + fsync + atomic promotion; diagnostic logs redact chat/file events, IPs and share paths; PIN enabled-marker write failures fail closed; fixed global file paste, direct-send target switching, send-failure drafts, hidden search selections, remote file-card clearing, focus marking unread messages as read, and mobile file multi-select.
-- 🧪 **2026-11-29 wrap-up re-review (6th full three-pass)** — full read of ~24k lines (backend / frontend / platform / release pipeline) plus line-by-line verification and a six-platform adversarial matrix; no new P0/P1 found and all 20 fixes from the earlier two rounds verified; fixed the narrow chat high-water-mark persistence race (pending flag released only after the write is confirmed, so the on-disk value is always ≥ the newest id), tightened the served-page CSP (`connect-src` no longer allows arbitrary `ws:`/`wss:` hosts — same-origin WebSockets match via the CSP3 http→ws upgrade rule), added per-source concurrency limits (2) to the upload progress / status / cancel endpoints on top of the global gate, made consumed-ticket eviction reclaim the earliest-expiring record (same policy as share tickets), and aligned the frontend executable-blocklist with the backend (21 extra extensions such as macro documents, disk images, CHM and RTF now open via "reveal in folder").
-- 🧪 **2026-11-29 third full review** — LAN PIN tarpit (1/2/5s) against source-address rotation; chat/file/clipboard snapshots and save sequence numbers now share one critical section plus a synchronous flush on stop/exit (no lost last message or resurrected deleted message); deleting a message invalidates cached quote HTML; share-ticket page prefetch is throttled to intent/open/page-change with a 5s gate and paused during uploads, with per-issuer caps; upload long-name checks run before creating directories and early exits prune empty dirs, while the integrity marker is created in one blocking task (no unmarked 0-byte file); toggling the access token no longer aborts in-flight uploads; download total cap raised to 24h and PIN-protected links can resume; >5000 files shows an explicit banner; Android opens links via the opener Intent and stops its foreground service on task removal; Windows IPv6 discovery uses interface indexes; TOFU migration window is 90s; file cards use sender_id; manual text sends are idempotent and cancel no longer sends the first file; the chat id high-water mark is persisted so deleting the max id and restarting never reuses it.
-- 🔐 **2026-11-26 second full review** — discovery identity now uses a persisted TOFU binding and rejects empty-token `bye`, making it much harder for a LAN peer to squat a device id and receive another device's files/messages; multi-target direct sends keep the draft and failed targets instead of clearing or silently skipping them, and 400/413/500/507 now surface the real reason; every clipboard publish path is gated by the auto-sync switch; chat gained a `clientId` and upload gained `X-Upload-Id` plus `/api/upload_status`, so retries after a lost response no longer duplicate messages/files; WebSocket, file-list and upload-metadata endpoints have per-source quotas, the body gate aggregates IPv6 by /64, and the upload slow-rate threshold is now 128KB/60s; corrupt file history is kept as `.bad`, Windows atomic writes keep a backup instead of deleting the only copy, and the import fallback uses `create_new` + copy; dropping onto the file drawer always uploads locally, manual-send folders are recursed, failed uploads no longer hide same-name remote cards; Android shows a local-network permission denial hint, downloads include an ASCII filename fallback, and unsigned prereleases now appear in update checks with a risk warning.
-- 🖥 **Service center** — start/stop, port, disk space at a glance; **loguru-style structured logs** (color-coded levels / source file:line / auto-follow), issues spotted at a glance
-- 📱 **Four surfaces, one conversation** — desktop shell (sidebar + file drawer + tray/pet; the title sits on the left while running status + address + copy / QR / browser buttons form one group on the top right, the address field sizes to its content, and the group wraps on narrow screens) / desktop browser (top bar + drawer) / mobile browser (single column + original chat page; no bottom tabs, discovery or settings) / mobile app (**standalone node**: local file service + chat, discoverable by peers on the same Wi-Fi); the same timeline and components everywhere. Desktop runs on macOS 11+ / Windows / Linux (Linux builds from source); mobile ships an Android APK, while iOS has no installer — open the desktop address in Safari. WeChat's built-in browser shows an "open in browser" hint. The mobile app always listens on the LAN and auto-generates a local access token (can be turned off in Settings after a risk confirmation); Android keeps the process alive with a foreground service
-- 📱 **Message workspace (devices merged into Send)** — on desktop, the Send page has a Snapdrop-style left rail (local identity card + radar + nearby list with online / busy / last-seen states); tapping a device selects it as the send target (multi-select is supported for sending to several at once), switches the composer to direct send and appends a local receipt to the timeline. The mobile App has four tabs (Send / Devices / Files / Settings): the Send page is chat + direct send, Devices is the radar + device list + manual send, Files is the shared-file manifest (Send / Devices / Files follow the dir-2 signal-console design: TARGET/UDP/MANIFEST readout headers, ticked dial, RSSI rows, numbered manifest with progress bars, square composer and amber send key), Settings (dir-5) holds the access-token switch / clipboard sync / local token / appearance. On narrow desktop windows, a compact “Devices” button on the left of the chat header opens a full-page vertical device panel (chat list/composer hidden, no modal); selecting a device returns to the chat, while wide desktop keeps the 200px rail. A legend at the bottom of the radar module explains online / busy / offline dots. Chat, files and shared clipboard stay on one timeline; the device rail can be collapsed/reopened, the nearby section has its own scan button, and a clock button at the top-right of the local identity card opens the transfer-history dialog; tapping a device only selects the target (no auto-opened panel); the Manual Send entry opens the IP:port/folder/text panel, and in multi-select mode messages and dropped files are sent to every selected device in turn; send failures and the peer pairing dialog appear above the panel, and uploads from the mobile Files page always go to the local share instead of reusing the Send-page target; file transfer events are persisted by the local service (`file-history.json`, last 200) so sent files remain in the chat timeline after a browser refresh or app restart; mobile/desktop browsers keep the original no-discovery chat page. The sidebar is 176px, the device rail 200px and the file drawer 320–380px; at 981–1180px the drawer becomes an overlay with a backdrop
-- 📋 **Shared clipboard (per local service, opt-in)** — system-clipboard auto-sync is **off by default**; enable "System clipboard auto-sync" in CC Settings. Once enabled, an App writes its local clipboard into **its own service's** shared slot while visible and applies slot changes back to the local clipboard; browsers opening the same computer/phone address share that slot (copy on the computer → paste in a phone browser; with auto-sync enabled, paste in a phone-browser chat composer → back to the computer). **The desktop App and mobile App are independent nodes and do not auto-connect**: send text across Apps with the Send panel's Clipboard tab. All text (including tokens/verification codes) is synced; there is no content filter. Browsers on `http://LAN-IP` cannot read/write the system clipboard programmatically: tapping Paste fills the composer from the shared slot, and only text pasted into the **chat composer** is pushed back, and only while auto-sync is enabled; with it off, paste merely fills the composer. 20k char cap, text only
-- 📲 **PWA** — installable on `https` or `localhost` (manifest + service-worker offline shell + update prompt). `http://LAN-IP` is not a secure context, so browsers disable service workers and installation there; in that case the UI gives platform-specific "add to home screen" guidance (iOS Safari included)
-- 📡 **Nearby devices** — CC Flash nodes on the same Wi-Fi discover each other over UDP multicast (IPv4 `239.255.42.99:53318` + IPv6 link-local `ff02::ccf1:53318`) plus broadcast, with **per-interface multicast egress** (Wi-Fi + VPN/virtual adapters no longer pick the wrong interface), a 3s announcement loop, an immediate active probe on start/manual refresh, 30s TTL, a bye packet on graceful stop, instant `devices:presence` with server-computed `online` (12s grace), presence on every valid announce merged to at most once per second (trailing guaranteed) plus a 3s full-snapshot fallback, 3s unicast announces / 5s unicast probes to known peers, a 3s polling fallback and a 53318-53321 port fallback; unicast replies to senders let asymmetric AP isolation converge; the radar itself is clickable to run an active scan, while tapping a device dot selects that send target; recently seen peer addresses are cached and receive unicast heartbeats/probes when multicast is filtered; a full /24 sweep only runs on an explicit user scan, and the empty state gives macOS/Windows network-permission guidance; online/busy/last-seen state and favourites pinned. **Discovery runs only in the desktop and mobile Apps**; browsers no longer call `/api/devices` or `/api/hello` and are intentionally excluded (no more "tappable but unreachable" entries). Android holds a MulticastLock; the client only allows delivery to private LAN addresses. **Browsers no longer expose a cross-device direct-send UI** (cross-origin HTTP would be blocked by the page CSP); the server still only allows delivery-style POSTs from a malicious cross-origin page and rejects reads/deletes/share-ticket creation. Desktop/mobile app shells can direct-send; if the target has enabled the access token, enter its pairing code (remembered by stable device id). If devices don't appear: check that both sides report “LAN visible” in Diagnostics; allow macOS Local Network permission and Windows Firewall UDP 53318-53321 on private networks; both machines must be on the same Wi-Fi/subnet (guest networks, AP isolation and wired/wireless subnets block discovery; VPN/Tailscale interfaces are intentionally skipped). In the desktop/mobile app, Diagnostics can send a manual unicast probe to the peer IP; if that still fails, use Manual Send with IP:port over TCP to bypass multicast/broadcast filtering.
-- 🗂 **Native folder picker** — click "Choose" next to the share directory and pick with the OS dialog
-- 🎨 **Theme system** — Light / Dark / Follow-system modes (auto-switches with OS appearance) × **6 color schemes** (**Obsidian Gold**, Deep Space Blue, Graphite Rose, Forest Mint, Dark Purple, Ink Amber); Obsidian Gold dark is the default; switches apply instantly, and desktop chat bubbles follow the theme
-- 🛡 **Security hardening** — double path-traversal protection; on Windows, delete/download reject trailing-dot/space/ADS aliases and re-derive in-flight/marker checks from the canonical path; browser cross-origin guard (DNS rebinding / CSRF; Host limited to IP/localhost; control endpoints additionally reject `Sec-Fetch-Site: cross-site` so `<a ping>` cannot stop the service or wipe logs); XSS escaping in chat; `nosniff / SAMEORIGIN` plus a **full script-src CSP** on served pages; disk-space pre-check with a 256 MB reserve; optional **access token** (6-digit CSPRNG pairing code with per-IP exponential backoff, a global failure budget for public sources, and a **LAN-wide tarpit** that adds 1/2/5s delays after cumulative failures to defeat source-address rotation; HTTP requests carry the code in a header (the WebSocket handshake uses a query parameter because browsers cannot set custom headers); a separate enabled marker is persisted so a temporarily unreadable/missing code fails closed and an explicit disable stays disabled; codes are written atomically); shared links carry a **one-time ticket** (12-hex-char token bound to file size/ETag, 10-minute expiry, burned on first download; invalidated when the file is deleted or replaced; capped at 256 per issuer, oldest-expiring evicted instead of returning 503; resumable with `bytes=N-` when an access token is enabled); thumbnails/previews use a short-lived media-session token (10 min, bound to the source IP, reusable for HEAD/GET/Range), so the long-lived PIN never appears in `<img>/<video>/<iframe>` URLs; download responses send `Referrer-Policy: no-referrer`; ticket/file-fingerprint checks and upload directory probes run on `spawn_blocking`; upload / download / WebSocket gates (16 / 32 / 64) plus **per-source quotas** (4 uploads / 8 downloads / 2 upload-metadata queries, IPv6 per /64) and a **45s download idle timeout**; audit logs reserve 200 entries for warnings and gate successful transfer logs per source; chat/clipboard persistence runs on a blocking worker; deletes never follow symlinks; discovery `bye` packets must echo the per-process announce token (raises the bar against blind eviction); **clipboard auto-sync is off by default**; the desktop **always listens on the LAN** (no switch in CC Settings), and the mobile app **also always listens on the LAN and auto-generates a local access token** (peers need the pairing code; other apps on the same phone cannot connect unless the user explicitly disables the token in Settings after a risk confirmation)
-- 🔄 **Update checker** — automatic and manual checks both see prereleases, but the dialog clearly labels them “unsigned/prerelease, may trigger Gatekeeper/SmartScreen” and lets the user decide; a fully unsigned release no longer makes updates silently disappear. Unsigned releases remain prerelease and CI writes the macOS right-click / Windows SmartScreen instructions into the release body.
-- 📘 **In-app tour** — sidebar "ⓘ Intro" opens a full-screen walkthrough (features / 3-step guide / tech / FAQ)
-- 🖥 **Tray & single-instance** — closing the window keeps the service running; dock icon, tray click, or relaunching all re-focus the same window
-- ⏱ **Optional autostart** — off by default; enable in Settings to start silently in the background at login
-- ⚙️ **Centralized config** — backend is the single source of truth; runtime params are pushed to all clients
-- 🚀 **CI releases** — push a `v*` tag (four-part `vX.Y.Z.W` tags are supported; the fourth part is a build number); two per-arch macOS dmg files, one Windows exe and one Android arm64-v8a APK are published automatically. CI validates the tag against `Cargo.toml`, `package.json`, `config.js` and the Android `versionCode`, and installs dependencies with `npm ci`
+## Platform Support
+
+| Platform | Support |
+|---|---|
+| macOS 11+ | App, Apple Silicon / Intel builds |
+| Windows 10/11 | App, x64 NSIS installer |
+| Android 7.0+ | App, single arm64-v8a APK |
+| iOS / iPadOS | Open the desktop address in Safari; no app package |
+| Linux | Build from source |
+| Desktop / mobile browser | Open the desktop address; no install required |
 
 ## Quick Start
 
-### Users
+### Install
 
-Grab your installer from the [Releases page](https://github.com/bdpqlhk/CC-Flash/releases):
+Download the latest build from [Releases](https://github.com/bdpqlhk/CC-Flash/releases):
 
-- **macOS**: pick the `.dmg` for your chip — `_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel) — drag into Applications
-- **Windows**: `.exe` installer
-- **Android**: a single `arm64-v8a` APK covers mainstream 64-bit phones (Android 7.0+, minSdk 24); x86 and 32-bit splits are no longer published
-- **Linux**: build from source (`npm run tauri build`); CI does not publish Linux installers yet
+- **macOS**: choose `_aarch64.dmg` for Apple Silicon or `_x64.dmg` for Intel, then drag it into Applications.
+- **Windows**: download `_x64-setup.exe`.
+- **Android**: download the `arm64-v8a` APK (Android 7.0+, mainstream 64-bit devices).
+- **iOS**: open the desktop address in Safari.
+- **Linux**: build from source with the [build guide](docs/BUILDING.md).
 
-Launch the app — the service starts automatically (default port `1688`, auto-increments if taken). Scan the QR code or type the address on your phone. There is one "Transfer" entry: uploaded files appear as cards in the conversation, and the full shared-file list lives in the right drawer (340–400px) or the mobile App Files tab; thumbnails and the "Preview" button open the in-app preview. The Android app runs as an independent LAN node with an auto-generated pairing code and is discoverable by peers on the same Wi-Fi.
+> macOS / Windows builds are currently unsigned: on macOS, right-click → Open the first time; on Windows, choose “More info → Run anyway” if SmartScreen appears.
 
-### Developers
+### Three steps
+
+1. Open CC Flash; the local service starts automatically (default port `1688`, auto-increments if taken).
+2. Scan the QR code, or enter the address shown in the window on your phone or tablet.
+3. Drop files or type a message; the other device downloads or previews it directly in the browser.
+
+Guides (Chinese): [step-by-step guide](docs/guides/保姆级使用说明.html) · [visual guide](docs/site/软件使用说明.html) · [FAQ](docs/FAQ.md)
+
+## Build from Source
 
 ```bash
-# Prerequisites: Rust 1.77+, Node.js 18+; macOS needs Xcode CLT, Windows needs MSVC Build Tools + the WebView2 runtime (usually preinstalled on Windows 10/11)
-npm install
+# Prerequisites: Rust 1.77+, Node.js 18+; macOS needs Xcode CLT, Windows needs MSVC Build Tools + WebView2
+npm ci
 npm run tauri dev      # dev mode: frontend HMR + incremental Rust builds
-npm run check          # fast Rust sanity check
-npm test               # Rust unit tests (same as CI, 56 tests; single-threaded to avoid the shared upload gate returning 503)
-npm run tauri build    # release build: produces .app / .dmg / .exe
+npm run tauri build    # release build: .app / .dmg / .exe, etc.
 ```
 
-## Project Layout
-
-```
-├── index.html / vite.config.js     # Vue 3 + Vite frontend
-├── src/
-│   ├── App.vue                     # all UI + interaction logic
-│   ├── config.js                   # frontend config center (polling, thresholds, copy…)
-│   ├── update.js                   # release checker (GitHub Releases list, stable + prerelease in results with unsigned-risk dialog + semver compare)
-│   ├── style.css                   # theme tokens + all styles (6 color schemes × light/dark)
-│   ├── pet-activity.js             # floating-orb activity state
-│   ├── main.js
-│   └── assets/                     # embedded static assets
-├── docs/                           # design / tech / user guides (Chinese)
-├── scripts/                        # release.sh one-shot publishing
-├── .github/workflows/              # tag-triggered tri-platform CI
-└── src-tauri/
-    ├── Cargo.toml                  # single source of truth for the version
-    ├── tauri.conf.json             # window hidden by default (no autostart flash)
-    ├── capabilities/desktop.json   # desktop-only plugin permissions (autostart)
-    ├── gen/android/                # Android project (checked in; release signing via CI env)
-    └── src/
-        ├── main.rs
-        ├── lib.rs                  # Tauri shell: tray / close-to-tray / autostart
-        ├── config.rs               # Rust config center (pushed to frontend via API)
-        └── server.rs               # axum LAN service: files / chat / logs / control
-```
-
-## Configuration
-
-- **Backend** (`src-tauri/src/config.rs`) — port + fallback range, chat retention, length limits, log capacity, share directory: the single source of truth;
-- **Push mechanism** — `GET /api/info` and the desktop status command both carry `version` and `config`; web clients follow automatically — tweak Rust config, restart the service, no frontend rebuild;
-- **Frontend** (`src/config.js`) — pure UI behavior only (polling fallbacks, page size, copy templates, storage keys);
-- **Version** — edit only `src-tauri/Cargo.toml` by hand; `release.sh` automatically syncs the `src/config.js` fallback, `package.json`, and the Android `versionCode`; desktop display, update check, and API all read the same value.
-
-## Releasing (maintainers)
+Tests and releases:
 
 ```bash
-./scripts/release.sh 1.2.2.1 "feat: release notes"
+npm test               # Rust unit tests (same as CI)
+npm run check          # cargo check
+./scripts/release.sh X.Y.Z.W "release notes"   # maintainers
 ```
 
-Versions may be `X.Y.Z` or four-part `X.Y.Z.W`: **the git tag uses all four parts (e.g. `v1.2.2.1`)**, where the fourth part is a build number within the same app version; the app version (Cargo.toml / installers) uses the first three (`1.2.2`). CI validates the first three tag parts against `Cargo.toml`, and also checks `package.json`, the `config.js` fallback and the Android `versionCode`. `release.sh` computes the Android `versionCode` as `major×10^7 + minor×10^5 + patch×10^2 + build` (capped at 2.1e9), so rebuilds of the same version can upgrade in place. **Delivered filenames always use the full four-part version** (e.g. `CC-Flash_1.2.2.1_aarch64.dmg`, `CC-Flash_1.2.2.1_x64-setup.exe`, `CC-Flash-v1.2.2.1-android-arm64-v8a.apk`), and Android's `versionName` is synced to that version (no longer the template default `1.0`), so the installer shows the real build number. When `tauri.properties` is absent, `versionCode` falls back to `tauri.conf.json > bundle > android > versionCode` instead of the template default `1`.
-
-The script bumps the version (Cargo.toml is the source of truth), syncs the fallback version / `package.json` / Android `versionCode`, commits, tags, pushes — CI builds all three platforms and attaches artifacts to the Release.
-
-Android signing: all four `ANDROID_KEYSTORE_*` secrets are required for **release signing** (stable cert → in-place upgrades, a single arm64-v8a APK). If any is missing, CI **fails** — a debug-signed APK must never reach a public release (debuggable, different cert every build, cannot upgrade in place). Releases use an **all-green publish policy**: artifacts upload as a draft first, and the Release goes live only after both desktop and Android jobs succeed; the Android job also verifies the Release is still a draft, so re-running an already-published tag cannot replace live assets. R8 keeps `SourceFile,LineNumberTable` and the app package, and Gradle's NDK version follows `NDK_HOME` to match the Rust build. Optional signing/notarization is wired through `APPLE_*` and `WINDOWS_CERTIFICATE*` secrets; macOS signs/notarizes when configured (stapler is skipped with a warning if notarization credentials are incomplete), and Windows imports the PFX and passes `bundle.windows.certificateThumbprint` to Tauri. When signing is incomplete, the release is published but marked prerelease; the in-app update check still shows it with an unsigned-risk warning. **Unsigned builds are published with a clear warning when certificates are missing**: the publish job emits a `::warning::` and continues, and the Release notes must state the macOS right-click-to-open / Windows SmartScreen steps. When certificates are configured, builds are signed/notarized and verified with `codesign/stapler` / Authenticode. Empty certificate secrets are not injected into the build environment (avoiding Tauri's `Unable to decode`); desktop jobs also verify `codesign/stapler` (macOS) and Authenticode (Windows), Release lookup treats only 404 as missing, and third-party Actions are pinned to commit SHAs. **This repository currently only has Android signing secrets; macOS/Windows artifacts are therefore published unsigned, and the release notes must carry the right-click-to-open / SmartScreen notice.** Local `./scripts/build-all.sh android` fails unless `CC_KEYSTORE_*` is set and verifies no unsigned APK remains.
-
-macOS ships as **two per-arch dmg files** (Apple Silicon + Intel), Windows as **one exe**, Android as **one arm64-v8a APK**, and targets **macOS 11.0+** (the ES2021 frontend needs a Safari 14+ WebView). macOS 15 asks for Local Network permission on first run; the purpose string comes from `src-tauri/Info.plist` (re-enable under System Settings → Privacy & Security → Local Network if denied). **iOS**: no iOS build is currently provided (requires an Apple Developer account; the `gen/apple` project and local-network permission declarations do not exist yet, and shell capabilities such as open_url are not adapted). Use Safari against the desktop address instead; `./scripts/build-all.sh ios` now refuses by default (use `CCFLASH_IOS_EXPERIMENTAL=1` only for experimental work; there is no `gen/apple`, multicast entitlement, background mode or signing, so it is not a deliverable).
-
-## Security Notice
-
-This tool is built for **trusted LANs** (home / trusted office): the desktop exposes the shared directory to anyone on the same network by default. On semi-trusted networks, enable the **access token** in CC Settings — phones enter the 6-digit pairing code on first open (once per device; repeated wrong attempts trigger per-IP exponential backoff, a global failure budget for public sources, and a LAN-wide 1/2/5s tarpit after cumulative failures so source-address rotation cannot brute-force at full speed; the desktop itself is exempt). Once enabled, shared links carry a **one-time authorization** — they can only download that single file, expire in 10 minutes, and are burned on first download; recipients need no code. Disabling/rotating the token, changing the share directory, deleting or replacing the file invalidates outstanding tickets, and invalid ticket attempts are rate-limited per IP. The server caps upload / download / WebSocket concurrency at 16 / 32 / 64, adds per-source quotas (4 uploads / 8 downloads / 8 WebSockets / 1 file-list request / 2 upload-metadata requests, IPv6 per /64), aggregates the body gate by /64 too, aborts uploads that average under 128KB per 60s, and releases downloads after 45s without progress, with a 24h total cap; discovery packets are rate-limited per source and presence updates are coalesced to one broadcast per second, so a single device cannot amplify broadcasts or exhaust every slot. Pages carry a full script-src CSP, and delete never follows symlinks. Clipboard auto-sync is off by default; when enabled, all text (including tokens/codes) is synced with no content filter. **Public peers (including global IPv6) are rejected unless the access token is enabled.** Use an IP address (the Host guard intentionally rejects `*.local` to prevent DNS rebinding).
-
-- **The mobile app always listens on the LAN and auto-generates a local access token**: peers need the pairing code; other apps on the same phone cannot reach the local service. CC Settings no longer offers a “LAN access” switch; the access token can be turned off in the mobile Settings page after a risk confirmation.
-- **The desktop and mobile app always listen on the LAN**: CC Settings no longer offers a “LAN access” switch, and an old saved loopback-only preference no longer applies.
-- **System clipboard auto-sync is off by default**; enable it in CC Settings. All text (including tokens and pairing codes) is synced with no content filter. On public Wi-Fi, leave it off.
-- Content delivered via **Nearby devices** lands in the recipient's public chat / shared directory and is visible to everyone on that node — do not send secrets.
-- **VPNs and overlay networks count as LAN**: `10/8`, `172.16/12`, `192.168/16`, `100.64/10` (CGNAT / Tailscale) and IPv6 ULA/link-local are treated as private and reachable without a token. If you share a corporate VPN or Tailscale tailnet, either enable the token or keep the service stopped. The address/QR code automatically prefers the real LAN IP over VPN virtual interfaces (multiple candidates are selectable in the QR dialog).
-
-⚠️ The service listens on all network interfaces: while connected to a **corporate VPN**, other hosts on the VPN segment can reach your shared directory — keep the service stopped on untrusted networks. Never use it on public Wi-Fi, and never expose the service address to the internet.
-
-## Contributing
-
-CC Flash is open source under the [MIT license](LICENSE):
-
-- 🐛 Report bugs or request features via [Issues](https://github.com/bdpqlhk/CC-Flash/issues/new/choose)
-- 💻 Code contributions: read the [Contributing Guide](CONTRIBUTING.md) first; the PR template walks you through the checklist
-- 🏛 Development & open-source docs: [Architecture](docs/ARCHITECTURE.md) · [API](docs/API.md) · [Building](docs/BUILDING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Code Style](docs/CODE_STYLE.md) · [Roadmap](docs/ROADMAP.md) · [FAQ](docs/FAQ.md) · [Open-source checklist](docs/OPEN-SOURCE-CHECKLIST.md)
-- 🔐 Privacy & security: [Privacy](PRIVACY.md) · [Security Model](docs/SECURITY-MODEL.md) · [Support](SUPPORT.md) · [Governance](GOVERNANCE.md) · [Maintainers](MAINTAINERS.md) · [Authors](AUTHORS.md)
-- ⚖️ Licenses & brand: [Third-Party Licenses](THIRD_PARTY_LICENSES.md) · [Trademark](TRADEMARK.md) · [Assets](ASSETS.md) · [Font Licenses](docs/assets/fonts/FONT-LICENSES.md)
-- 🔐 Security vulnerabilities: report privately via [Security Advisories](https://github.com/bdpqlhk/CC-Flash/security/advisories/new) — **never** a public issue
-- 🤝 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md)
-- 📋 Release history: [Changelog](CHANGELOG.md) and [Releases](https://github.com/bdpqlhk/CC-Flash/releases)
+More: [Building](docs/BUILDING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Code Style](docs/CODE_STYLE.md)
 
 ## Documentation
 
-- [Docs index (spec / guides / site / design / planning / history)](docs/README.md)
-- Development & open-source: [Architecture](docs/ARCHITECTURE.md) · [API](docs/API.md) · [Building](docs/BUILDING.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Code Style](docs/CODE_STYLE.md) · [Roadmap](docs/ROADMAP.md) · [FAQ](docs/FAQ.md) · [Privacy](PRIVACY.md) · [Security Model](docs/SECURITY-MODEL.md)
+- [Documentation index](docs/README.md)
+- Usage: [step-by-step guide](docs/guides/保姆级使用说明.html) · [visual guide](docs/site/软件使用说明.html) · [FAQ](docs/FAQ.md)
+- Design: [requirements](docs/spec/需求设计文档.html) · [technical design](docs/spec/技术实现文档.html) · [architecture](docs/ARCHITECTURE.md) · [API](docs/API.md)
+- Maintenance: [building](docs/BUILDING.md) · [testing](docs/TESTING.md) · [releasing](docs/RELEASING.md) · [roadmap](docs/ROADMAP.md)
+- History: [changelog](CHANGELOG.md) · [development history](docs/history/)
+- More: [website](docs/site/官网页面.html) · [privacy](PRIVACY.md) · [security model](docs/SECURITY-MODEL.md)
 
-Docs are currently in Chinese:
+Most linked documents are currently in Chinese.
 
-- [Requirements Design](docs/spec/需求设计文档.html) · [Technical Implementation](docs/spec/技术实现文档.html) · [User Guide](docs/guides/保姆级使用说明.html) · [Website Landing Page](docs/site/官网页面.html) · [Visual User Guide](docs/site/软件使用说明.html)
-- [User Guide · PixPin-style edition](docs/guides/保姆级使用说明-PixPin版.html) (also [UU edition](docs/guides/保姆级使用说明-UU版.html) / [SkillPay edition](docs/guides/保姆级使用说明-SkillPay版.html))
-- [History Log 2026-11-30 logo replacement, three-round self-test, three-pass slimming & open-source prep](docs/history/整个过程历史改动记录_2026-11-30.html) · [History Log 2026-11-29 second/third full review & wrap-up re-review](docs/history/整个过程历史改动记录_2026-11-29.html) · [History Log 2026-11-28 installer window, branding & three-pass deep review](docs/history/整个过程历史改动记录_2026-11-28.html) · [History Log 2026-11-27 three-pass full deep review](docs/history/整个过程历史改动记录_2026-11-27.html) · [History Log 2026-11-26 full self-test & two-pass artifact slimming](docs/history/整个过程历史改动记录_2026-11-26.html) · [History Log 2026-11-25 full review & release/keep-alive hardening](docs/history/整个过程历史改动记录_2026-11-25.html) · [History Log 2026-11-24 release pipeline & Android version fixes](docs/history/整个过程历史改动记录_2026-11-24.html) · [History Log 2026-11-23](docs/history/整个过程历史改动记录_2026-11-23.html) · [2026-11-22 full review](docs/history/整个过程历史改动记录_2026-11-22.html) · [2026-11-20 ~ 11-21](docs/history/整个过程历史改动记录_2026-11-20至2026-11-21.html) · [2026-11-19](docs/history/整个过程历史改动记录_2026-11-19.html) · [11-17 ~ 11-18](docs/history/整个过程历史改动记录_2026-11-17至2026-11-18.html) · [11-13 ~ 11-16](docs/history/整个过程历史改动记录_2026-11-13至2026-11-16.html) · [11-03 ~ 11-12](docs/history/整个过程历史改动记录_2026-11-03至2026-11-12.html) · [10-28 ~ 11-02](docs/history/整个过程历史改动记录_2026-10-28至2026-11-02.html) · [10-23 ~ 10-27](docs/history/整个过程历史改动记录_2026-10-23至2026-10-27.html) · [Marketing Plan](docs/planning/推广营销方案.html) · [Roadmap](docs/planning/后期规划.html) · [Competitive Research & Expansion Plan 2026-11-27](docs/planning/竞品调研与扩展规划_2026-11-27.html)
+## Security & Privacy
+
+CC Flash is designed for **trusted LANs** (home or a trusted office). The desktop exposes the shared directory to the same network by default; on semi-trusted networks (dorm, office, public Wi-Fi), enable the **access token** in CC Settings. Other devices must enter the 6-digit pairing code on first open.
+
+- Share links use **one-time tickets**: one file only, valid for 10 minutes, burned on first download.
+- Without an access token, **public sources are rejected by default**; never expose the service address to the internet.
+- System clipboard auto-sync is **off by default**; when enabled, all text (including tokens and verification codes) is synced. Leave it off on public networks.
+- VPNs and overlay networks such as Tailscale are treated as LAN. Stop the service or enable the token on untrusted networks.
+- On Windows, allow “Private network” when the firewall prompt appears; nearby-device discovery also needs UDP `53318-53321`.
+
+See [Privacy](PRIVACY.md) · [Security Model](docs/SECURITY-MODEL.md) · [Security Policy](SECURITY.md).
+
+## Contributing
+
+CC Flash is open source under the [MIT license](LICENSE). Issues, pull requests, and documentation improvements are welcome:
+
+- Report bugs / request features: [GitHub Issues](https://github.com/bdpqlhk/CC-Flash/issues/new/choose) (the desktop top bar also has a Feedback entry)
+- Code contributions: read the [Contributing Guide](CONTRIBUTING.md) first; the PR template walks through the checks
+- Security vulnerabilities: report privately via [Security Advisories](https://github.com/bdpqlhk/CC-Flash/security/advisories/new) — **never** a public issue
+- Please follow the [Code of Conduct](CODE_OF_CONDUCT.md)
+
+More: [Support](SUPPORT.md) · [Governance](GOVERNANCE.md) · [Maintainers](MAINTAINERS.md) · [Authors](AUTHORS.md) · [Roadmap](docs/ROADMAP.md)
+
+## Acknowledgements
+
+Thanks to [Tauri](https://tauri.app), [Vue](https://vuejs.org), [axum](https://github.com/tokio-rs/axum), [qrcode](https://github.com/soldair/node-qrcode), and everyone who filed issues, sent feedback, or contributed code.
+
+## License
+
+Released under the [MIT License](LICENSE). Third-party licenses are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); brand and trademark usage is covered by [TRADEMARK.md](TRADEMARK.md).
 
 ---
 
-Copyright © 2026-Present 李航坤. Licensed under the [MIT License](LICENSE). Brand assets: see [TRADEMARK.md](TRADEMARK.md).
+Copyright © 2026-Present 李航坤.
