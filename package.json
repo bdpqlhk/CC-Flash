@@ -38,7 +38,7 @@
     "vue": "^3.4.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "^2.12.6",
     "@vitejs/plugin-vue": "^5.0.0",
     "lightningcss": "^1.33.0",
     "terser": "^5.51.4",
