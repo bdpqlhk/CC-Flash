@@ -1,7 +1,8 @@
 # =====================================================================
-# CC-Flash · Windows 打包脚本
+# CC Flash · Windows 打包脚本
 # 用法(在 Windows 机器上, 项目根目录):
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+#   四段迭代先设 $env:CCFLASH_BUILD_VERSION='1.3.0.2'; 未设则使用 Cargo 版本(构建号 0)。
 #
 # 产物(本机默认全 bundle; 需 WiX 才出 msi):
 #   src-tauri\target\release\bundle\nsis\*-setup.exe   (NSIS 安装程序 —— Release 只发这个)
@@ -25,6 +26,9 @@ function Warn($m)  { Write-Host "WARN  $m" -ForegroundColor Yellow }
 # 进入项目根(脚本位于 scripts\ 下)
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+# Match the release directory inspected by check-windows-version.ps1,
+# even when the user's Cargo configuration points builds elsewhere.
+$env:CARGO_TARGET_DIR = Join-Path $Root 'src-tauri/target'
 
 Step "环境检查"
 foreach ($cmd in @("node", "npm", "cargo")) {
@@ -42,17 +46,22 @@ if ($targets -notcontains "x86_64-pc-windows-msvc") {
     rustup target add x86_64-pc-windows-msvc
 }
 
+node scripts/windows-version.mjs prepare
+if ($LASTEXITCODE -ne 0) { throw "Windows 版本配置失败" }
+$versionConfig = "src-tauri/target/windows-version/config.json"
+
 Step "构建前端 (vite -> dist\)"
 npm run build
 if ($LASTEXITCODE -ne 0) { Write-Host "前端构建失败" -ForegroundColor Red; exit 1 }
 
 Step "Tauri 打包 (NSIS; 与 Release 口径一致)"
 # 显式只打 NSIS: 缺 WiX 时 MSI 失败会把已产出的 NSIS 误判成整体失败(B3-9)
-npm run tauri build -- --bundles nsis
+npm run tauri build -- --bundles nsis --config $versionConfig
 if ($LASTEXITCODE -ne 0) { Write-Host "Tauri 打包失败" -ForegroundColor Red; exit 1 }
+& "$PSScriptRoot/check-windows-version.ps1"
 
 Step "Tauri 打包 (MSI, 可选, 需 WiX)"
-npm run tauri build -- --bundles msi
+npm run tauri build -- --bundles msi --config $versionConfig
 if ($LASTEXITCODE -ne 0) { Write-Host "MSI 打包失败(可选, 已忽略; NSIS 产物完好)" -ForegroundColor Yellow }
 
 Step "完成"

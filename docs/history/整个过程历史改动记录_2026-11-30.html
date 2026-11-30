@@ -1,0 +1,135 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-11-30 品牌 Logo 全端替换（透明压缩版）</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<p style="margin:0 0 4px">本文记录 2026-11-30 的品牌 Logo 替换（透明压缩版）。应用版本仍为 v1.3.0；本轮只改品牌资产与引用、侧栏 logo 光晕，不改功能逻辑，未提交、未发新 tag。</p>
+<ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-30</b> 新品牌 Logo 全端替换：透明底、去黑底、压缩后应用体积不增反降。</li><li><b>2026-11-29</b> 二次三遍复审、三次全量审查与收尾复查。</li></ul><a href="整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a>
+
+<h1>CC Flash · 2026-11-30 品牌 Logo 全端替换（透明压缩版）</h1>
+<div class="meta">版本：基于 v1.3.0 工作树 · 输入：用户提供的 313×285 PNG · 范围：全部图标/Logo 引用，不改业务代码。</div>
+<div class="callout"><b>结论</b>新 Logo 已按透明底重做：去掉黑底与黑色圆角底，只保留橙色双向箭头 + 闪电 + Wi-Fi 弧线；macOS / Windows / Android / iOS / Web/PWA / favicon / DMG 卷图标全部替换。针对体积做了透明抠图、预乘 alpha 缩放、限色后转回 RGBA 与精简档位：<b>.icns 230,588 → 106,719 B</b>、<b>卷图标 44,659 → 31,581 B</b>、<b>Web 资源 50,746 → 50,196 B</b>，应用包体积回到旧版以下。</div>
+
+<h2>一、透明与压缩策略</h2>
+<table>
+<tr><th>项</th><th>处理</th></tr>
+<tr><td>透明底</td><td>按亮度/饱和度从黑底中提取主体，反预乘恢复边缘颜色；不再生成黑色方块或 squircle 底</td></tr>
+<tr><td>抗锯齿</td><td>按预乘 alpha 缩放，再反预乘；小尺寸分别使用 48/64/96/128 色，pngquant 关闭抖动，避免彩色噪点与锯齿</td></tr>
+<tr><td>macOS .icns</td><td>16/32/64/512 四档（128/256 由 512 下采样），全部 RGBA（color type 6），避开 IconServices 对调色板 PNG 的彩色噪声问题；不打包 1024，控制体积</td></tr>
+<tr><td>Windows .ico</td><td>16/24/32/48/256 五档 RGBA，256 档 48 色；33,574 B（旧 35,405 B）</td></tr>
+<tr><td>Android</td><td>旧版图标、圆形图标、自适应前景都使用透明主体；自适应背景改为 <code>#00000000</code>，不再有黑底</td></tr>
+<tr><td>iOS</td><td>18 个尺寸使用透明调色板 PNG；若后续新增原生 iOS 包，App Store 仍要求不透明底，需在打包阶段另行处理</td></tr>
+<tr><td>Web/PWA</td><td><code>logo.png</code>、<code>icon-192/512</code> 透明；取消上一版新增的 maskable 文件，manifest 与 Service Worker 回到原引用，避免额外体积</td></tr>
+</table>
+
+<h2>二、替换清单</h2>
+<table>
+<tr><th>范围</th><th>文件</th></tr>
+<tr><td>macOS</td><td><code>src-tauri/icons/icon.icns</code>、<code>icon.png</code>、<code>32x32.png</code>、<code>64x64.png</code>、<code>128x128.png</code>、<code>128x128@2x.png</code></td></tr>
+<tr><td>Windows</td><td><code>src-tauri/icons/icon.ico</code>、<code>Square*Logo.png</code>、<code>StoreLogo.png</code></td></tr>
+<tr><td>Android</td><td><code>src-tauri/icons/android/mipmap-*</code>、<code>values/ic_launcher_background.xml</code>；<code>src-tauri/gen/android/app/src/main/res</code> 同步</td></tr>
+<tr><td>iOS</td><td><code>src-tauri/icons/ios/AppIcon-*.png</code></td></tr>
+<tr><td>Web/PWA</td><td><code>public/logo.png</code>、<code>public/icon-192.png</code>、<code>public/icon-512.png</code>、<code>public/manifest.webmanifest</code>、<code>public/sw.js</code></td></tr>
+<tr><td>服务端 favicon</td><td><code>src-tauri/assets/favicon.png</code></td></tr>
+<tr><td>安装窗</td><td><code>src-tauri/dmg-assets/volume-icon.icns</code></td></tr>
+<tr><td>界面</td><td><code>src/style.css</code> 去掉侧栏 logo 的蓝色方框光晕，透明主体直接显示</td></tr>
+<tr><td>文档</td><td><code>docs/design/PRODUCT.md</code> 品牌描述改为透明主体；本文件与 <code>docs/README.md</code> 同步</td></tr>
+</table>
+
+<h2>三、体积对比</h2>
+<table>
+<tr><th>项</th><th>旧</th><th>新</th></tr>
+<tr><td>应用包（精确文件字节）</td><td>4,349,772 B（换 logo 前备份）</td><td>4,313,176 B（<b>−36,596 B</b>）</td></tr>
+<tr><td>DMG</td><td>2,545,512 B（2026-11-29 记录）</td><td>2,610,792 B（+65,280 B）</td></tr>
+<tr><td>icon.icns</td><td>230,588 B</td><td>106,719 B</td></tr>
+<tr><td>volume-icon.icns</td><td>44,659 B</td><td>31,581 B</td></tr>
+<tr><td>icon.png</td><td>32,259 B</td><td>13,142 B</td></tr>
+<tr><td>icon.ico</td><td>35,405 B</td><td>33,574 B</td></tr>
+<tr><td>Web 资源合计</td><td>50,746 B</td><td>50,196 B</td></tr>
+</table>
+<p style="font-size:12.5px;color:#5a6474">说明：上一版带黑底 logo 的 DMG 为 3,949,233 B，最终包比它小 1,338,441 B；与 2026-11-29 记录相比 +65,280 B，差异来自工作树二进制/代码增长与浏览器端 Logo 统一（应用二进制 4,118,032 → 4,184,816 B），不是 logo 资源：本轮所有 logo 资源合计反而小于旧版。</p>
+
+<h2>四、验证</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>icns 像素格式</td><td>16/32/64/512 四档全部 <code>color type 6 / RGBA</code>，解包无彩色噪点</td></tr>
+<tr><td>视觉</td><td>512/128/64/32/16 逐档检查：无黑底、无明显锯齿；128/256 由 512 下采样；小尺寸关闭抖动，避免毛刺</td></tr>
+<tr><td>应用包</td><td>构建后 <code>icon.icns</code> 与源文件哈希一致；<code>/Applications/CC-Flash.app</code> 已替换并重启验证</td></tr>
+<tr><td>Finder / Dock / 侧栏</td><td>「应用程序」图标、程序坞图标、应用内侧栏品牌区均为透明新 Logo</td></tr>
+<tr><td>DMG</td><td><code>hdiutil verify</code> VALID；包内应用图标与卷图标一致</td></tr>
+</table>
+
+<h2>五、已知限制</h2>
+<ul>
+<li>原图仅 313×285，1024 档已移除；大图标用 512 档放大，避免为了 1024 档把体积做回去。</li>
+<li>iOS 源图标为透明 PNG；原生 iOS 打包需要不透明底时另做一版，本轮不涉及。</li>
+<li>Windows .ico 只保留 16/24/32/48/256 五档，64/128 由系统缩放。</li>
+<li>README / docs 内的旧界面截图尚未重拍；代码与运行时资源已替换。</li>
+<li>未 commit / push / 打 tag / 发 Release；Android APK、Windows exe、iOS 包未重建。</li>
+</ul>
+
+<h2>六、最新代码三轮自测 + 三遍瘦身 + 八档 UX（2026-11-30 追加）</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>p1 桌面浏览器</td><td>22/22 通过 × 3 轮</td></tr>
+<tr><td>p2 手机 / iPad 视口</td><td>13/13 通过 × 3 轮</td></tr>
+<tr><td>p3 API 边界 / 服务端</td><td>24/24 通过 × 3 轮</td></tr>
+<tr><td>功能检查合计</td><td><b>177 项全部通过</b>（最新代码，run-all3）</td></tr>
+<tr><td>Rust 单测</td><td>56 passed + 1 ignored × 3 轮（串行）</td></tr>
+<tr><td>UX 八档</td><td>19/19 通过（1280/1180/1000/900/768/560/393/320）</td></tr>
+</table>
+<p style="font-size:12.5px;color:#5a6474">过程说明：p1/p2 原脚本直接 <code>set_input_files("#fileInput")</code>，绕过 <code>openPinnedChooser</code> 的目标绑定，上传被目标校验拒绝，误报失败；已改为真实「＋ → 文件」入口，三轮全绿。未改任何业务逻辑。Rust 单测默认并行时，多个测试同时打满全局上传闸（16）会拿到 503 而非测试期望的 409；<code>npm test</code> 与 CI 已改为 <code>--test-threads=1</code>，三轮稳定通过，应用并发行为未改。</p>
+<p style="font-size:12.5px;color:#5a6474"><b>业务逻辑零改动</b>：本轮未修改 <code>src-tauri/src</code>、<code>Cargo.toml</code>、<code>build.rs</code> 等 Rust/服务端逻辑；变更仅限视觉模板/CSS（浏览器顶栏 Logo、侧栏光晕）、测试脚本、构建/验证脚本与文档。工作树中上述 Rust 文件的既有改动来自 2026-11-28/29，不是本轮引入。</p>
+
+<table>
+<tr><th>瘦身 / 安装窗</th><th>结果</th></tr>
+<tr><td>Pass1 基线</td><td>aarch64 app 目录 4200 KB；DMG <b>2,615,177 B</b>；binary 4,184,816 B；icns 106,719 B</td></tr>
+<tr><td>Pass2 卷图标</td><td>限色候选 124,441 B &gt; 原 31,581 B，保留原版（不增体积、不降清晰度）</td></tr>
+<tr><td>Pass3 格式</td><td>UDBZ <b>2,610,792 B</b> &lt; UDZO 3,181,919 B，保留 UDBZ；<code>hdiutil verify</code> VALID</td></tr>
+<tr><td>安装窗资源</td><td>背景 6,690 B、doc 图标 4,355 B、卷图标 31,581 B、帮助文档 22,016 B；560×380 窗口背景/箭头/文字/图标无裁切</td></tr>
+<tr><td>卷/文档自定义图标</td><td>修复：<code>SetFile -a C</code> 必须设在挂载后的卷根（原先只设 staging，镜像根未继承）；<code>verify-dmg.sh</code> 新增卷根与 doc 的 C 位断言；最终 flags 均含 <code>C</code></td></tr>
+<tr><td>最终产物</td><td>安装应用 4,313,176 B；DMG 2,610,792 B；target/release 与 aarch64 两套产物已同步为同一最终包</td></tr>
+</table>
+
+<table>
+<tr><th>端 / UI</th><th>结果</th></tr>
+<tr><td>桌面壳</td><td>侧栏品牌区为透明新 Logo，无黑底/无蓝光晕；release 冒烟启动、服务 1688 正常</td></tr>
+<tr><td>电脑/手机浏览器</td><td>顶栏原文字 “CC” 改为 <code>/logo.png</code>，与桌面侧栏/应用图标统一；1280–320 八档无横向溢出、输入栏在视口内、触屏输入 16px</td></tr>
+<tr><td>安装窗</td><td>标题栏卷图标、doc 问号图标、应用透明 Logo、Applications 别名、背景说明文字均正常</td></tr>
+<tr><td>覆盖限制</td><td>本机无 Windows / Android / iOS 真机或模拟器；本轮覆盖 macOS 壳 + Chromium 桌面/iPhone/iPad 视口 + API。原生托盘/悬浮码/系统目录框/自启动未做自动化，仅启动冒烟与静态检查。iOS 无原生包。</td></tr>
+</table>
+<p style="font-size:12.5px;color:#5a6474">自测产生的共享文件已清理；测试消息可能仍留在服务端聊天水位中，可用客户端「清空消息」隐藏。未 commit / push / 打 tag / 发 Release。</p>
+
+<h2>七、开源准备（2026-11-30 追加）</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>浏览器标签旧 Logo</td><td>根因是旧 Service Worker/浏览器缓存仍引用 `/logo.png`；改为版本化 `/logo-v20261130.png`、`/icon-192-v20261130.png`、`/icon-512-v20261130.png`，SW 缓存升至 v6；旧标签页刷新/重开一次即可</td></tr>
+<tr><td>程序坞名称 CC-Flash</td><td>macOS 程序坞标题取 `.app` 文件名，`CFBundleDisplayName` 不生效；DMG 安装窗应用目录改为 `CC Flash.app`（构建产物仍 CC-Flash.app，由 rebuild-dmg 复制改名）；旧用户需删除旧 CC-Flash.app</td></tr>
+<tr><td>.gitignore 三遍</td><td>文件名/路径规则、构建与签名产物、日志/数据库/上传临时文件、编辑器/系统文件、Android/iOS 本地签名与 local.properties；已确认无“被忽略但仍跟踪”的文件</td></tr>
+<tr><td>内容扫描</td><td>当前跟踪/未跟踪文件未发现私钥、GitHub/云令牌、硬编码密码；扫描覆盖 docs/scripts/src/gen；历史文件名与大 blob 已审计</td></tr>
+<tr><td>社区资料</td><td>SUPPORT/GOVERNANCE/MAINTAINERS/AUTHORS/TRADEMARK/ASSETS/PRIVACY；更新 CONTRIBUTING、SECURITY、CODE_OF_CONDUCT、PR/Issue 模板</td></tr>
+<tr><td>开发文档</td><td>ARCHITECTURE/API/BUILDING/TESTING/RELEASING/ROADMAP/FAQ/SECURITY-MODEL/CODE_STYLE；docs/README 索引同步</td></tr>
+<tr><td>工程配套</td><td>CI（PR/push 测试）、Dependabot、CODEOWNERS、.editorconfig/.gitattributes/.nvmrc/rust-toolchain；package/Cargo 补 license/repository 元数据</td></tr>
+<tr><td>许可与素材</td><td>THIRD_PARTY_LICENSES（Rust/npm 自动生成）、字体 OFL 全文/清单、品牌母版、文档截图替换旧 Logo、根 assets 重复项移出索引</td></tr>
+<tr><td>状态</td><td>仓库仍为私有；未 commit/push、未切换 Public。公开前仍需人工复核历史作者邮箱、个人路径、截图与 GitHub 设置。</td></tr>
+</table>
+
+<h2>八、应用名与浏览器 favicon 缓存修复（2026-11-30 追加）</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>程序坞名称</td><td>macOS 程序坞标题取 `.app` 文件名；DMG 安装窗应用目录改为 `CC Flash.app`，已安装并移旧 `CC-Flash.app`；Dock 辅助功能标题实测为 `CC Flash`</td></tr>
+<tr><td>可执行名 / 权限弹窗</td><td>可执行文件由 `CC-Flash` 改名为 `CC Flash`，`CFBundleExecutable` 同步；`rebuild-dmg.sh` 改名后重新签名；`ps`/Activity Monitor/权限弹窗读取到 `CC Flash`；旧 TCC 记录可能仍显示旧名，系统会在新路径首次访问时重新询问</td></tr>
+<tr><td>浏览器标签 favicon</td><td>旧 Service Worker/浏览器缓存仍引用 `/logo.png`；新增 `logo-v20261130.png` / `icon-192-v20261130.png` / `icon-512-v20261130.png`，index/manifest/App/Intro/文档站点全部改用版本化 URL，SW 缓存升 v6；Chrome 无痕标签实测为新 Logo</td></tr>
+<tr><td>开机自启</td><td>`~/Library/LaunchAgents/CC-Flash.plist` 原指向旧 debug 二进制；更新为 `/Applications/CC Flash.app/Contents/MacOS/CC Flash --hidden` 并重新 bootstrap；旧 plist 备份在 `/tmp/CC-Flash.plist.before-exe-rename`</td></tr>
+<tr><td>产物</td><td>最终应用 4,313,176 B；DMG 2,610,792 B；target/release 与 aarch64 两套 DMG 同步；`hdiutil verify` VALID</td></tr>
+</table>
+
+<h2>九、问题反馈入口（2026-11-30 追加）</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>入口</td><td>桌面主页面顶栏（复制链接 / 二维码 / 浏览器同排）新增「问题反馈」线性图标（气泡 + 感叹号），悬停提示「问题反馈」，随顶栏图标组右侧排列</td></tr>
+<tr><td>跳转</td><td>复用 <code>openExternal</code>：macOS / Windows 走系统浏览器打开，失败退回 <code>window.open</code>；成功 toast「已在系统浏览器打开」</td></tr>
+<tr><td>配置</td><td>链接集中在 <code>src/config.js</code> 的 <code>FEEDBACK_URL</code>，当前为问卷星反馈表 <code>https://v.wjx.cn/vm/eBZmaIy.aspx</code>，以后换表单只改这一行</td></tr>
+<tr><td>验证</td><td>dev 实机点击：Chrome 打开问卷星反馈表（已关闭测试标签）；1180×840 与 560×760 两档窗口顶栏不换行、图标不溢出；<code>npm run build</code> 通过</td></tr>
+<tr><td>范围</td><td>仅桌面壳顶栏；手机 App / 浏览器端未加入口（按用户指定）。未 commit / push / 打 tag。</td></tr>
+</table>
+
+<div class="small">CC Flash · 2026-11-30 · 品牌资产替换记录（透明压缩版）</div>
+</body></html>

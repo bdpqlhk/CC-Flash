@@ -3,6 +3,12 @@ import App from "./App.vue";
 import "./style.css";
 import { LS, THEME_MIGRATE } from "./config";
 
+// 触屏能力(含 iPad 外接键盘/触控板 pointer:fine 场景)统一标记, 供 CSS 放大输入框与热区。
+// 只认 maxTouchPoints, 不影响普通 Mac/Windows 鼠标设备。
+if (navigator.maxTouchPoints > 0) {
+  document.documentElement.classList.add("is-touch");
+}
+
 // Android Tauri 壳已在 MainActivity 里把系统栏/刘海 inset 加到内容根节点；
 // 再叠加 CSS 的 safe-area + 18px 页头内边距会形成明显空白。这里标记平台，
 // 只让 Android 壳使用更紧凑的顶部间距；iOS/浏览器仍走 safe-area。

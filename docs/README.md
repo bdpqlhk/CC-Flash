@@ -1,0 +1,65 @@
+# CC Flash 文档总览
+
+> 应用版本：v1.3.0（tag v1.3.0 仍为 2026-11-27 代码；2026-11-28/29 修复与 2026-11-30 品牌 Logo 替换、三轮自测/三遍瘦身/八档 UX/开源准备均在工作树，尚未发新 tag；最终应用 4,313,176 B，DMG 2,610,792 B）。  
+> 历史记录按日期连续存放于 `history/`，文档内互链均已按新目录校正。
+
+## 规范（spec）
+
+- [需求设计文档](spec/需求设计文档.html)
+- [技术实现文档](spec/技术实现文档.html)
+
+## 开发与开源（development）
+
+- [架构](ARCHITECTURE.md) · [API](API.md) · [构建](BUILDING.md) · [测试](TESTING.md) · [发版](RELEASING.md) · [代码风格](CODE_STYLE.md)
+- [路线图](ROADMAP.md) · [FAQ](FAQ.md) · [安全模型](SECURITY-MODEL.md) · [开源发布检查清单](OPEN-SOURCE-CHECKLIST.md)
+- 根目录：[贡献指南](../CONTRIBUTING.md) · [行为准则](../CODE_OF_CONDUCT.md) · [安全政策](../SECURITY.md) · [支持](../SUPPORT.md) · [治理](../GOVERNANCE.md) · [维护者](../MAINTAINERS.md) · [作者](../AUTHORS.md)
+- 许可与素材：[隐私](../PRIVACY.md) · [第三方依赖许可](../THIRD_PARTY_LICENSES.md) · [品牌/商标](../TRADEMARK.md) · [素材](../ASSETS.md) · [字体许可](assets/fonts/FONT-LICENSES.md)
+
+## 使用指南（guides）
+
+- [保姆级使用说明](guides/保姆级使用说明.html)
+- [保姆级使用说明 · PixPin 版](guides/保姆级使用说明-PixPin版.html)
+- [保姆级使用说明 · UU 版](guides/保姆级使用说明-UU版.html)
+- [保姆级使用说明 · SkillPay 版](guides/保姆级使用说明-SkillPay版.html)
+
+## 站点（site）
+
+- [官网页面](site/官网页面.html)
+- [软件使用说明](site/软件使用说明.html)
+
+## 设计（design）
+
+- [软件介绍页设计稿](design/软件介绍页设计稿.html)
+- [桌面增强设计稿（2026-11-25）](design/2026-11-25-桌面增强设计稿.html)
+- [悬浮二维码吊牌方案](design/设计方案-悬浮二维码吊牌.html)
+- [文件与消息合并入口 · 全端整体方案](design/文件与消息合并入口-全端整体设计方案.html)
+- [文件与消息合并入口 · 方案](design/文件与消息合并入口-设计方案.html)
+- [文件与消息合并入口 · 微信版](design/文件与消息合并入口-微信版设计方案.html)
+- [Snapdrop / LocalSend 借鉴与落地](design/CC-Flash-Snapdrop-LocalSend-设计方案与落地效果.html)
+- [轻量化方案 · v1.2.2](design/CC-Flash-轻量化设计方案-基于v1.2.2.html)
+- [轻量化方案 · v1.2.3](design/CC-Flash-轻量化设计方案-基于v1.2.3.html)
+- [最小改动轻量化方案 · v1.2.3](design/CC-Flash-最小改动轻量化方案-基于v1.2.3.html)
+- [最小改动借鉴落地方案](design/CC-Flash-最小改动借鉴落地方案.html)
+- [消息发送与周边设备整合方案](design/CC-Flash-消息发送与周边设备整合方案.html)
+- [DESIGN.md（设计系统）](design/DESIGN.md)
+- [PRODUCT.md（产品定义）](design/PRODUCT.md)
+
+## 规划 / 调研（planning）
+
+- [竞品调研与扩展规划（2026-11-27）](planning/竞品调研与扩展规划_2026-11-27.html)
+- [推广营销方案](planning/推广营销方案.html)
+- [后期规划](planning/后期规划.html)
+
+## 历史（history）
+
+- [2026-11-30 品牌 Logo 替换、三轮自测、三遍瘦身与开源准备](history/整个过程历史改动记录_2026-11-30.html)
+- [2026-11-29 二次三遍复审 + 三次全量审查 + 收尾复查](history/整个过程历史改动记录_2026-11-29.html)
+- [2026-11-28 安装窗还原、品牌统一与三遍全量深查](history/整个过程历史改动记录_2026-11-28.html)
+- [2026-11-27 三遍全量深度审查](history/整个过程历史改动记录_2026-11-27.html)
+- [2026-10-23 ~ 2026-11-26 历史记录索引](history/整个过程历史改动记录_2026-11-26.html)（更早日期见同目录）
+
+## 资源（assets）
+
+- 文档截图、站点字体、示例二维码：`assets/`
+- 文档站样式：`site/ccflash-site.css` / `site/ccflash-site.js`
+- 构建期 DMG 资源（背景/卷图标/帮助 doc）仍在 `src-tauri/dmg-assets/`，不随文档移动

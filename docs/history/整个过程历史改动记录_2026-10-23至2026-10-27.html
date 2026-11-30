@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CC Flash · 整个过程历史改动记录</title>
+<style>
+:root{
+  --bg:#f5f7fa; --card:#ffffff; --line:#e5e9f0; --text:#1f2430; --text2:#5b6472;
+  --blue:#2e70ef; --blue-bg:#eef4ff; --green:#0f9d58; --green-bg:#e9f7ef;
+  --orange:#c77700; --orange-bg:#fff6e8; --red:#d64541; --red-bg:#fdecec;
+  --code:#0d1017; --code-text:#d5dbe5;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14.5px;line-height:1.75}
+.layout{display:flex;max-width:1240px;margin:0 auto;gap:24px;padding:24px}
+nav.toc{width:240px;flex-shrink:0;position:sticky;top:24px;align-self:flex-start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 8px;max-height:calc(100vh - 48px);overflow-y:auto}
+nav.toc h3{font-size:12px;color:var(--text2);letter-spacing:2px;padding:0 10px 8px}
+nav.toc a{display:block;padding:6px 10px;border-radius:8px;color:var(--text2);text-decoration:none;font-size:13px}
+nav.toc a:hover{background:var(--blue-bg);color:var(--blue)}
+main{flex:1;min-width:0}
+header.doc{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:26px 30px;margin-bottom:20px}
+header.doc h1{font-size:24px;letter-spacing:-0.3px}
+header.doc .meta{margin-top:8px;color:var(--text2);font-size:13px;display:flex;gap:18px;flex-wrap:wrap}
+header.doc .meta b{color:var(--text)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px 30px;margin-bottom:20px}
+h2{font-size:19px;padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:14px}
+h2 .no{color:var(--blue);margin-right:8px}
+h3{font-size:15.5px;margin:20px 0 8px}
+h4{font-size:14px;margin:14px 0 6px;color:var(--text)}
+p{margin:8px 0;color:var(--text)}
+ul,ol{margin:8px 0 8px 22px}
+li{margin:4px 0}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+th{background:#f0f3f8;text-align:left;padding:9px 12px;border:1px solid var(--line);font-weight:600;white-space:nowrap}
+td{padding:8px 12px;border:1px solid var(--line);vertical-align:top}
+tr:nth-child(even) td{background:#fafbfd}
+code{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:12.5px;background:#eef1f6;padding:2px 6px;border-radius:5px;color:#c7254e}
+pre{background:var(--code);color:var(--code-text);border-radius:10px;padding:14px 18px;overflow-x:auto;font-size:12.5px;line-height:1.7;margin:10px 0}
+pre code{background:none;color:inherit;padding:0}
+.tag{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;vertical-align:1px}
+.tag.fix{background:var(--red-bg);color:var(--red)}
+.tag.feat{background:var(--green-bg);color:var(--green)}
+.tag.refactor{background:var(--blue-bg);color:var(--blue)}
+.tag.release{background:var(--orange-bg);color:var(--orange)}
+.tag.doc{background:#f0eaff;color:#7a4fd0}
+.date{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:12.5px;color:var(--text2);white-space:nowrap}
+.note{background:var(--orange-bg);border:1px solid #f0dcb3;border-radius:10px;padding:10px 14px;font-size:13.5px;margin:10px 0}
+.muted{color:var(--text2);font-size:13px}
+</style>
+</head>
+<body>
+
+
+
+
+
+<div class="layout">
+<nav class="toc">
+  <h3>目录</h3>
+  <a href="#s1">一、项目背景与重构决策</a>
+  <a href="#s2">二、v1.0.0 版本内容全景（已提交）</a>
+  <a href="#s3">三、发布历程</a>
+  <a href="#s4">四、停服体验修复系列</a>
+  <a href="#s5">五、配置化重构（A/C/B/D）</a>
+  <a href="#s6">六、CI 三平台发版攻坚</a>
+  <a href="#s7">七、功能迭代与体验增强</a>
+  <a href="#s8">八、提交与版本时间线</a>
+  <a href="#s9">九、配置中心现状</a>
+  <a href="#s10">十、遗留事项与下一步</a>
+  <a href="#s11">十一、v1.1.2 迭代（10-26~27，已提交）</a>
+  <a href="#s12">十二、本轮迭代（10-27，未提交）</a>
+</nav>
+<main>
+<header class="doc">
+  <h1>CC Flash · 整个过程历史改动记录（2026-10-23 ~ 2026-10-27）</h1>
+  <div class="meta">
+    <span>项目：<b>CC Flash（局域网文件互传，Tauri 2 + Vue3 + axum）</b></span>
+    <span>记录范围：<b>2026-10-23 ~ 2026-10-27</b>（另含背景溯源）</span>
+    <span>依据：<b>git 历史 + 开发会话记录 + 需求/技术文档 + 代码现状</b></span>
+  </div>
+  <div class="callout" style="background:#fff;border-left:4px solid #4f8af7;padding:10px 14px;border-radius:6px;margin:12px 0;font-size:13.5px"><b>阅读说明</b>本文按当时实现记录，保留历史原貌。后续版本已变更的行为（如 v1.1.8 起上传回滚为单请求整文件直传、v1.2.0 起分享票据/移动端客户端模式等）请以最新《技术实现文档》与 README 为准。</div>
+</header><div class="doc-status" style="margin:16px 0 20px;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.0 · 2026-11-29</span></div><p style="margin:0 0 4px">本文保留对应日期的实现快照，不作为当前交互说明。当前最新实现为 v1.3.0（应用版本 1.3.0）；最新改动见文末记录。 2026-11-26 已完成第二轮全量审查修复。</p><p style="margin:0 0 4px"><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</p><a href="整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div>
+
+<!-- ================= 一 ================= -->
+<section id="s1">
+  <h2><span class="no">一</span>项目背景与重构决策（v1.0.0 之前）</h2>
+  <h3>1.1 前身</h3>
+  <p>Python / PyQt6 版局域网文件互传工具（v2 线，<code>lan-file-transfer-v2</code>），验证了完整的产品形态：电脑启动服务 → 手机浏览器扫码访问 → 上传/下载/分享/聊天。</p>
+  <h3>1.2 为什么用 Tauri 重写</h3>
+  <table>
+    <tr><th>维度</th><th>PyQt6 旧版</th><th>Tauri 新版（本线）</th></tr>
+    <tr><td>安装包体积</td><td>约 56 MB</td><td><b>dmg 5.9 MB / .app 13.5 MB</b> ✅</td></tr>
+    <tr><td>技术栈</td><td>Python + PyQt6（桌面 UI 即网页的替代）</td><td>Rust(axum) 后端 + Vue3 前端 + Tauri 2 壳</td></tr>
+    <tr><td>网页端</td><td>独立 webui 模块</td><td>与桌面端<b>同一份 Vue 页面</b>，按运行环境自适应双形态</td></tr>
+    <tr><td>协议兼容</td><td>—</td><td>与 Python 版 API 协议完全一致，老用户零迁移成本</td></tr>
+  </table>
+  <h3>1.3 产品原则</h3>
+  <ul>
+    <li><b>零配置</b>：安装即用，端口/目录全自动，端口被占自动顺延；</li>
+    <li><b>零学习成本</b>：文案口语化（"保姆级"标准）；</li>
+    <li><b>可信赖的反馈</b>：每个动作都有 toast，服务状态常驻可见（三圆点脉冲徽标）；</li>
+    <li><b>低刺激视觉</b>：全局深色主题，5 套可切换皮肤，颜色语义化（蓝=主操作、绿=成功/分享、红=危险）。</li>
+  </ul>
+</section>
+
+<!-- ================= 二 ================= -->
+<section id="s2">
+  <h2><span class="no">二</span>v1.0.0 版本内容全景（已提交 <code>7481913</code> · 10-23）</h2>
+  <p class="muted">首个正式版本，tag <code>v1.0.0</code>，共 91 个对象 / 3.25 MiB。以下为其完整功能清单：</p>
+
+  <h3>2.1 桌面壳（<code>lib.rs</code> / <code>main.rs</code>）</h3>
+  <ul>
+    <li>托盘菜单：显示主窗口 / 启动·停止服务 / 打开网页 / 退出；</li>
+    <li>关窗 = 收到托盘（拦截 CloseRequested + 隐藏窗口），<b>服务保持运行</b>；首次收起弹系统通知提醒退出方式；</li>
+    <li>应用启动自动拉起局域网服务（失败仅打日志，不阻断 GUI）。</li>
+  </ul>
+
+  <h3>2.2 服务端（<code>server.rs</code>，axum 重写版，协议与 Python 版完全一致）</h3>
+  <table>
+    <tr><th style="width:220px">模块</th><th>要点</th></tr>
+    <tr><td>API 全集（11 条）</td><td><code>/api/files</code> 列表 · <code>/api/download/:name</code> 流式下载 · <code>/api/upload</code> 上传 · <code>/api/delete/:name</code> 删除 · <code>/api/chat</code> GET/POST · <code>/api/info</code> · <code>/api/control/*</code> 启停/状态/日志 ×5 · <code>/favicon.ico</code> · <code>/</code> 内嵌前端页面</td></tr>
+    <tr><td>路径安全（双重防护）</td><td>URL 解码 → 跨平台 basename（拒绝空/./..）→ canonicalize + 前缀越界校验，与 Python 版等价</td></tr>
+    <tr><td>上传</td><td><code>X-Filename</code> 头（URL 编码）+ 原始体流式落盘；先查磁盘剩余空间，不足拒绝；写入失败/连接中断<b>自动清理半截文件</b>；同名覆盖有日志</td></tr>
+    <tr><td>下载</td><td>流式 ReaderStream（1MB 缓冲）、显式 Content-Length（浏览器可显进度）、RFC5987 UTF-8 中文文件名、no-cache</td></tr>
+    <tr><td>聊天</td><td>内存 VecDeque 保留最近 200 条；昵称截 20 字、消息截 2000 字；未填昵称默认"匿名用户"</td></tr>
+    <tr><td>请求日志中间件</td><td>每请求一行：方法/路径/状态/耗时/体积/来源 IP + 昵称（X-Nickname 头或 ?nick= 参数）+ UA 设备识别；高频轮询噪音（chat/info/files/logs/favicon）不记录，防刷屏</td></tr>
+    <tr><td>启停管理</td><td>首选端口被占自动 +1 顺延（窗口 20），兜底扫 8765–8785；优雅关闭；运行状态 OnceLock + 原子端口</td></tr>
+    <tr><td>共享目录</td><td>默认家目录 CC-Flash；<b>品牌迁移</b>：旧 Wlan-Flash-Transfer 目录存在时整体改名；用户手动选择持久化到 <code>~/.ccflash-share</code>，重启恢复</td></tr>
+    <tr><td>前端托管</td><td>rust-embed 编译期内嵌 <code>../dist</code>；未知路径 SPA 兜底回 index.html；未知 API 路径返回 404 JSON</td></tr>
+    <tr><td>IP 检测</td><td>UDP connect 探测本机局域网 IP（不发包），失败回退 127.0.0.1</td></tr>
+  </table>
+
+  <h3>2.3 前端（<code>App.vue</code> + <code>style.css</code>，一份页面双形态）</h3>
+  <table>
+    <tr><th style="width:180px">区域</th><th>要点</th></tr>
+    <tr><td>桌面壳三视图</td><td>侧边栏导航：文件共享 / 聊天室 / 服务与日志；侧栏底部常驻运行状态（运行中 :端口 / 已停止）</td></tr>
+    <tr><td>文件共享</td><td>拖拽 / 点击 / Ctrl+V 粘贴上传，多文件进度条+实时速度；列表分页 8/页，最新/名称/大小排序，批量选择删除；图片缩略预览 + 60+ 扩展名彩色图标；下载：≤1GB fetch blob 带"下载完成"提示，更大交浏览器流式原生下载；分享复制链接带温馨提示话术</td></tr>
+    <tr><td>聊天室</td><td>3s 轮询；昵称 + 哈希算法头像（24 emoji 池）；轻量 Markdown（围栏代码块/行内代码/粗体/斜体/删除线/链接化，先转义防 XSS）；链接点击桌面走系统浏览器；"清空数据"仅清本窗口显示不动服务端记录；未读徽标</td></tr>
+    <tr><td>手机端</td><td>窄屏（≤980px）自适应单列 + 悬浮球 + 底部聊天抽屉面板（滚动穿透锁定处理）</td></tr>
+    <tr><td>服务与日志页</td><td>启停服务、端口修改（被占顺延）、共享目录（运行中锁定）+ 磁盘可用/总空间、二维码弹窗扫码直达、服务日志 2s 轮询 + 清空、5 套皮肤即时切换 + localStorage 记忆、关于卡</td></tr>
+    <tr><td>可靠性细节</td><td>运行模式判定（<code>__TAURI_INTERNALS__</code>，桌面 API 走回环 / 网页走相对路径）；DHCP 换 IP 自动检测 toast 提示并刷新二维码；断连黄色横幅提示重开页面；窗口就绪竞态 10×500ms 重试</td></tr>
+    <tr><td>主题系统</td><td>CSS 变量 5 套：深空蓝 / 石墨灰 / 极光蓝 / 护眼暖黑 / 暗夜紫</td></tr>
+  </table>
+
+  <h3>2.4 工程配套</h3>
+  <ul>
+    <li>文档三份：<code>docs/需求设计文档.html</code>、<code>docs/技术实现文档.html</code>、<code>docs/保姆级使用说明.html</code>；</li>
+    <li>打包脚本：<code>scripts/build-all.sh</code>（mac / win / android / ios 四端入口，含前置条件自检）+ <code>build-windows.ps1</code>（NSIS/MSI/绿色单文件）；</li>
+    <li>Tauri 配置：主窗口 1180×840（最小 560×520）、CSP null、capabilities 仅 <code>notification:default</code>。</li>
+  </ul>
+</section>
+
+<!-- ================= 三 ================= -->
+<section id="s3">
+  <h2><span class="no">三</span>发布历程</h2>
+  <table>
+    <tr><th style="width:110px">日期</th><th style="width:90px">类型</th><th>内容</th></tr>
+    <tr>
+      <td class="date">10-23 22:01</td>
+      <td><span class="tag release">发布</span></td>
+      <td>提交 <code>7481913</code>「feat: CC Flash v1.0.0 首个正式版本」，打 tag <code>v1.0.0</code>。</td>
+    </tr>
+    <tr>
+      <td class="date">10-24 07:41</td>
+      <td><span class="tag release">发布</span></td>
+      <td>推送 GitHub（<code>github.com/bdpqlhk/CC-Flash</code>）遇 <b>HTTP 408</b>（18 KiB/s 慢网超时）。读取 <code>.git</code> 内部文件发现 <code>refs/remotes/origin/main</code> 已是 <code>7481913</code> 且 reflog 记录 <code>update by push</code>——<b>包实际已到达，仅响应超时</b>。放宽 curl 低速限制缓解后续推送。</td>
+    </tr>
+    <tr>
+      <td class="date">10-24</td>
+      <td><span class="tag doc">决策</span></td>
+      <td>分支命名确认为 <code>main</code>（建仓时即命名，跟随 GitHub 默认），不迁移 master。</td>
+    </tr>
+    <tr>
+      <td class="date">10-25 上午</td>
+      <td><span class="tag release">发布</span></td>
+      <td>v1.1.0 批量提交（<code>9d35486</code>：停服体验/配置中心/更新检查/CI 初版）+ 推标签触发 CI。<b>CI 六轮攻坚</b>（详见第六节），第九轮（<code>81af6af</code>）全绿——<b>v1.1.0 Release 五资产就位</b>（dmg/exe/msi/APK 22.9MB/app.tar.gz）。</td>
+    </tr>
+    <tr>
+      <td class="date">10-25</td>
+      <td><span class="tag doc">决策</span></td>
+      <td>仓库由 Private 转 <b>Public</b>：版本更新检查（未登录 API 请求）、对外下载安装包、Actions 免配额三项均依赖公开仓库。</td>
+    </tr>
+    <tr>
+      <td class="date">10-25 午后</td>
+      <td><span class="tag release">发布</span></td>
+      <td><b>v1.1.1 发布</b>：目录选择器 + 端口 1688（提交链 <code>6b82ed2</code> → <code>ded4540</code>）。期间 github.com:443 多次中断，改走 api.github.com 兜底（API 删旧标签/建标签引用/API 推送提交），并沉淀应急脚本 <code>scripts/api-push.sh</code>。CI 一次全绿，五资产（APK 22.6MB）。</td>
+    </tr>
+    <tr>
+      <td class="date">10-25</td>
+      <td><span class="tag doc">同步</span></td>
+      <td>本地与远程对齐：<code>git pull --rebase</code> 识别 API 重建的同内容提交并自动收敛（skipped previously applied commit），标签强制对齐。应急脚本 <code>api-push.sh</code> 入库。</td>
+    </tr>
+  </table>
+</section>
+
+<!-- ================= 四 ================= -->
+<section id="s4">
+  <h2><span class="no">四</span>停服体验修复系列（10-24）</h2>
+  <p class="muted">背景：服务停止后，已打开的浏览器页面表现混乱——状态仍显示"运行中"、残留旧数据、删除报"成功 0 个失败 N 个"。共 7 项修复：</p>
+  <table>
+    <tr><th style="width:90px">类型</th><th style="width:190px">改动</th><th>说明</th></tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>状态显示回落</td>
+      <td><code>refreshStatus()</code> 判定失联时 <code>running</code> 残留为 true → 现同时置 false，状态胶囊立即变"○ 已停止 / HTTP 服务未启动"。根因：失联只置了 <code>offline</code> 弹横幅，没动 <code>running</code>。</td>
+    </tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>删除前拦截</td>
+      <td>新增 <code>offlineGuard()</code>：单个删除、批量删除、<code>doDelete</code> 兜底三处先判断，直接提示"服务已停止，无法删除"，不再发出必败请求。</td>
+    </tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>失联清空数据</td>
+      <td>失联时清空 <code>allFiles</code>（列表回落空状态）、聊天消息、未读徽标、勾选项，不再展示停服前残留；服务恢复后轮询自动重新拉取。</td>
+    </tr>
+    <tr>
+      <td><span class="tag feat">功能</span></td>
+      <td>失联全屏"无信号"测试卡</td>
+      <td>替代原黄色横幅：<code>nosignal-overlay</code> 全屏遮罩（测试卡图 + 📡无信号 + 断连原因 + 重开指引），电脑/手机浏览器表现一致，桌面 App 不受影响。<b>踩坑修复</b>：图片起初放 <code>public/</code> 靠运行时请求，失联那一刻必然 404 → 移入 <code>src/assets/</code> + vite <code>assetsInlineLimit 200KB</code> 内联 base64，断网前就在页面内存里。</td>
+    </tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>桌面端同步删除拦截</td>
+      <td>桌面端删除同样走 <code>127.0.0.1:端口</code> 回环请求，停服后同病 → 抽出 <code>serviceDown()</code>（桌面看 <code>running</code> / 网页看 <code>offline</code>）双端统一判断。</td>
+    </tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>失联判定提速 10s → 5s</td>
+      <td>状态轮询间隔 5s → 2.5s，保留"连续 2 次失败"双确认防误判；服务恢复检测同步提速。代价仅每页每秒半个小 JSON 请求。</td>
+    </tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>分享/复制链接拦截</td>
+      <td>停服后点分享不再复制打不开的链接（"服务已停止，无法分享"）；顶栏"复制链接"统一走 <code>serviceDown()</code>。</td>
+    </tr>
+  </table>
+</section>
+
+<!-- ================= 五 ================= -->
+<section id="s5">
+  <h2><span class="no">五</span>配置化重构（10-25，方案 A / C / B / D）</h2>
+  <p class="muted">背景：深度盘点出 40+ 处散落的魔法数字/字符串（轮询间隔、端口范围、长度限制、API 路径、存储键、话术、白名单……），且存在前后端双写、注释漂移（日志白名单注释还写着"5s 一次"）等实际问题。</p>
+  <h3>A：前端配置中心 <code>src/config.js</code></h3>
+  <ul>
+    <li>轮询/时序 ×11、分页大小、1GB 原生下载阈值、窄屏断点、昵称/消息上限、默认端口、<b>API 路径表</b>、localStorage 键表、相对时间阈值、图标映射表（60+ 扩展名）、头像池、默认昵称、3 条话术模板、页脚文案。</li>
+    <li><code>App.vue</code> 约 30 处替换；<code>main.js</code> 主题键统一（<code>"wft-theme"</code> 原本双写两处）。</li>
+  </ul>
+  <h3>C：Rust 配置中心 <code>src-tauri/src/config.rs</code></h3>
+  <ul>
+    <li>应用名、默认端口 + 顺延窗口、聊天保留条数/昵称/消息/预览截断、日志上限、下载流缓冲、共享目录名/旧名/持久化文件名。</li>
+    <li><b>日志噪音白名单数组化</b>：<code>NOISY_GET_PATHS</code> 常量数组替代字符串堆叠，漂移注释改为指向 config.rs。</li>
+    <li>托盘 tooltip、系统通知标题改用 <code>APP_NAME</code>。</li>
+  </ul>
+  <h3>B：/api/info 下发配置，消灭双写</h3>
+  <ul>
+    <li><code>config.rs</code> 成为唯一事实源；<code>frontend_config()</code> 随三个出口下发：<code>/api/info</code>、<code>/api/control/status</code>、桌面 invoke <code>control_status_cmd</code>：</li>
+  </ul>
+  <pre><code>{ "ip": "...", "port": 1688, "running": true,
+  "version": "1.1.1",
+  "config": { "nickMax": 20, "msgMax": 2000, "defaultNick": "匿名用户",
+              "chatMax": 200, "poll": { "chat": 3000, "files": 5000, "status": 2500, "logs": 2000 } } }</code></pre>
+  <ul>
+    <li>前端响应式 <code>cfg</code> 对象：config.js 值仅作启动兜底，服务端下发后（带合法性校验）覆盖；轮询间隔变化时 <code>startPolling()</code> 自动重排定时器。<b>改 Rust 一处 + 重启服务，所有网页端自动跟随，无需重新构建前端</b>。</li>
+    <li>跨端约定项以 <code>[同步: config.rs xxx]</code> / <code>[同步: config.js xxx]</code> 注释互相指向。</li>
+  </ul>
+  <h3>D：版本号单一来源</h3>
+  <ul>
+    <li>唯一来源：<b>Cargo.toml 的 <code>[package] version</code></b>；<code>tauri.conf.json</code> 删除 <code>version</code> 字段（Tauri 自动回退读 Cargo.toml）；<code>APP_VERSION = env!("CARGO_PKG_VERSION")</code> 编译期取同源值随接口下发；侧边栏 <code>"v1.0.0 · Tauri"</code> 硬编码删除改为动态显示。发版只改一处。</li>
+  </ul>
+</section>
+
+<!-- ================= 六 ================= -->
+<section id="s6">
+  <h2><span class="no">六</span>CI 三平台发版攻坚（10-25，六轮修复 + 两次补刀）</h2>
+  <p class="muted">背景：首次启用 GitHub Actions 三平台自动构建（推送 v* 标签触发）。macOS/Windows 桌面链路较快跑通，Android 为项目首次移动端编译，连续暴露六类问题；全部修复后 v1.1.0 / v1.1.1 双 Release 五资产就位。</p>
+  <table>
+    <tr><th style="width:60px">轮</th><th style="width:230px">现象</th><th>根因 → 修复</th></tr>
+    <tr><td class="date">1</td><td>Release 创建被拒（Resource not accessible by integration），desktop 双 job 构建成功却上传失败</td><td>GITHUB_TOKEN 自 2023 起新仓库默认只读 → workflow 声明 <code>permissions: contents: write</code>。</td></tr>
+    <tr><td class="date">2</td><td>Android：<code>sh: 1: tauri: not found</code>（exit 127）</td><td><code>android init</code> 步骤排在 <code>npm install</code> 之前，tauri CLI 尚未安装 → 调整步骤顺序。</td></tr>
+    <tr><td class="date">3</td><td>移动端编译失败：托盘/关窗 API 不存在</td><td>托盘、关窗收纳、首次通知均为桌面专属 API → <code>#[cfg(desktop)]</code> 门控（含 import、静态量、setup 代码块）。</td></tr>
+    <tr><td class="date">4</td><td>移动端编译失败：E0282（lib.rs:51 setup 闭包）</td><td>桌面端闭包体经 <code>MenuItem::with_id(app,…)</code> 为 <code>app</code> 提供类型约束，门控后移动端失去全部约束点 → 参数显式标注 <code>|app: &mut tauri::App|</code>。</td></tr>
+    <tr><td class="date">5</td><td>移动端编译失败：E0282（server.rs copy_file_cmd）</td><td>剪贴板实现为 mac/win/其他 三分支条件编译，"其他"分支 <code>Err(…)</code> 的泛型 T 无约束 → 显式标注 <code>Result&lt;std::process::Output, std::io::Error&gt;</code>（Linux 同样受益）。</td></tr>
+    <tr><td class="date">6</td><td>APK 组装失败：<b>.so 缺 JNI 运行时符号</b>（库校验不通过）</td><td>移动端必须由宏生成 JNI 入口 → <code>run()</code> 标注 <code>#[cfg_attr(mobile, tauri::mobile_entry_point)]</code>。</td></tr>
+    <tr><td class="date">7</td><td>Gradle 跑的是 Release 变体（未签名装不上手机）</td><td><code>--debug</code> 恰好是 npm 自有参数被吞掉未透传 → 改用 <code>npx tauri android build --apk --debug</code> 原样透传。</td></tr>
+    <tr><td class="date">8</td><td>APK 重命名失败：固定输出路径 No such file or directory</td><td>输出目录系假设 → 改 <code>find … -name "*.apk"</code> 定位 + 带版本号重命名。</td></tr>
+  </table>
+  <h3>6.1 沉淀的工具与经验</h3>
+  <ul>
+    <li><b>体积优化</b>：debug universal APK 527MB（4 架构 × 无优化 + 全量调试符号）→ release 变体（模板默认 debug 签名，可直接安装）<b>约 20MB</b>；</li>
+    <li><b>本地预检</b>：<code>cargo check --target aarch64-linux-android</code> 无需 NDK 即可在 30 秒内复现移动端编译错误，替代 10 分钟一轮的 CI 试错；</li>
+    <li><b>应急推送</b>：<code>scripts/api-push.sh &lt;标签&gt;</code>——github.com:443 中断时经 api.github.com 走 Git Data API（blob→tree→commit→ref）完成推送并重建标签，实战验证有效；</li>
+    <li><b>一键发版</b>：<code>scripts/release.sh X.Y.Z [信息]</code>——升版本/提交/打标签/3 次重试推送/API 兜底/触发验证；</li>
+    <li><b>经验</b>：git 推标签与 main 同批推送存在事件偶发丢失，脚本改为分步推送 + 触发验证规避。</li>
+  </ul>
+</section>
+
+<!-- ================= 七 ================= -->
+<section id="s7">
+  <h2><span class="no">七</span>功能迭代与体验增强（10-25）</h2>
+  <table>
+    <tr><th style="width:90px">类型</th><th style="width:190px">改动</th><th>说明</th></tr>
+    <tr>
+      <td><span class="tag fix">修复</span></td>
+      <td>刷新按钮无反馈</td>
+      <td>三个问题一起治：① <code>loadFiles</code> 强制最短旋转 600ms（本机请求毫秒级完成，动画原来只播 1-2 帧）；② 删除后列表必刷新——原"在途保护"会把刷新请求直接丢弃，甚至在途旧响应把已删文件"弹回"，改为 <code>reloadQueued</code> 补拉队列；③ 旋转动画视觉强化（主题色描边 + 0.55s/圈 + 防连点）。F5 快捷键同步升级。</td>
+    </tr>
+    <tr>
+      <td><span class="tag feat">功能</span></td>
+      <td>页脚版权</td>
+      <td><code>.app-foot</code>：<code>margin-top: auto</code> 贴底布局（内容短时贴底、长时顺延），文案 <code>FOOTER_TEXT = "© 2026-现在 by hangkun.li"</code> 入 config.js，桌面/网页端共用。</td>
+    </tr>
+    <tr>
+      <td><span class="tag feat">功能</span></td>
+      <td>版本更新检查</td>
+      <td>新增 <code>src/update.js</code>：GitHub Releases 检查（<code>releases/latest</code> API 免鉴权、支持 CORS、8s 超时、<b>任何失败静默</b>）+ 语义化版本比较。启动 3 秒后静默检查（24h 频控），「关于」卡新增当前版本徽章 + 检查更新按钮；发现新版弹框（版本对比 + Release 说明摘要），「前往下载」调 <code>open_url_cmd</code> 打开 Release 页。二期预留 plugin-updater 自动升级，只需替换执行环节。</td>
+    </tr>
+    <tr>
+      <td><span class="tag feat">功能</span></td>
+      <td>共享目录原生选择器</td>
+      <td>服务页新增「选择」按钮，tauri-plugin-dialog 弹系统目录框直接选取。<b>踩坑修复</b>：选定后 2.5s 状态轮询会把后端旧目录回填输入框（手动输入靠输入框聚焦保护规避，对话框选择无焦点保护）→ 选定后立即调 <code>set_share_dir_cmd</code> 落盘，回写值即所选目录，且重启软件不丢。capabilities 同步声明 <code>dialog:default</code>。</td>
+    </tr>
+    <tr>
+      <td><span class="tag feat">变更</span></td>
+      <td>默认端口 8765 → 1688</td>
+      <td>双端配置中心各改 1 行常量 + 顺延窗口收紧为 1688–1707（语义不变），地址栏/二维码/输入框初值/错误文案/四份文档全部自动跟随。注意：1688 在部分企业网络是 KMS 激活服务惯用端口，被占时自动顺延兜底。</td>
+    </tr>
+  </table>
+</section>
+
+<!-- ================= 八 ================= -->
+<section id="s8">
+  <h2><span class="no">八</span>提交与版本时间线</h2>
+  <table>
+    <tr><th style="width:110px">提交</th><th style="width:110px">标签</th><th>内容</th></tr>
+    <tr><td class="date">7481913</td><td class="date">v1.0.0</td><td>v1.0.0 首个正式版本（10-23）</td></tr>
+    <tr><td class="date">9d35486</td><td class="date">v1.1.0*</td><td>v1.1.0 批量：停服体验七连修 / 配置中心 A·C / B 下发 / D 版本来源 / 更新检查 / CI 初版 / 四份文档</td></tr>
+    <tr><td class="date">aaa0231</td><td class="date">—</td><td>CI：GITHUB_TOKEN contents:write 权限修复</td></tr>
+    <tr><td class="date">2193320</td><td class="date">—</td><td>Android 修复（init 顺序 / 托盘门控）+ release.sh 入库</td></tr>
+    <tr><td class="date">fe1dcd4</td><td class="date">—</td><td>Android 修复（setup 闭包显式类型，E0282）</td></tr>
+    <tr><td class="date">5f10293</td><td class="date">—</td><td>Android 修复（copy_file_cmd 显式 Result 类型，E0282）</td></tr>
+    <tr><td class="date">22ea9af</td><td class="date">—</td><td>CI：Android 改出 release APK + release.sh 可执行位</td></tr>
+    <tr><td class="date">81af6af</td><td class="date">v1.1.0</td><td>CI：APK 产物 find 定位 → <b>v1.1.0 CI 首次全绿</b>（五资产）</td></tr>
+    <tr><td class="date">6b82ed2</td><td class="date">v1.1.1*</td><td>共享目录原生选择器 + 版本升至 1.1.1</td></tr>
+    <tr><td class="date">ded4540<br>（远程为 <b>9b86efa</b>，经 API 重建的同内容提交）</td><td class="date">v1.1.1</td><td>默认端口 1688 + 四份文档同步 → <b>v1.1.1 CI 一次全绿</b>（五资产）</td></tr>
+  </table>
+  <p class="muted">* 标签在 CI 修复期间随提交多次移动（删旧建新），最终：v1.1.0 → 81af6af，v1.1.1 → 9b86efa。</p>
+  <table>
+    <tr><th style="width:130px">Release</th><th>资产（均在 GitHub Releases 页）</th></tr>
+    <tr><td class="date">v1.0.0</td><td>CC-Flash_1.0.0_aarch64.dmg（本地构建手动上传）</td></tr>
+    <tr><td class="date">v1.1.0</td><td>dmg 4.6MB · exe 1.9MB · msi 2.6MB · APK 22.9MB · app.tar.gz（CI 自动）</td></tr>
+    <tr><td class="date">v1.1.1</td><td>dmg 4.7MB · exe 1.9MB · msi 2.7MB · <b>APK 22.6MB</b> · app.tar.gz（CI 自动）</td></tr>
+  </table>
+</section>
+
+<!-- ================= 九 ================= -->
+<section id="s9">
+  <h2><span class="no">九</span>配置中心现状</h2>
+  <table>
+    <tr><th style="width:180px">配置域</th><th>位置与要点</th></tr>
+    <tr><td>轮询与时序</td><td><code>config.js</code> POLL_*（兜底）← <code>/api/info</code> 下发覆盖 ← <code>config.rs</code> POLL_*（唯一事实）；失联阈值 <code>OFFLINE_FAILS=2</code> 纯前端</td></tr>
+    <tr><td>服务端口</td><td><code>config.rs DEFAULT_PORT=1688</code> + 顺延 20 + 兜底扫至 1707；前端仅启动兜底展示</td></tr>
+    <tr><td>聊天限制</td><td>保留 200 条 / 昵称 20 字 / 消息 2000 字：Rust 权威 + 随接口下发，前端 input maxlength 动态绑定</td></tr>
+    <tr><td>日志</td><td>服务日志上限 1000 条；轮询噪音白名单 <code>NOISY_GET_PATHS</code> 数组化（与前端轮询路径一一对应）</td></tr>
+    <tr><td>API 路径</td><td><code>config.js API</code> 表 8 项（含 download/del 函数式路径），前端已零硬编码</td></tr>
+    <tr><td>存储键</td><td><code>LS</code> 表：theme / nick / nickAuto / updateCheck（原 <code>wft-theme</code> 双写已消灭）</td></tr>
+    <tr><td>版本号</td><td>Cargo.toml 唯一来源（当前 <b>1.1.1</b>）；<code>APP_VERSION=env!("CARGO_PKG_VERSION")</code>；<code>APP_VERSION_FALLBACK</code> 仅展示兜底</td></tr>
+    <tr><td>窗口权限</td><td><code>capabilities/default.json</code>：notification:default + dialog:default（目录选择器依赖）</td></tr>
+    <tr><td>文案</td><td>话术模板 ×3、页脚、默认昵称均入 config.js</td></tr>
+    <tr><td>未抽取（有意）</td><td>autoNick 的 UA 识别表（与后端 device_kind 用途不同）、<code>fmtSize</code>/<code>humans</code> 单位表（留待后续统一）</td></tr>
+  </table>
+</section>
+
+<!-- ================= 十 ================= -->
+<section id="s10">
+  <h2><span class="no">十</span>遗留事项与下一步</h2>
+  <ol>
+    <li><b>iOS 真机包</b>：需 Apple 开发者账号（$99/年）+ 证书配成仓库 Secrets，workflow 内已备注释模板，账号到位即启用；</li>
+    <li><b>二期：plugin-updater 应用内自更新</b>：后台下载 + 自动重启；前置 minisign 签名密钥 + 各平台签名产物 + latest.json 托管，建议配套 GitHub Actions；</li>
+    <li><b>Android 正式签名</b>：<b>已完成</b>（见第十一节 11.5）——CI 支持 release 签名，keystore 已生成于本地 <code>~/cc-flash-keys/</code>（含密码与 base64 文件），<b>待配置 4 个 GitHub Secrets</b>（<code>ANDROID_KEYSTORE_*</code>）后发版即生效；未配置时自动退回 debug 签名并告警；</li>
+    <li><b>小尾巴</b>：前后端两份大小单位表（<code>fmtSize</code> / <code>humans</code>）可随下次改动统一；</li>
+    <li><b>release.sh 实战检验</b>：v1.1.1 当天因网络走的是手动 + API 混合通道，脚本逻辑已验证（版本守卫生效、API 兜底逻辑同源），下次发版走一遍完整流程。</li>
+  </ol>
+  <div class="note">📌 证据链说明：v1.0.0 内容清单依据初始提交代码现状与 <code>docs/需求设计文档.html</code>、<code>docs/技术实现文档.html</code> 还原；之后的改动依据开发会话记录、git 提交链（<code>7481913 → 9b86efa</code> 共 10 笔提交）与 Actions 运行记录。时间均以 git 历史与 Actions 时间戳为准。</div>
+</section>
+
+<!-- ================= 十一 ================= -->
+<section id="s11">
+  <h2><span class="no">十一</span>v1.1.2 迭代（2026-10-26~27，已提交）</h2>
+  <p class="muted">v1.1.1 之后的一轮大迭代：新增软件介绍页、修复桌面窗口/托盘系列问题、开机自启改为手动开启、Android 发布链路重做。历经 <b>8 轮深度代码审查</b>（30+ 项发现全部修复，其中 2 轮被安全分类器拦截以人工复查补位）。</p>
+  <p class="muted"><b>已提交发版</b>（10-27 晚）：<code>5fb91a2</code> 介绍页+前端迭代 → <code>0e12810</code> 唤窗/单实例/自启 → <code>a55285d</code> Android 分包签名 → <code>ff16afd</code> 五份文档同步 → <code>8540135</code> 发版提交 → <code>14ddbf9</code> 版本号纠正 1.2.0→1.1.2（tag 重指）→ <code>2fd2252</code> 修复窗口启动白屏闪烁（<code>visible:false</code> 后 <code>show()</code> 早于 webview 首帧，露出 WKWebView 默认白底）。</p>
+
+  <h3>11.1 软件介绍页（新功能）</h3>
+  <ul>
+    <li>侧边栏品牌行「ⓘ 介绍」胶囊入口 → 全屏 overlay：Hero（含纯 CSS 应用窗口示意与真实二维码）/ 功能四卡 / 三步上手 / 技术实现（代码卡片可复制）/ FAQ 手风琴 / 页脚；</li>
+    <li>交互：粘性顶栏锚点导航 + IntersectionObserver scroll spy、平滑滚动（56px 顶栏留边）、品牌「回到顶部」、Esc 关闭、body 滚动锁、FAQ 单开；</li>
+    <li><code>v-if</code> + <code>&lt;Transition&gt;</code> 延迟挂载（约 220 个节点首次打开才构建），开合动画保留；z-index 970 分层（低于弹框 998 / Toast 1001，更新弹框不会被盖住）；</li>
+    <li>CTA 分流：「立即开始传输」→ 文件传输页、「去启动服务」→ 服务中心、「查看使用说明」→ 页内跳「如何使用」；页内 GitHub 外链用 <code>:href</code> 动态绑定（修复 Vue 3 属性内 <code>{{}}</code> 不插值的 4 处坏链）；</li>
+    <li>设计稿：<code>docs/软件介绍页设计稿.html</code>（「查看源码」按钮已改为「查看使用说明」）。</li>
+  </ul>
+
+  <h3>11.2 桌面窗口 / 托盘 / 单实例（三个线上问题修复）</h3>
+  <table>
+    <tr><th style="width:200px">问题</th><th>根因与修复</th></tr>
+    <tr><td>macOS 关窗后点程序坞图标窗口不弹</td><td>只拦了 <code>CloseRequested</code>，未处理 <code>applicationShouldHandleReopen</code>——补 <code>RunEvent::Reopen</code> 分支</td></tr>
+    <tr><td>Windows 每重开一次多一个托盘图标</td><td>无单实例守卫，关窗后进程仍在，再启动即新进程——引入 <code>tauri-plugin-single-instance</code>（<b>必须最先注册</b>），重复启动改为唤起已有窗口</td></tr>
+    <tr><td>托盘「显示主窗口」不还原最小化</td><td><code>show()</code> 只置可见——抽公共 <code>show_main_window()</code>（unminimize→show→focus），托盘菜单 / 单实例 / Reopen 三条路径共用</td></tr>
+    <tr><td>托盘左键点了没反应（通知文案承诺的路径不存在）</td><td>补 <code>on_tray_icon_event</code> 左键唤窗；<code>show_menu_on_left_click(false)</code> 解决 macOS 挂 menu 后 Click 事件到不了 handler 的问题——统一为<b>左键唤窗 / 右键菜单</b></td></tr>
+    <tr><td>关窗通知文案「程序坞」为 macOS 专属词</td><td>改为跨平台表述（程序坞 / 桌面与开始菜单 / 托盘图标）</td></tr>
+  </table>
+
+  <h3>11.3 开机自启：从「首启静默注册」到「手动 opt-in」</h3>
+  <ul>
+    <li><b>产品决策变更</b>：删除首启静默 enable（旧逻辑会把登录项绑到当前执行路径——dev/DMG/移动应用位置后自启即失效且无法自纠，localStorage 标记还会阻止纠正）→ 仅在「CC设置」打开开关才注册，<b>默认关闭</b>；</li>
+    <li>自启启动带 <code>--hidden</code> 参数 + tauri.conf 窗口 <code>visible:false</code>：登录后服务后台运行、<b>窗口不弹出也不闪屏</b>（手动启动在 setup 内显式 <code>show()</code>）；</li>
+    <li>开启成功弹框警示「请从应用程序目录的正式安装版开启，DMG/开发目录运行会指向临时路径」；</li>
+    <li>前端 <code>isRealDesktop</code>（UA 排除 Android/iOS）门控：Android 平板的 Tauri WebView 里 <code>isDesktop</code> 同为 true 但 autostart 插件未注册，直连必报错——设置页改为显示平台说明卡；</li>
+    <li>介绍页/FAQ 三处「自启默认开启」旧文案同步为「默认关闭，可手动开启」。</li>
+  </ul>
+
+  <h3>11.4 前端修复与重构</h3>
+  <ul>
+    <li><b>二维码单一数据源</b>：三处调用点 + 双层缓存（竞态：状态先提交、异步生成失败不重试）→ <code>watch [shareUrl, running]</code> 驱动 + 乱序过期结果丢弃 + 停服清空 + 状态轮询 <code>running && !qrData</code> 兜底自愈；弹框按状态显示「生成中 / 服务已停止」；</li>
+    <li><b>外链统一</b>：<code>openExternal(url, silent)</code> 唯一入口（桌面 open_url_cmd、失败回退 window.open），openBrowser / goDownload / 聊天链接 / 介绍页四处共用（原 3 份拷贝漂移）；</li>
+    <li>介绍页关闭时 <code>stopIntroSpy()</code>（防常驻壳上观察器泄漏）、重开时重置导航高亮、<code>openQr</code> 诚实守卫（删除永不触发的瞬断容错死分支）；</li>
+    <li>介绍页三处卡片继承全局 <code>.card</code> 的 20px 下边距与入场动画——作用域内重置（行距不均 + 每次启动白跑动画）。</li>
+  </ul>
+
+  <h3>11.5 Android 发布链路重做（安装失败排查 → 四轮修复）</h3>
+  <table>
+    <tr><th style="width:230px">轮次</th><th>问题与修复</th></tr>
+    <tr><td>① 装不上（「该安装包未包含任何证书」）</td><td>CI 跑的是 release 构建但模板只给 debug 变体配签名 → 产出 unsigned 包。改 <code>--debug</code> 构建 + 产物 <code>! -name "*unsigned*"</code> 守卫（缺签名 CI 直接失败）</td></tr>
+    <tr><td>② 架构随机 / 证书不固定</td><td><code>find|head -1</code> 可能选中 x86（ARM 手机 NO_MATCHING_ABIS）→ <code>--split-per-abi</code> 按 4 ABI 分包 + flavor→标准 ABI 名映射（arm64→arm64-v8a、arm→armeabi-v7a）；runner 每次新生成 debug keystore 导致版本间不可覆盖安装 → 固定发布证书方案</td></tr>
+    <tr><td>③ debug 包「换签不换核」</td><td>事后 apksigner 重签的仍是 debug 变体（<code>debuggable=true</code>，MDM/Play Protect 可拒装）→ <b>gen/android 整个工程入库</b>（40 文件），<code>build.gradle.kts</code> 写入 <code>signingConfigs.release</code> 读 <code>CC_KEYSTORE_*</code> 环境变量，走真 release 构建；无证书时 <code>storeFile==null</code> 不挂 signingConfig → 回归 unsigned 而非 AGP 报错</td></tr>
+    <tr><td>④ release 包是空壳</td><td>release 变体继承 <code>usesCleartextTraffic=false</code>，而应用全部流量是有意的局域网明文 HTTP → 所有 fetch 被 <code>ERR_CLEARTEXT_NOT_PERMITTED</code> 拦死（debug 回退正常恰好掩盖）→ release/debug/defaultConfig 三处显式 <code>true</code></td></tr>
+    <tr><td>附带修复</td><td>desktop 失败不连坐 APK（<code>if: always()</code>），但 Release 保持<b>草稿</b>防「无桌面安装包的正式版」；keystore 已生成于 <code>~/cc-flash-keys/</code>（密码/base64 文件齐备），<b>4 个 Secrets 待配置</b></td></tr>
+  </table>
+
+  <h3>11.6 深度审查记录（8 轮）</h3>
+  <ul>
+    <li>第 1~3、5~7、8 轮由审查代理执行，第 4、8 轮被安全分类器拦截（以人工复查补位）；</li>
+    <li>典型高价值发现：Vue 3 属性 <code>{{}}</code> 不插值坏链、macOS Reopen 缺失、单实例缺失、cleartext 拦死 release 包、<code>--split-per-abi</code> 缺失导致按架构分包整条链路是死代码、托盘左键在 macOS 是死代码、更新弹框被介绍页 z-index 盖住、首启静默自启绑临时路径……均已修复；</li>
+    <li>验证基线：<code>npm run build</code> / <code>cargo check</code> / workflow YAML + bash 语法 / gradle 注入幂等 全绿。</li>
+  </ul>
+
+  <h3>11.7 四份文档同步（2026-10-26）</h3>
+  <p>README（功能特性/下载指引/目录结构/发版说明）、《保姆级使用说明》（介绍页入口、托盘唤窗、单实例、自启、按 ABI 选包、FAQ Q14/Q15）、《需求设计文档》（新增 FR-25/26/74、FR-23/24/72 重写、平台矩阵 +3 行、验收 +1）、《技术实现文档》（8.1/8.2 壳层重写、9.1 isRealDesktop、9.3 二维码单源、新增 9.11 介绍页、11.1 CI 重写）——本文档同步追加第十一节。</p>
+
+  <div class="note">📌 待办：<b>配置 <code>ANDROID_KEYSTORE_*</code> 四个 Secrets</b> → 下次发版即启用 Android release 签名 → 真机验证 release APK 的 cleartext/签名/分包三项。</div>
+</section>
+
+<!-- ================= 十二 ================= -->
+<section id="s12">
+  <h2><span class="no">十二</span>本轮迭代（2026-10-27，工作区未提交）</h2>
+  <p class="muted">v1.1.2 之后的传输能效大迭代：<b>分片断点续传上传 + 整目录上传（子目录）+ WebSocket 事件推送 + 浏览器跨源防护</b>，附带若干正确性/安全修复。代码已全绿（<code>cargo check</code> / <code>npm run build</code>），待人工验收后提交。</p>
+
+  <h3>12.1 分片断点续传上传</h3>
+  <ul>
+    <li><b>协议</b>：<code>POST /api/upload</code> 增加 <code>X-Upload-Offset</code>（本片起始偏移）与 <code>X-Upload-Id</code>（会话标识 = 文件名|大小|修改时间的稳定指纹）；分片写入 <code>&lt;name&gt;.ccpart</code> 临时文件按偏移追加，收齐后 rename 转正（Windows 先删目标再 rename）；</li>
+    <li><b>会话 id 防脏拼接</b>：<code>.ccpart.meta</code> 固化首片的会话 id——同名文件新内容（指纹变）会覆盖旧断点，杜绝「同名改内容续传拼出脏文件」；断点查询 <code>GET /api/upload_progress?name=&amp;id=</code> 校验归属，不属于本次会话返回 0（从头传）；</li>
+    <li><b>写互斥</b>：客户端超时重试后旧请求 handler 可能仍挂着写同一 <code>.ccpart</code>，按路径取独立异步锁（Weak 缓存 + 超 256 条清理死条目）；断点校验持锁进行（防 TOCTOU）；</li>
+    <li><b>半开连接释放</b>：请求体空闲超时 120s——hyper 无 body 超时，残留 handler 靠它退出并释放写锁；</li>
+    <li><b>客户端</b>：8MB 分片 + 单片 30s 超时（AbortController）+ 连续失败 8 次重试（成功一片清零）；每次失败后以服务端断点为准重排（服务重启清了断点自动从头）；覆盖 锁屏/断网/AP 休眠 中断场景；</li>
+    <li><b>断点清理</b>：服务启动时递归清理残留 <code>*.ccpart</code>/<code>*.meta</code>（不跟随符号链接）；列表接口同样隐藏中间产物；</li>
+    <li>磁盘预检改为按 <code>size - offset</code>（剩余量）而非全文件量。</li>
+  </ul>
+
+  <h3>12.2 整目录上传与子目录支持</h3>
+  <ul>
+    <li>文件名从 basename 放宽为<b>相对路径逐段校验</b>（<code>safe_rel_path</code>：拒绝空/./../首尾空格/Windows 非法字符/结尾点/内部产物后缀，段数上限 8 与列表递归深度一致）；下载/删除路由改通配 <code>*name</code>；</li>
+    <li>前端：新增「选择文件夹」入口（<code>webkitdirectory</code>）+ 拖拽 <code>webkitGetAsEntry</code> 递归收集（混合拖入兼容），目录结构经 <code>webkitRelativePath</code> 保留；</li>
+    <li><code>/api/files</code> 递归收集（深度 ≤8、跳过断点产物与符号链接），放进 <code>spawn_blocking</code> 防大目录卡 tokio worker；</li>
+    <li>上传建目录前对「最近存在的祖先」做 canonical 越界预检——<code>create_dir_all</code> 会跟随符号链接，先建后查会把目录建到界外。</li>
+  </ul>
+
+  <h3>12.3 WebSocket 事件推送（轮询降级为兜底）</h3>
+  <ul>
+    <li><code>GET /ws</code>：broadcast 事件总线，推 <code>chat:new</code> / <code>files:changed</code> / <code>status:up|down</code>；15s 应用层心跳暴露半开连接；</li>
+    <li>前端看门狗 10s 巡检、45s 未收到任何消息强制重连（退避 1s→10s）；WS 在线时停聊天/列表轮询，断开即恢复轮询兜底——两条通道任一可用页面即活；</li>
+    <li>停服先 <code>ws_kick</code> 广播踢掉所有 WS handler 再优雅关闭（否则 hyper 等挂起的 WebSocket 直至超时，停服卡数秒）；<code>stop()</code> 改为等待关闭（带 2s 超时），防紧接着 <code>start()</code> 旧端口未释放顺延到别的端口、用户刚复制的地址失效。</li>
+  </ul>
+
+  <h3>12.4 安全修复</h3>
+  <table>
+    <tr><th>问题</th><th>修复</th></tr>
+    <tr><td>浏览器跨源可借用户浏览器操作本机服务（drive-by CSRF / DNS 重绑定外带数据）</td><td>新增 <code>browser_origin_guard</code>：Host 必须是 IP / localhost / <code>*.local</code>；带 Origin 的请求只放行自身与 WebView（<code>tauri://localhost</code> 等）；无 Origin 的 curl/局域网 App 不受影响</td></tr>
+    <tr><td>Windows 打开链接经 <code>cmd /C start</code>——cmd 把 <code>&amp;|^^</code> 解释为分隔符，聊天链接/文件名可注入命令</td><td>URL 走 <code>rundll32 url.dll,FileProtocolHandler</code>、文件/目录走 <code>explorer</code>，直接参数传递不经 shell</td></tr>
+    <tr><td>并发聊天发送 id 重复（分两段加锁）→ 前端 <code>:key="m.id"</code> 重复键渲染错乱</td><td>id 分配与入队合并到同一临界区</td></tr>
+  </table>
+
+  <h3>12.5 其他修复与工程</h3>
+  <ul>
+    <li><b>端口输入框被轮询冲掉</b>：新增 <code>portDirty</code>——用户改过端口后停止状态下轮询不再回写；运行中展示实际生效端口（含被占顺延），启动成功立即回显；</li>
+    <li><b>浏览器下载兜底</b>：锚点挂 DOM 再 click（iOS Safari/国产浏览器忽略游离锚点）；HTTP 错误如实报错不走原生回退（防把 JSON 错误体当文件下载）；blob 失败退回原生下载；</li>
+    <li>前后端大小格式化统一（B 不带小数）——顺手了结第十节「两份单位表」小尾巴；</li>
+    <li><code>release.sh</code>：<code>sed -i.bak</code> 双平台兼容；推送当前分支而非硬编码 main（特性分支发版不误推 main）；</li>
+    <li>HTTP 控制端点 start/stop 挪到独立线程（<code>run_blocking</code>）——handler 里直接 <code>block_on</code> 会 panic「runtime within a runtime」；</li>
+    <li>axum 开启 <code>ws</code> feature；新增 <code>UPLOAD_*</code> 配置常量（config.rs 唯一事实，前端经 <code>/api/info</code> 下发的机制不变，分片参数在 config.js）；</li>
+    <li>中英文 README（新增 <code>README.en.md</code>，顶部互链）；新增《推广营销方案》《后期规划》两份文档。</li>
+  </ul>
+
+  <h3>12.6 验证基线</h3>
+  <p><code>cargo check</code>（dev profile）与 <code>npm run build</code>（vite 93 模块）全绿。待人工验收：大文件断网续传、整目录拖拽上传、手机端 WS 即时聊天、恶意网页跨源拦截。</p>
+
+  <h3>12.7 全库深度审查修复（同日，四维审查：Rust 后端 / 前端 / CI 多平台 / 协议一致性）</h3>
+  <table>
+    <tr><th>严重度</th><th>问题与修复</th></tr>
+    <tr><td>致命</td><td><b>中文文件名上传全端 100% 失败</b>：X-Upload-Id 头携带原始文件名（非 ByteString，fetch 抛 TypeError）→ upId 内 name 做 encodeURIComponent</td></tr>
+    <tr><td>致命</td><td><b>跨源防护子串匹配绕过</b>：<code>contains("tauri.localhost")</code> 可被 tauri.localhost.evil.com 命中，配合 permissive CORS 可远程操控全部接口 → 全部改精确匹配（tauri://localhost、http(s)://tauri.localhost、http://{host}）</td></tr>
+    <tr><td>致命</td><td><b>CI debug 包以正式命名混入公开 Release</b>（v1.1.2 已实际发生）→ debug 产物名追加 -debug 后缀</td></tr>
+    <tr><td>致命</td><td><b>Release 发布策略 fail-open</b>：mac 腿完成即公开，后续失败留残缺 Release → 全部先传草稿，新增 publish job（desktop+android 全绿才发布）</td></tr>
+    <tr><td>致命</td><td><b>Intel Mac 无包</b>：mac 腿只构 aarch64 → <code>--target universal-apple-darwin</code></td></tr>
+    <tr><td>致命</td><td><b>发布私钥入库通道</b>：.gitignore 无 keystore 规则 + release.sh git add -A → 补 *.keystore/*.jks/*.p12/*.mobileprovision 忽略 + 提交前私钥守卫</td></tr>
+    <tr><td>严重</td><td><b>桌面窄窗导航丢失</b>：三项导航挂 !isNarrow 而窗口可缩到 560px → 改 <code>isDesktop || !isNarrow</code></td></tr>
+    <tr><td>严重</td><td><b>桌面聊天不滚动</b>：scrollChats 漏了 chatBox ref → 补上</td></tr>
+    <tr><td>严重</td><td><b>磁盘预检可绕过</b>：声明 size 后实际灌百 GB，或 size=0 无限写 → 循环内边收边查（超声明立即拒；未知大小每 64MB 复查剩余空间）</td></tr>
+    <tr><td>严重</td><td><b>release.sh 无 set -e</b>：commit 失败仍给旧代码打新版本 tag → set -euo pipefail + commit 失败显式中止 + 全部允许失败处补 || true；push_retry 改用 git push 退出码（原 grep 管道把"已是最新"误判失败→删远端 tag 重复触发构建）</td></tr>
+    <tr><td>中等</td><td>日志注入（?nick=%0A 伪造条目）→ push_log 统一剥 CR/LF + 400 字符硬截断（兼防超长 URL 灌爆内存）；查询参数昵称截 20 字</td></tr>
+    <tr><td>中等</td><td>/api/control/* 无鉴权暴露全局域网（任意设备可关停服务/读日志）→ 中间件限制仅回环访问（网页端用 /api/info，不受影响）</td></tr>
+    <tr><td>中等</td><td>start() check-then-act 竞态（并发双启后者覆写 handle 致前者自杀式关停）→ START_GUARD 全流程持锁；preferred 端口 u16 溢出 → u32 算术</td></tr>
+    <tr><td>中等</td><td>Windows 保留设备名（NUL/CON/COM1…）未拒 → safe_rel_path 按 '.' 前缀段拒绝</td></tr>
+    <tr><td>中等</td><td>空 X-Upload-Id 可跨会话拼接脏文件（空==空 校验通过）→ offset&gt;0 强制非空 id</td></tr>
+    <tr><td>中等</td><td>建目录 TOCTOU + canonicalize 失败静默放行 → 事后复验（越界回滚）+ 失败即拒</td></tr>
+    <tr><td>中等</td><td>stop() 超时 drop JoinHandle 是 detach 非取消 → 超时显式 task.abort()</td></tr>
+    <tr><td>中等</td><td>macOS osascript 拼源码注入（路径含 \" 组合）→ ARGV 传参</td></tr>
+    <tr><td>中等</td><td>APP_VERSION_FALLBACK/package.json 版本脱同步（误弹"发现新版本"）→ 对齐 1.1.2 + release.sh 发版时自动同步两处</td></tr>
+    <tr><td>中等</td><td>更新检查失败也写 24h 频控 → 仅成功时写；isNewer 丢预发布语义（beta 用户收不到正式版）→ 段值相等时带后缀视为更旧</td></tr>
+    <tr><td>中等</td><td>currentPage 越界不回收 / 失败上传行无移除 / 并发同文件不去重 / onPaste 未过滤 null → 全部修复</td></tr>
+    <tr><td>中等</td><td>CI：Secrets 只查 BASE64（配漏密码别名时构建直接挂）→ 四变量全查；NDK ls|head 取最旧 → sort -V 取最新；CSP null → 最小 CSP；api-push.sh 删除文件崩溃/丢执行位/硬编码仓库名 → 修复；build-all.sh win 失败不计 FAIL → 修复</td></tr>
+    <tr><td>文档</td><td>README 中英同步：-debug 后缀、全绿发布策略、universal 包、iOS 无自动发布说明</td></tr>
+  </table>
+  <p>验证：<code>cargo check</code> / <code>vite build</code> / 三个 shell 脚本 <code>bash -n</code> / workflow YAML 解析 / tauri.conf JSON 全部通过。</p>
+
+  <h3>12.8 二轮深度审查修复（同日；三路复查：对抗性回归 / 新鲜视角重扫 / CI 与多端配置）</h3>
+  <table>
+    <tr><th>严重度</th><th>问题与修复</th></tr>
+    <tr><td>高</td><td><b>CSP 回归（12.7 引入）</b>：img-src 缺 <code>http://127.0.0.1</code>，桌面/Android 缩略图全被静默拦截 → 补 host-source（省略端口=任意端口）；connect-src 补 <code>ipc: http://ipc.localhost</code>（Tauri 2 IPC 官方建议）</td></tr>
+    <tr><td>高</td><td><b>Android 出厂即核心功能不可用</b>：应用进程 $HOME 无效 → 默认共享目录 EACCES 服务启动即败，目录选择器又静默失败 → setup 注入 app 专属目录（tauri path API）、目录偏好文件同挪、catch 改明确提示</td></tr>
+    <tr><td>严重</td><td><b>Windows 复制文件 100% 失效</b>：Set-Clipboard 无 -LiteralPath 参数（只有 -Value，放的是路径文本）→ 改 SetFileDropList（CF_HDROP）+ STA，资源管理器直接粘贴出文件</td></tr>
+    <tr><td>严重</td><td><b>聊天清空在满 200 条后永久空白</b>：水位用条数（≤200 恒成立，解除条件永假）→ 改时间戳水位（重启后仍单调）</td></tr>
+    <tr><td>中等</td><td>私钥守卫 pipefail fail-open（已实测复现）：grep -q 命中大列表开头吃 SIGPIPE → 先落变量再 grep；publish job 警告死代码：job 级 if 全绿才运行导致警告 step 永不执行 → "非取消即运行"+step 级条件</td></tr>
+    <tr><td>中等</td><td>.ccpart 启动即清改为 7 天 TTL：立即全清毁掉"进程/系统重启后续传"（Android 退后台被杀无声归零）；part_lock 键 case-fold（APFS 大小写不敏感下同一文件两把锁交错写）；等锁 10s 超时 409（同名大文件不再无限排队撞死）；转正 rename 5×300ms 退避（Windows 目标被占用时"字节完整却报上传中断"）；safe_rel_path 保留形态仅上传拒绝（既有 aux.pdf/尾随空格文件不再下载删除全 400）；建目录失败显式报错 + 回滚改非递归 remove_dir</td></tr>
+    <tr><td>中等</td><td>前端：停服拦截上传；loadChat 在途互斥+补拉+10s 超时；上传完成不强跳第 1 页；iPadOS 伪装 UA 补判（MacIntel+多点触控）；iOS 隐藏文件夹入口与双分隔符；<code>clearedAt</code> 笔误（重命名漏改，失联路径每 2.5s ReferenceError）</td></tr>
+    <tr><td>低</td><td>release.sh 同步 package-lock 根版本；模块头"与 Python 版完全一致"注释更新</td></tr>
+  </table>
+  <p>验证：两路复查代理 17 项逐项推演全部通过（409 链路无脏写、PowerShell 逐字符核对、dialog 取消 vs 错误语义、CSP host-source 语义、CI 真值表）；<code>cargo check</code> / <code>vite build</code> 绿。版本号四处一致（1.1.2）。</p>
+
+  <h3>12.9 三、四、五轮深度审查与 v1.1.3 发版（10-28）</h3>
+  <table>
+    <tr><th>轮次</th><th>要点</th></tr>
+    <tr><td>第三轮<br><span class="small">回归 + 质量门</span></td><td><b>TTL 判定写反（高危）</b>：expired() 把 mtime 的 epoch 秒值当文件年龄，7 天保留是空实现、每次启停清空全部断点 → 改 now−mtime，未来 mtime 按未过期保留；记住用户端口（托盘/重启回放，不再静默漂移回 1688）；Android 偏好文件移出共享目录；续传完成捷径（同 upId 败者不再从头重传整份）；断点误清零（progress 查询失败保持 offset）；皮肤 --card-hover/btn-danger；clearedAt 笔误等</td></tr>
+    <tr><td>第四轮<br><span class="small">平台运行时 + 用户故事 + 清扫</span></td><td><b>Android 套桌面模板（严重）</b>：手机无下载按钮、打开/复制必报错 → 按 isRealDesktop 拆按钮组；<b>lan_ip 多网卡（三路收敛）</b>：VPN/TUN/代理下二维码编码隧道地址 → if-addrs 枚举 + 隧道过滤 + bridge 末位候选；<b>下载 Range</b>（206/416；自查抓到 N-M 未 take 截断破坏 HTTP 分帧）；上传并发闸 5 路 + 4xx 快速失败（Safari 6 连接限制）；Windows MAX_PATH 预检（UTF-16 计量 + .meta 后缀）；WebView2 embedBootstrapper；垃圾文件过滤；iOS blob 阈值 50MB；微信引导条；PowerShell 黑窗；深度 off-by-one；FAQ 防火墙/SmartScreen/mac 首启/VPN 警示；等 20+ 项</td></tr>
+    <tr><td>v1.1.3 发版</td><td>10-28 首发（TTL 缺陷版）→ 深查后<b>删除 Release 重建 tag</b>（防构建窗口期新旧资产混杂）；重建后 CI Windows 腿暴露 <code>encode_wide</code> 写在 PathBuf 上（E0599，#[cfg(windows)] 本地不编译不可见）→ 一行修复再重建 → <b>CI 全绿</b>：universal dmg 7MB / setup.exe 3.6MB（embedBootstrapper +2.5MB 换离线可装）/ msi 4.4MB / Android 4 包 5~8MB（正式签名可覆盖升级）；Release 说明按用户视角重写并发布</td></tr>
+  </table>
+  <p>验证基线：每轮 <code>cargo check</code> / <code>vite build</code> 全绿；发版前双路终检（发版门 0 阻断 + 对抗回归 16 项全过）。累计五轮审查共修复 <b>90+ 项</b>（致命 9 / 严重 10+ / 中等 40+）。</p>
+
+  <h3>12.10 手机上传慢结案 + 六轮深查 + v1.1.4（10-29）</h3>
+  <table>
+    <tr><th>类别</th><th>要点</th></tr>
+    <tr><td>排查结案<br><span class="small">手机上传视频慢</span></td><td><b>分片协议无罪</b>：服务端日志实锤——每片 8MB 仅 1.3-2.1s（5-6MB/s），但 iPhone 每片之间冻结 ~63s（片间无请求、无重试查询，iOS TCP 重传退避上限 60s 特征；Mac 同服务同文件毫秒级连发）。对策落地：<b>分片 1GB（整文件单请求）</b>把边界降到最少 + <b>XHR 替代 fetch</b>（fetch 无上传进度事件，单请求进度 0%→100% 跳变）→ onprogress 实时进度 + <b>进度闲置中止 15s</b>（onprogress 续命；替代按片大小缩放的总时长超时）+ 断点查询带 size 核对（响应冻结后重查直接确认完成，不从零重传）；服务端 <b>fsync 挪到收齐后</b>（中间片不刷盘，续传按实际长度对齐不拼洞）</td></tr>
+    <tr><td>高危修复<br><span class="small">双栈 v4-mapped</span></td><td><b>桌面"服务日志"面板一直全瞎的根因</b>：[::] 双栈监听下 IPv4 连接源地址是 ::ffff:127.0.0.1，is_loopback 只认纯 v4 → 控制接口把本机请求当远程 403（每 2s 的日志轮询全在吃 403）；连带访问码开启时同机浏览器被 is_local_source 误拦。新增 <code>normalize_peer</code> 统一折回纯 IPv4（中间件 + 各 handler 日志）</td></tr>
+    <tr><td>安全加固<br><span class="small">访问令牌</span></td><td><b>防爆破退避</b>：按源 IP 记连续失败，8 次后指数退避（15s→1h 封顶）；只统计「带码尝试」（无码轮询不计——首版曾把未配对页面 20s 轰进锁定且 429 不弹配对框）；<b>二轮深查抓到自身缺陷</b>：锁定窗内"正确码放行+导航豁免"可被伪造 Accept 头绕过（对/错码响应可区分即全速试码）→ 改为<b>锁定窗内一律 429（正确码也拒）</b>，导航回 429 可重试表单页；锁定中不记数不延长、配对成功即清零；配套：配对弹框挂起时 WS 停止重试（陈旧码握手烧额度）；apiFetch 把 429 也导向配对弹框（曾静默退化成"已停止"）；429 提示文案区分</td></tr>
+    <tr><td>加固与修复<br><span class="small">六轮深查其余产出</span></td><td>上传拒绝控制字符（CR/LF/NUL，Windows 文件名非法/跨端不一致）与 RTL 覆写符（U+202A-E 伪装扩展名）；聊天消息剥 NUL（mdChat 占位符伪造）；set_share_dir 运行中拒绝（纵深防御）；chat 接口不下发发言者 IP；F5 仅桌面壳劫持；分享链接含配对码时明示"对方可访问全部共享内容"；配对按钮文字居中（inline-flex 无主轴居中，通栏后贴左）；二轮复查确认 XHR/闲置中止/断点核对/pin_admit/normalize_peer/fsync-final/上传循环各边界全部自洽</td></tr>
+    <tr><td>v1.1.4 发版</td><td>版本号 Cargo.toml/config.js 同步 → README（安全须知补访问令牌）+ 全部 docs 同步至最新代码 → tag <code>v1.1.4</code></td></tr>
+  </table>
+  <p>验证：每轮 <code>cargo check</code> / <code>vite build</code> 全绿；上传策略变更有服务端日志级实测数据支撑（分片 1292ms/8MB vs 片间 63s 空档）。</p>
+
+  <div class="note">📌 下一步：真机人工验收（Windows 复制粘贴 / 桌面缩略图 / 聊天清空 / Android 目录取回 / VPN 二维码）→ 观察 CI Windows 腿 embedBootstrapper 首发表现 → 按后期规划推进（临时分享链接等）。</div>
+</section>
+
+<p class="small" style="text-align:center;padding:6px 0 20px">CC Flash · 整个过程历史改动记录 · 更新至 2026-10-29（含 v1.1.4） · 与《需求设计文档》《技术实现文档》《保姆级使用说明》配套阅读</p>
+</main>
+</div>
+</body>
+</html>

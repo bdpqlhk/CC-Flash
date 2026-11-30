@@ -1,0 +1,70 @@
+# 架构 · Architecture
+
+> 高层概览；完整的实现细节见 [技术实现文档](spec/技术实现文档.html) 与 [需求设计文档](spec/需求设计文档.html)。
+
+## 1. 形态
+
+```mermaid
+flowchart LR
+  B[电脑/手机浏览器] -->|HTTP + WS| S[Rust axum 本机服务]
+  A[Tauri 桌面/移动壳] -->|HTTP + WS / Tauri IPC| S
+  S -->|读写| F[(共享目录)]
+  S -->|读写| P[(偏好/聊天/历史/令牌)]
+  S <-->|UDP 多播/广播| N[同网段其他 CC Flash 节点]
+  A --> T[托盘 / 悬浮码 / 原生目录框]
+```
+
+- **桌面壳**：Tauri 2 + WKWebView（macOS）/ WebView2（Windows）；侧栏、托盘、悬浮码、原生目录选择、开机自启。
+- **移动 App**：Tauri Android 壳；本机也运行文件服务与聊天，可被同网段设备发现。
+- **浏览器端**：直接访问本机 HTTP 服务；电脑浏览器为顶部栏 + 文件抽屉，手机浏览器为单列时间线。
+- **服务端**：Rust + axum（HTTP/1.1）+ WebSocket + UDP 发现；无云依赖。
+
+## 2. 代码地图
+
+```
+src/
+  App.vue              # 绝大多数界面/交互（<script setup>）
+  Intro.vue            # 软件内介绍页
+  config.js            # 前端可调参数（与 config.rs 成对）
+  style.css            # 主题 token + 全部样式
+  update.js            # GitHub Releases 更新检查
+  acquisition.js       # 拖拽/粘贴/目录收集
+  peer-send.js         # 周边设备直发
+  browser-download.js  # 浏览器下载
+  service-control.js   # 服务控制
+  share-ticket-cache.js# 分享票据预取/缓存
+  ...
+src-tauri/
+  src/server.rs        # HTTP/WS/UDP、上传下载、聊天、PIN、发现、诊断
+  src/config.rs        # 服务端常量（与 config.js 成对）
+  src/lib.rs           # Tauri 装配、托盘、窗口、命令注册
+  assets/              # 内嵌 favicon 等
+  icons/               # 平台图标
+  dmg-assets/          # macOS 自定义安装窗资源
+  gen/android/         # Android 工程（Tauri 生成，签名读 CI 环境变量）
+scripts/               # 发版/构建/DMG/站点/许可证生成
+docs/                   # 需求、技术、使用说明、设计、规划、历史
+.selftest/              # 三轮功能自测 + 八档 UX + 瘦身脚本
+```
+
+## 3. 数据与端口
+
+- 默认端口 **1688**，被占用时顺延；发现端口 **53318–53321**。
+- 共享目录默认 `~/CC-Flash`（桌面，可在 CC设置修改）；偏好/聊天/历史/令牌在 Tauri 应用数据/配置目录。
+- 局域网 HTTP 明文；访问令牌可选；分享票据/媒体会话短时有效。详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
+- 上传：单请求整文件直传，流式落盘；`X-File-Size`/`Content-Length` 校验；失败回滚；同名顺延。下载：Range/ETag/If-Range。
+
+## 4. 六端与裁剪
+
+| 端 | 形态 | 说明 |
+| --- | --- | --- |
+| macOS | Tauri 桌面 | 托盘/悬浮码/原生目录框/自启；DMG 自定义安装窗 |
+| Windows | Tauri 桌面 | WebView2 引导器；NSIS；混合 DPI |
+| Linux | 源码构建 | 未发预编译包；依赖 GTK/WebKit |
+| Android | Tauri App | arm64-v8a；本机节点；前台服务保活 |
+| iOS | Safari 访问电脑 | 不提供原生安装包；iOS 源图标仅预留 |
+| 浏览器 | 电脑/手机 | 同一前端；浏览器不做设备发现/直发 |
+
+## 5. 构建与测试
+
+见 [BUILDING.md](BUILDING.md)、[TESTING.md](TESTING.md)、[RELEASING.md](RELEASING.md)。

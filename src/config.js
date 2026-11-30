@@ -33,7 +33,7 @@ export const WS_WATCHDOG_MS = 10000;            // WS 看门狗巡检间隔
 /* ---------- 界面 ---------- */
 export const NARROW_MAX_PX = 980;   // 手机窄屏断点
 export const NICK_MAX = 20;         // 启动兜底; /api/info 下发 nickMax 覆盖(config.rs NICK_MAX_CHARS)
-export const MSG_MAX = 20000;      // 启动兜底; /api/info 下发 msgMax 覆盖(config.rs MSG_MAX_CHARS)
+export const MSG_MAX = 200000;      // 启动兜底; /api/info 下发 msgMax 覆盖(config.rs MSG_MAX_CHARS)
 
 /* ---------- 服务 ---------- */
 export const DEFAULT_PORT = 1688;   // [同步: config.rs DEFAULT_PORT]
@@ -90,7 +90,7 @@ export const TIP_COPY_URL = "\n\n💡 温馨提示\n"
 export const TIP_QR = "🔔 请确保在同一 Wi-Fi 下打开；文件请尽快下载到本地";
 
 /* ---------- 页脚 ---------- */
-export const FOOTER_TEXT = "Copyright © 2026-Present 李航坤. All Rights Reserved.";
+export const FOOTER_TEXT = "Copyright © 2026-Present 李航坤. Licensed under the MIT License.";
 
 /* ---------- 主题迁移(v1.1.6: 皮肤 9 套精简为 6 套) ---------- */
 /* main.js(挂载前预上色)与 App.vue(选择器高亮)都要用 —— 求值顺序是 App.vue 先于
@@ -106,6 +106,10 @@ export const GITHUB_REPO = "bdpqlhk/CC-Flash";   // 发布仓库(owner/name)
 // /latest 不返回预发布版, 更新检查会永远收不到新版本。
 export const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
 export const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
+
+/* ---------- 问题反馈(第三方收集表单) ---------- */
+/* 第三方收集表单(问卷星); 以后换表单只改这一行。 */
+export const FEEDBACK_URL = "https://v.wjx.cn/vm/eBZmaIy.aspx";
 export const APP_VERSION_FALLBACK = "1.3.0";     // [同步: Cargo.toml version, release.sh 发版时自动改] 仅在服务端版本号未到达时展示
 export const UPDATE_CHECK_DELAY_MS = 3000;               // 启动后延迟再静默检查(等 appVersion 到位)
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;   // 静默检查频控: 24h 一次

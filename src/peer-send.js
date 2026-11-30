@@ -1,0 +1,95 @@
+export const peerPolicy = { credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" };
+export const identityError = "目标已更改、离线或不支持身份校验，请重新发现设备";
+
+export function discoveredPeer(devices, selected, byAddress = false) {
+  const sameAddress = p => p.ip === selected.ip && p.port === selected.port;
+  const matches = Array.isArray(devices) ? devices.filter(p => p &&
+    (byAddress ? sameAddress(p) : p.id === selected.id)) : [];
+  const [p] = matches;
+  if (matches.length !== 1 || p.online !== true || !sameAddress(p) ||
+      devices.some(other => other !== p && other?.online && sameAddress(other)) ||
+      typeof p.id !== "string" || !/^[\w-]{1,64}$/.test(p.id)) throw new Error(identityError);
+  return p;
+}
+
+// A target's PIN refusal, timeout or disappearance never consumes later targets.
+export async function deliverPeers(targets, deliver) {
+  const result = { sent: [], failed: [], skipped: [] };
+  for (const p of targets) result[await deliver(p)].push(p);
+  return result;
+}
+
+export async function checkReceiver(base, id, signal, request = fetch) {
+  const r = await request(base + "/api/receiver-check", {
+    ...peerPolicy, headers: { "X-Receiver-Id": id }, signal,
+  });
+  if (r.status !== 200 || (await r.json().catch(() => null))?.receiverId !== id) throw new Error(identityError);
+}
+
+export function fileReceipt(data, bytes, status = false) {
+  const name = status ? data?.name : data?.final;
+  if (data?.ok !== true || (status && data.done !== true) || !Number.isSafeInteger(bytes) ||
+      bytes < 0 || data.size !== bytes || typeof name !== "string" ||
+      /[\\:\x00-\x1f\x7f]/.test(name) || name.split("/").some(s => !s.trim() || s === "." || s === "..")) {
+    throw new Error("对方未确认最终文件名和字节数");
+  }
+  return name;
+}
+
+// XHR supplies real upload progress but cannot disable redirects. Give just this
+// request its own document policy; a 307/308 cannot replay it to another peer.
+export function uploadPeerFile(base, path, headers, file, signal, onAttempt) {
+  return new Promise((resolve, reject) => {
+    const origin = new URL(base).origin;
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    let xhr, timer, settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      frame.remove();
+      error ? reject(error) : resolve(value);
+    };
+    const stop = reason => {
+      if (xhr) { xhr.onabort = null; xhr.abort(); }
+      finish(new Error(reason));
+    };
+    const cancel = () => stop("aborted");
+    const progress = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stop("timeout"), 125000);
+    };
+    try {
+      if (signal?.aborted) return cancel();
+      document.body.append(frame);
+      const doc = frame.contentDocument;
+      const meta = doc.createElement("meta");
+      meta.httpEquiv = "Content-Security-Policy";
+      meta.content = `connect-src ${origin}`;
+      doc.head.append(meta);
+      xhr = new frame.contentWindow.XMLHttpRequest();
+      xhr.open("POST", origin + path);
+      xhr.withCredentials = false;
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      let loaded = 0;
+      xhr.upload.onprogress = e => {
+        if (e.loaded > loaded) { loaded = e.loaded; progress(); }
+      };
+      xhr.onerror = () => finish(new Error("network"));
+      xhr.onabort = () => finish(new Error("aborted"));
+      xhr.onload = () => {
+        if (xhr.responseURL !== origin + path) return finish(new Error("对方上传接口发生跳转"));
+        let data;
+        try { data = JSON.parse(xhr.responseText); } catch (_) {}
+        if (xhr.status !== 200) return finish(Object.assign(new Error(String(xhr.status)), { serverError: data?.error }));
+        try { finish(null, fileReceipt(data, file.size)); } catch (e) { finish(e); }
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      progress();
+      onAttempt();
+      xhr.send(file);
+    } catch (e) { finish(e); }
+  });
+}

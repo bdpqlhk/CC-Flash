@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 通知栏小图标必须是单色 drawable: 直接用自适应启动图标会显示白块/空白 -->
+<!-- 通知栏/状态栏小图标: CC Flash "戴眼镜的脸" 单色剪影(与应用图标同形象)。
+     小图标只能是单色 alpha 通道 —— 不能直接用自适应启动图标(会显示白块)。
+     evenOdd: 头部实心, 眼镜双镜片/鼻梁/微笑为挖空; 镜片与鼻梁不重叠避免 evenOdd 填充碎片。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
+        android:fillType="evenOdd"
         android:fillColor="#FFFFFFFF"
-        android:pathData="M12,2l4,4h-3v6h-2V6H8L12,2zM5,14v5h14v-5h2v5a2,2 0,0 1,-2 2H5a2,2 0,0 1,-2 -2v-5H5z" />
+        android:pathData="M12,2.2a9.8,9.8 0 1,0 0.01,0z M5.5,10.2a2.9,2.9 0 1,0 5.8,0a2.9,2.9 0 1,0-5.8,0z M12.7,10.2a2.9,2.9 0 1,0 5.8,0a2.9,2.9 0 1,0-5.8,0z M11.45,9.6h1.1v1.2h-1.1z M7,14.5Q12,21 17,14.5Q12,17.8 7,14.5z" />
 </vector>

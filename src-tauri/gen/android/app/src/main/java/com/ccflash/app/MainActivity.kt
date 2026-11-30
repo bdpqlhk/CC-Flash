@@ -67,7 +67,7 @@ class MainActivity : TauriActivity() {
         // 首次拒绝必须明确告知用户去哪里补授权。
         Toast.makeText(
           this,
-          "未授予本地网络权限：附近设备发现与电脑连接将不可用，请到系统设置 → 应用 → CC-Flash → 权限中开启",
+          "未授予本地网络权限：附近设备发现与电脑连接将不可用，请到系统设置 → 应用 → CC Flash → 权限中开启",
           Toast.LENGTH_LONG
         ).show()
         return

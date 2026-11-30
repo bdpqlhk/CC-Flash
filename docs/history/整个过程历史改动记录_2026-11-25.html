@@ -1,0 +1,121 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>CC Flash · 2026-11-25 全量审查与发布/保活加固</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #4f8af7;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<p style="margin:0 0 4px">本文保留对应日期的实现快照，不作为当前交互说明。当前最新实现为 v1.3.0（应用版本 1.3.0）；最近更新见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定、直发部分失败保留草稿/目标、剪贴板开关闸门、上传/聊天幂等、并发配额与持久化加固、Android 本地网络权限提示。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div><h1>CC Flash · 2026-11-25 全量审查与发布/保活加固</h1>
+<div class="meta">版本：v1.2.8+（本地 main 已含本轮修复，待发 v1.2.9）· 本轮对 Rust 服务端、Vue 前端、Android/iOS/桌面/浏览器与发版链路做全量审查；与《技术实现文档》《需求设计文档》《保姆级使用说明》配套阅读。</div>
+<div class="callout"><b>本轮重点</b>修复未认证慢连接/慢 body 导致的 DoS、IPv6 link-local 限流误伤、剪贴板 DELETE 无限流、发现协议地址迁移劫持；补齐 Windows PFX 签名、未签名 Release prerelease 策略、WebView2 离线安装器、Android connectedDevice 保活；修复移动端失联恢复、上传洪峰、预览竞态、直发看门狗与票据预取；补齐全平台字体 token 并完成三页 dir-2 真实视口复核。</div>
+
+<h2>一、服务端安全与可用性</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td>发现协议 IPv6→IPv4 迁移只要求“有一方令牌为空”，已知 id 可把发送目标劫持到攻击者 IP 并窃取配对码。</td><td>迁移必须双方令牌非空且一致；旧版空令牌不迁移。</td></tr>
+<tr><td>body 闸门在鉴权前占许可，32 条慢 POST body 可让聊天/剪贴板/分享全部 429。</td><td>鉴权先于闸门；按来源限 4 条 + 30s 超时，超时/断连释放许可。</td></tr>
+<tr><td><code>axum::serve</code> 无连接数上限、请求头无读超时，未认证空连接即可耗尽 fd。</td><td>自定义 accept 循环：连接信号量 128、HTTP 请求头 10s 超时、关闭时 1s 宽限后中止；WebSocket 升级保持可用。</td></tr>
+<tr><td>IPv6 link-local（fe80::/64）所有设备共用限流桶。</td><td>link-local 改用完整地址做 key；全局/ULA 仍保留 /64 聚合；发现/PIN/上传/下载/聊天/票据同步生效。</td></tr>
+<tr><td>剪贴板 DELETE 无限流，空删除也落盘/广播。</td><td>复用 <code>clip_admit</code>；空槽直接返回，不写盘不广播。</td></tr>
+<tr><td><code>set_share_dir_cmd</code> 与异步 <code>start()</code> 无互斥：路由用旧目录、票据/状态用新目录。</td><td>共享目录切换与 start/stop 共用生命周期锁（try_lock，避免 UI 长时间阻塞），运行中/启动中拒绝切换。</td></tr>
+</table>
+
+<h2>二、发版与平台</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td><code>release.sh</code> 私钥守卫漏 base64 编码 JKS（公开仓库可泄露 Android 发布密钥）。</td><td>增加 base64 解码魔数检查与 <code>key.properties/keystore.properties</code> 文件名拦截。</td></tr>
+<tr><td><code>FORCE_REPUBLISH=1</code> 无法重建已存在 tag，恢复路径失效。</td><td>确认 Release 未公开后删除远端旧 tag 再重建，重新触发 Actions。</td></tr>
+<tr><td>macOS 只配证书、缺公证凭据时 stapler 必然失败。</td><td>公证四件套只注入非空值；缺凭据时跳过 stapler 并 warning。</td></tr>
+<tr><td>Windows PFX 签名未接入 Tauri：只注入环境变量，配置 Secrets 反而让 Authenticode 复核失败。</td><td>workflow 用 <code>Import-PfxCertificate</code> 导入 PFX，生成 <code>certificateThumbprint/digestAlgorithm/timestampUrl</code> 配置并通过 <code>--config</code> 传给 Tauri。</td></tr>
+<tr><td>未签名/未公证桌面产物被当作正式版，更新检查会推给所有用户。</td><td>缺签名时仍公开发布，但 Release 标记为 <b>prerelease</b>，<code>update.js</code> 跳过；说明中注明安装方式。</td></tr>
+<tr><td>Windows 安装器依赖在线下载 WebView2。</td><td>为控制安装包体积，<code>webviewInstallMode</code> 保持 <b>downloadBootstrapper</b>；Windows 10/11 通常已自带 WebView2 运行时。</td></tr>
+<tr><td>Android 15+ <code>dataSync</code> 前台服务 6h/24h 配额导致数小时后静默停止。</td><td>切换为 <b>connectedDevice</b> 前台服务（声明 <code>FOREGROUND_SERVICE_CONNECTED_DEVICE</code> + <code>CHANGE_WIFI_STATE/CHANGE_NETWORK_STATE</code>），不再受该配额限制；保留 Wi-Fi/CPU 锁与忽略电池优化。</td></tr>
+</table>
+
+<h2>三、前端与交互</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td>移动壳本机服务停止后无失联提示/恢复入口。</td><td><code>control_status_cmd</code> 返回 <code>running:false</code> 时显式进入无信号层，恢复「重新启动本机服务」。</td></tr>
+<tr><td>服务停时批量上传逐个失败刷屏；toast 队列无上限。</td><td>入队前 <code>serviceDown()</code> 拦截并单条提示；toast 最多 5 条。</td></tr>
+<tr><td>预览重试迟到响应覆盖新打开的文件。</td><td>重试 await 后复检 <code>previewSeq/previewName</code>。</td></tr>
+<tr><td>直发无停滞看门狗；半开连接锁死 10 分钟；第二批文件被直接丢弃。</td><td>125s 无进展看门狗；第二批排队等待当前批次结束；多目标失败即停，避免配对框互相覆盖。</td></tr>
+<tr><td>票据预取遍历整页，可打满 60 张/分钟配额。</td><td>按注释只预取当前页前 8 个。</td></tr>
+<tr><td>关闭剪贴板自动同步时，粘贴仍回传局域网共享槽。</td><td>仅在 <code>clipSyncEnabled</code> 开启时回传；关闭时粘贴只填充输入框。</td></tr>
+<tr><td><code>--mono/--sans/--card2/--line2</code> 未定义，font 简写失效、字号回退 14px；未读/危险角标对比度不足。</td><td>补齐 <code>:root</code> token；移动三页功能字号 11–13px、输入框 16px；角标按主题切换深浅文字。</td></tr>
+</table>
+
+<h2>四、六套皮肤字号与配色校准</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td>非信号台皮肤在浅色模式下沿用深色皮肤的亮绿/亮红语义色，白底上对比不足；部分亮色强调色直接当正文（amber/mint 低于 4.5:1）。</td><td>浅色模式统一加深 <code>--success/--danger/--warning</code>；<code>--accent-text</code> 混色从 68% 降到 58%，六套配色在白底均 ≥4.7:1；运行胶囊/危险文字/激活标签按明暗切换深浅。</td></tr>
+<tr><td>手机正文 13px、文件名称/设备名称偏小，与主流 App 阅读习惯有差距。</td><td>消息正文 13→15px，文件卡名称 13.5px、文件列表名称 13.5px、设备名称 14px、设置标签 13px；元信息 11–11.5px，输入框保持 16px。</td></tr>
+<tr><td>六套皮肤 × 明暗在四页的渲染态未逐一验证。</td><td>信号台/深空蓝/石墨玫瑰/森林薄荷/暗夜紫/墨色琥珀 × 亮/暗 × 发送/设备/文件/设置，390×844 全量 detect：非“奶油底色”类 warning 全部为 0；320×640 四页无溢出。</td></tr>
+</table>
+
+<h2>五、功能自测与产物瘦身</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>后端功能自测</td><td><code>cargo test</code> 26/26：上传/同名改名/下载 HEAD/Range、聊天/限流、剪贴板往返、PIN/票据/媒体会话、发现/快照/去重、静态缓存、WebSocket 升级 + <code>chat:new</code> 事件。</td></tr>
+<tr><td>前端交互冒烟</td><td>16 项全部通过：四页切换、历史底部 sheet、文件选择态、令牌/色板/明暗切换、更多菜单、手动发送面板、介绍页与 FAQ、浏览器聊天页；无未捕获 JS 异常。</td></tr>
+<tr><td>六套皮肤 × 明暗 × 四页</td><td>390×844 全量渲染检测：非“奶油底色”warning 为 0；320×640 四页无溢出。</td></tr>
+<tr><td>前端瘦身</td><td>介绍页拆为按需 chunk：首屏主包 333,828→314,194 B（−19.6 KB）；介绍页 21,784 B 首次打开才加载，二维码 24,533 B 仍按需。</td></tr>
+<tr><td>Rust 瘦身</td><td>服务端只编译 HTTP/1.1（含 WebSocket 升级），移除 HTTP/2 分支；release 二进制 4,133,968 B，相比 auto 版本显示值 4.1M→3.9M。</td></tr>
+<tr><td>安装包瘦身</td><td>Windows WebView2 从 <b>offlineInstaller（约 +127 MB）</b> 恢复为 <b>downloadBootstrapper</b>，安装包保持最小；Win10/11 通常已自带运行时。Android 维持单 arm64 包 + zh/en 资源裁剪。</td></tr>
+</table>
+
+<h2>六、文档与验证</h2>
+<ul>
+<li>README / README.en、需求设计、技术实现、保姆级使用说明、软件介绍页与在应用内介绍页同步到最新行为；新增本文件并更新索引。</li>
+<li>三页在 <b>390×844 / 360×740 / 320×640</b> 真实视口截图复核；<code>impeccable detect</code> 渲染态 0 warning（仅保留信号台测量面板网格的 advisory）。</li>
+<li><code>cargo test</code> 25/25 通过；<code>npm run build</code> 通过；workflow YAML 与 <code>release.sh</code> shell 语法通过。</li>
+</ul>
+
+
+<h2>七、手机交互终稿、全端自测与二次瘦身</h2>
+<p>在 v1.2.9 已发布代码上完成手机端交互收口，并对前端、Rust 二进制、各端图标、DMG 做两遍可验证的瘦身。</p>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>底栏选中态</td><td>六套皮肤统一读取 <code>--accent</code>：手机为浅强调底 + 2px 顶部指示条；平板（≥560px）收成 72px 胶囊，避免整列高亮。</td></tr>
+<tr><td>未读角标</td><td>修复绝对定位左右同时生效被拉成长条；收成 14px 紧凑圆形角标，贴在「发送」标签右侧，保留计数。</td></tr>
+<tr><td>发送页消息</td><td>改为微信式左右气泡：头像、昵称/时间、自己/对方分列、长文本换行；系统回执居中；文件消息同步带头像。桌面/平板消息列分别限宽 760/640px 居中。</td></tr>
+<tr><td>设备页</td><td>移除本机行；DEVICES 改为附近设备数；每台设备增加历史入口，按设备过滤传输历史；雷达手机 178px/320 以下 166px，平板 230px，横屏保留 96px。</td></tr>
+<tr><td>平板与宽屏</td><td>设置页 560px、文件清单/聊天 640px 居中；发送目标栏对齐消息列；760/980/1280 无横向溢出。</td></tr>
+<tr><td>设置页关于</td><td>新增关于说明、当前版本、检查更新（移动壳打开 Releases）与版权；320px 下版权分两行且不拆姓名。</td></tr>
+<tr><td>全量自测</td><td><code>cargo test</code> 26/26；全功能 UI 自测 48 项断言 + 2 项渲染检查 0 失败（四页、气泡、历史过滤/搜索、多选取消、六皮肤明暗、关于区、320/390/760/980/1280、桌面/手机浏览器、介绍页）；<code>impeccable detect</code> 主要页面 0 warning（仅保留信号台网格/条纹与 10px 版权小字 advisory）。</td></tr>
+<tr><td>瘦身第一遍</td><td>前端主包 315,089→308,809 B（gzip 114,822→109,525 B），CSS 159,372→157,649 B（第一遍；加入平板适配后最终 158,970 B）；失联图 17,398→12,690 B；移除 Tauri 未使用的 <code>dynamic-acl</code>；Rust 二进制 4,100,896→4,051,104 B，.app 4.13→4.08 MiB。</td></tr>
+<tr><td>瘦身第二遍</td><td>Android/iOS/Windows 图标 RGBA 调色板压缩：总 PNG 1,809,610→1,220,070 B（−589,540 B；Android −195,455、iOS −279,269）；清理旧版本/临时 DMG 约 40 MB；DMG UDZO 2,882,479→UDBZ 2,722,246 B（−160,233 B，−5.6%），挂载校验版本 1.2.9 正常；Intel 包同步构建：.app 4.95 MiB、UDBZ dmg 2,838,060 B。</td></tr>
+<tr><td>悬浮球右键修复</td><td>pet 窗不再复用主窗口的四项右键菜单（复制页面地址/手动发送/重新扫描/设备诊断）；右键只阻止默认菜单，不弹自定义菜单。主窗口右键菜单保持原样，arm64/x64 包均已重建并实机复测；修复后首屏主包 308,841 B、arm64 dmg 2,722,021 B。</td></tr>
+<tr><td>桌面运行验证</td><td>本机 arm64 <code>CC-Flash.app</code> 启动成功，主窗与扫码浮窗正常显示；单实例/托盘/服务均可工作。Android/Windows/iOS 本机缺少完整工具链，由 CI 构建，相关图标与资源已同步优化。</td></tr>
+</table>
+
+<h2>八、桌面增强六项与右键修复</h2>
+<p>在 v1.2.9 上落地桌面端六项轻量增强，并保持原有鉴权/文件事件/日志管道；未引入新的压缩依赖。</p>
+<table>
+<tr><th>能力</th><th>落地结果</th></tr>
+<tr><td>托盘复制地址</td><td>托盘菜单新增「复制访问地址」，复制完整 <code>http://IP:端口</code>；主窗/悬浮球都不可见时用系统通知确认；托盘与悬浮球共用同一 Rust 剪贴板 helper。</td></tr>
+<tr><td>文件列表搜索</td><td>文件页新增搜索框，按文件名/上传者即时过滤；显示匹配计数、无结果清除入口；桌面抽屉、手机 FILES 页共用；不改变排序和已选集合。</td></tr>
+<tr><td>悬浮球拖拽上传</td><td>pet 窗监听 Tauri <code>onDragDropEvent</code>；文件顺序复制进本机共享并显示进度环/对勾/失败提示；同名顺延；文件事件广播让主窗与手机端立即刷新。实机从 Finder 拖入 <code>000-ccflash-drop-test.txt</code> 验证成功。</td></tr>
+<tr><td>悬浮球右键菜单</td><td>旧四项菜单已屏蔽；改为原生双项菜单「打开共享文件夹 / 复制访问地址」；服务停止时复制禁用；主窗口右键菜单不变。实机右键与复制 <code>pbpaste</code> 验证。</td></tr>
+<tr><td>诊断包</td><td>CC设置新增「导出诊断包」；生成 stored ZIP：meta/config/logs/README/<code>prefs/pref-pet-dbg-*</code>/manifest；不含 PIN/聊天/文件名，IP 只保留网段。实机导出并解压校验。</td></tr>
+<tr><td>日志导出</td><td>服务日志页新增「导出日志」；通过保存对话框写出完整 UTF-8 <code>.log</code>，不受当前筛选影响；Rust 写文件命令已单测。</td></tr>
+<tr><td>体积变化</td><td>首屏主包 308,841→315,221 B，CSS 158,970→161,630 B（新入口/面板）；Rust 二进制 4,051,104→4,084,368 B；arm64 dmg 2,719,457 B、.app 4.12 MiB；x64 dmg 2,849,014 B、.app 4.99 MiB；DMG 均已 UDBZ 压缩。功能增量导致体积小幅上升，仍维持轻量。</td></tr>
+<tr><td>验证</td><td><code>cargo test</code> 31/31；全量 UI 自测 53 项 0 失败；实机验证托盘复制、悬浮球双项菜单、Finder 拖入上传、诊断 ZIP 导出；设计稿见 <a href="../design/2026-11-25-桌面增强设计稿.html">桌面增强设计稿</a>。</td></tr>
+</table>
+
+<h2>九、全量审查修复与文档同步</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td>LAN 上传可执行文件后，桌面“打开”调用系统默认程序，存在用户点击后执行代码的风险。</td><td>前后端同时拦截可执行/脚本/快捷方式类型；只允许“在文件夹中显示”，Rust <code>open_path_cmd</code> 另检查 Unix 可执行位。</td></tr>
+<tr><td>悬浮球导入直接写最终文件名，半截文件可被其他设备下载，删除/崩溃会留下假成功或残留。</td><td>改为隐藏 <code>.ccimport-*.ccpart</code> 临时文件，校验源大小、fsync 后通过硬链接/原子 rename 转正；临时文件不进入列表，启动清理可回收。</td></tr>
+<tr><td>诊断包 README/UI 承诺不含聊天/文件名，但 logs.txt 原样包含聊天预览、文件名、共享路径与 IP。</td><td>诊断日志移除聊天/文件事件正文，替换共享路径并掩码 IPv4/IPv6；增加脱敏测试，同步 README/介绍页文案。</td></tr>
+<tr><td>访问令牌 enabled 标记写失败被吞掉，重启后可能出现“关闭标记 + 码值文件”而静默失去保护。</td><td><code>write_pin_enabled</code> 返回错误，<code>install_pin</code> 失败时撤掉码值并向 UI 报错；读到冲突状态按 fail-closed 保留保护。</td></tr>
+<tr><td>直发文件批次使用 manual=true，切换目标/离线后仍继续发给旧设备。</td><td>批量发送不再复用 manual 语义，逐文件检查当前 sendTargets 是否仍包含目标。</td></tr>
+<tr><td>全局粘贴在昵称/搜索/配对码等任意输入框粘贴文件也会上传或直发。</td><td>只有消息输入框接收文件粘贴，其余输入框阻止并提示。</td></tr>
+<tr><td>发送失败时草稿已清空；用户若在等待期间继续输入，原消息永久丢失。</td><td>失败时恢复原草稿；若用户已输入新内容则合并而非覆盖。</td></tr>
+<tr><td>搜索/翻页后“删除选中”会删除当前看不见的文件。</td><td>搜索、翻页、排序变化时清空选择；从聊天定位文件时先退出搜索。</td></tr>
+<tr><td>App.vue 卸载时调用未定义的 <code>stopIntroSpy()</code>，抛错并中断 WS/轮询/监听清理。</td><td>移除错误调用，清理顺序恢复；pet 异步监听/focus 逻辑一并补清理。</td></tr>
+<tr><td>手机文件选择态点击行仍打开操作面板；16px 勾选框热区过小。</td><td>选择态整行点击切换选择；勾选 label 扩为 28×44，文件 FILES tab 补新文件绿点。</td></tr>
+<tr><td>“清空消息”清不掉远端文件卡片；失焦回来会把上翻历史时的新消息标已读。</td><td>清空时同步清 remoteFiles；<code>markChatSeen</code> 仅贴底时推进已读水位。</td></tr>
+<tr><td>移动端偏好目录与 <code>save_text_pref_cmd</code> 写路径不一致；Unix 在途键统一小写会误锁同名不同大小写文件。</td><td>移动端统一走 <code>server::ui_pref_dir</code>；<code>active_key</code> 只在 Windows 折叠大小写。</td></tr>
+<tr><td>诊断/日志导出同步写、非原子且可写敏感启动/密钥目录。</td><td>改为异步 + 临时文件 fsync + rename；拒绝 <code>.ssh/.gnupg/LaunchAgents/Startup</code> 等路径。</td></tr>
+<tr><td>release.sh 的公开 Release 守卫 fail-open；同 tag 重发旧 CI run 可能先公开旧资产；未签名说明未写入正文。</td><td>gh 查询失败 fail-closed；CI 同组 cancel-in-progress；publish 自动追加未签名打开说明；macOS 校验改为 app 优先；lockfile 失败回滚。</td></tr>
+<tr><td>未签名 Release 全部标 prerelease，桌面自动更新永远无结果。</td><td>自动检查仍跳过 prerelease；手动检查允许看到并明确提示风险；移动端下载页改到 Releases 列表。</td></tr>
+</table>
+<p>本轮新增测试：Rust 34/34、全量 UI 冒烟 53 项 0 失败；macOS arm64/x64 桌面包重建并压缩。最终体积：首屏 JS 315,616 B、CSS 163,022 B、Intro 22,961 B、dist 约 596 KiB；Rust 二进制 4,084,640 B；arm64 dmg 2,711,773 B / x64 dmg 2,837,544 B（UDBZ）。文档：README、README.en、需求/技术/保姆（含三套风格版）、软件介绍页设计稿、后期规划/推广、应用内介绍页已同步；历史记录中的旧版本段落按历史快照保留。</p>
+<div class="small">CC Flash · 2026-11-25 · 本文件为当前实现的同步说明</div>
+</body></html>

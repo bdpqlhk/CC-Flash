@@ -1,0 +1,68 @@
+name: 报告 Bug
+description: 功能异常、崩溃、连接失败等问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索 [已有 Issues](https://github.com/bdpqlhk/CC-Flash/issues) 是否重复。
+        **安全漏洞请勿公开提交**，见 [SECURITY.md](https://github.com/bdpqlhk/CC-Flash/blob/main/SECURITY.md)。
+  - type: input
+    id: version
+    attributes:
+      label: 版本号
+      description: 设置页「关于」或 Release 名称（如 v1.3.0）
+      placeholder: v1.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      options:
+        - macOS
+        - Windows
+        - Android App
+        - 电脑浏览器
+        - 手机浏览器
+        - Linux（源码构建）
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量具体：在哪个页面、点了什么、预期与实际
+      placeholder: |
+        1. 打开 CC Flash，进入「服务中心」
+        2. 点击「启动服务」
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 报错原文、截图、现象描述
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 诊断包
+      description: 设置页可「导出诊断」（日志已自动脱敏 IP/文件名），可直接粘贴关键片段或说明已附上
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 两台设备在同一 Wi-Fi，且已排除微信内置浏览器（如适用）
+        - label: 已搜索过已有 Issue，确认不是重复问题

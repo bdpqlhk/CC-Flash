@@ -1,0 +1,44 @@
+name: 使用 / 构建问题
+description: 安装、连接、构建、平台差异等使用问题
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先看 [FAQ](https://github.com/bdpqlhk/CC-Flash/blob/main/docs/FAQ.md)、[使用说明](https://github.com/bdpqlhk/CC-Flash/blob/main/docs/site/软件使用说明.html) 与 [构建文档](https://github.com/bdpqlhk/CC-Flash/blob/main/docs/BUILDING.md)。
+        **安全漏洞请勿公开提交**，见 [SECURITY.md](https://github.com/bdpqlhk/CC-Flash/blob/main/SECURITY.md)。
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      description: Release 名称或 git commit（如 v1.3.0 / 1c8e28b）
+      placeholder: v1.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      options:
+        - macOS
+        - Windows
+        - Linux（源码构建）
+        - Android App
+        - 电脑浏览器
+        - 手机浏览器
+        - iOS Safari
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题
+      description: 你做了什么、期望什么、实际看到什么；相关日志请脱敏
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充
+      description: 截图、网络环境（路由器/AP 隔离/VPN）、安全软件等

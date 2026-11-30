@@ -8,8 +8,7 @@
 //!   GET  /api/files           → 文件列表 JSON(递归, 相对路径作文件名, 隐藏断点/标记产物)
 //!   GET  /api/download/*name  → 流式下载(Content-Disposition 带 RFC5987)
 //!   POST /api/upload          → 请求头 X-Filename(URL 编码, 支持子目录) + X-File-Size;
-//!                                单请求整文件直传直写最终名(同名原子占位 + (1)(2)… 顺延),
-//!                                写首字节前落 .{名}.ccup 完整性标记, 成功即删、启动见标记清半截
+//!                                写入隐藏临时文件，校验并落盘后原子发布，不覆盖同名文件
 //!   GET  /api/upload_progress → 断点查询(整文件直传下恒返回 0; 兼容遗留 .ccpart 断点)
 //!   GET  /api/chat            → 聊天记录(保留最近 200 条)
 //!   POST /api/chat            → 昵称截 20 字、消息上限 20 万字(超限 400, 可带 quote 引用快照)
@@ -76,6 +75,10 @@ pub struct ChatMsg {
     /// 客户端幂等键: 响应丢失后的同一条消息重试沿用同一 id, 服务端据此去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// 稳定的发送方标识(浏览器/壳本地生成): 用于判断"这条是不是我发的",
+    /// 不再用昵称比较(同昵称多设备/改昵称后旧消息会错位)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -83,6 +86,9 @@ pub struct ChatQuote {
     pub id: u64,
     pub nickname: String,
     pub message: String,
+    /// 直发场景由客户端快照兜底, 来源不可验证; 前端加“外部引用”标记
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// 文件投递事件：与文本聊天分开持久化，避免整目录上传把 200 条聊天上限挤爆；
@@ -94,6 +100,8 @@ pub struct FileEvent {
     pub size: u64,
     #[serde(default)]
     pub uploader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
     pub timestamp: f64,
 }
 
@@ -140,13 +148,62 @@ fn file_events() -> &'static Mutex<VecDeque<FileEvent>> {
 }
 
 /// 聊天记录持久化文件(与主题偏好同目录)。服务重启/应用重启后恢复最近 CHAT_MAX 条,
-/// 修复"关掉 CC-Flash 再打开聊天全空"的问题。
+/// 修复"关掉 CC Flash 再打开聊天全空"的问题。
 fn chat_history_file() -> Option<PathBuf> {
     // 单测共享进程/真实用户目录: 测试时不读写持久化, 保持 chat_log 的全新基线
     if cfg!(test) {
         return None;
     }
     ui_pref_dir().map(|d| d.join("chat-history.json"))
+}
+
+/// 聊天 id 高水位持久化: 删除当前最大 id 后重启, 只按历史 max 续号会复用
+/// 已删除消息的 id, 另一台仍缓存旧 id 的离线设备再发 DELETE 会误删新消息。
+fn chat_next_id_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    ui_pref_dir().map(|d| d.join("chat-next-id"))
+}
+
+fn load_chat_next_id() -> u64 {
+    chat_next_id_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn schedule_chat_next_id_save(id: u64) {
+    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(path) = chat_next_id_file() else { return };
+    if PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        loop {
+            // 与 flush_persistents 的 chat-next-id 直写共用同一把锁:
+            // 否则停服/退出 flush 的新值与调度线程的旧值仍可乱序落盘
+            let (cur, ok) = {
+                let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let cur = NEXT_CHAT_ID.load(Ordering::SeqCst).max(id);
+                (cur, write_secret_atomic(&path, cur.to_string().as_bytes()).is_ok())
+            };
+            if !ok {
+                // 写失败不空转重试(否则磁盘故障+持续发消息会变成热自旋):
+                // 下一条消息会重新调度, 停服/退出还有 flush_persistents 兜底
+                PENDING.store(false, Ordering::SeqCst);
+                push_log_err("聊天 id 高水位落盘失败：重启后可能复用已删除消息的 id".into());
+                return;
+            }
+            // 先放行再检查：放行前合并的更新在这里可见，放行后的更新可自行调度。
+            // 若已有新线程接手，不再写盘，也不能清掉它的 PENDING。
+            PENDING.store(false, Ordering::SeqCst);
+            if NEXT_CHAT_ID.load(Ordering::SeqCst) <= cur || PENDING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    });
 }
 
 fn load_chat_history() -> VecDeque<ChatMsg> {
@@ -188,10 +245,9 @@ fn load_chat_history() -> VecDeque<ChatMsg> {
 /// 聊天历史落盘串行化: 调用方在锁内只做内存序列化, 慢磁盘 IO 交给 spawn_blocking。
 /// 序号保证"较新的快照不会被迟到的旧写覆盖"; 固定 tmp 名由保存锁串行化, 不会互相踩踏。
 static CHAT_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static CHAT_SAVED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-fn chat_save_lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
+fn chat_save_lock() -> &'static Mutex<u64> {
+    static SAVED_SEQ: Mutex<u64> = Mutex::new(0);
+    &SAVED_SEQ
 }
 
 fn chat_history_json(q: &VecDeque<ChatMsg>) -> Option<Vec<u8>> {
@@ -211,24 +267,37 @@ fn write_chat_history_bytes(path: &Path, json: &[u8]) -> bool {
 
 /// 异步落盘: 聊天 handler 不再在 async 上下文里做磁盘 IO(共享目录/磁盘忙时
 /// 会阻塞 tokio worker, 拖慢 WS 心跳与所有 API)。首次调用后按序号串行写。
-fn schedule_chat_save(json: Option<Vec<u8>>) {
+fn chat_save_seq() -> u64 {
+    CHAT_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn commit_chat_snapshot(saved: &Mutex<u64>, seq: u64, write: impl FnOnce() -> bool) -> bool {
+    let mut saved = saved.lock().unwrap_or_else(|e| e.into_inner());
+    if seq <= *saved {
+        return true;
+    }
+    if !write() {
+        return false;
+    }
+    *saved = seq;
+    true
+}
+
+fn persist_chat_snapshot(path: &Path, seq: u64, json: &[u8]) {
+    if !commit_chat_snapshot(chat_save_lock(), seq, || write_chat_history_bytes(path, json)) {
+        push_log_err("聊天历史落盘失败：请检查磁盘空间/权限，当前消息可能在重启后丢失".into());
+    }
+}
+
+fn schedule_chat_save(seq: u64, json: Option<Vec<u8>>) {
     let (Some(path), Some(json)) = (chat_history_file(), json) else {
         return;
     };
-    let seq = CHAT_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let task = move || {
         // 300ms 合并窗口: 连续发送/粘贴时只落最新快照(序号检查会跳过旧任务),
         // 避免 20 万字消息配合大历史时每条都整段重写 + fsync。
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if seq <= CHAT_SAVED_SEQ.load(Ordering::SeqCst) {
-            return; // 已有更新的快照落盘
-        }
-        if write_chat_history_bytes(&path, &json) {
-            CHAT_SAVED_SEQ.store(seq, Ordering::SeqCst);
-        } else {
-            push_log_err("聊天历史落盘失败：请检查磁盘空间/权限，当前消息可能在重启后丢失".into());
-        }
+        persist_chat_snapshot(&path, seq, &json);
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let _ = handle.spawn_blocking(task);
@@ -249,17 +318,17 @@ fn schedule_file_events_save() {
     let Some(path) = file_events_file() else {
         return;
     };
-    let json = {
+    // 快照与取号必须同一临界区: 否则旧快照可能拿到更大序号最后落盘。
+    let (json, seq) = {
         let q = file_events().lock().unwrap_or_else(|e| e.into_inner());
         match serde_json::to_vec(&*q) {
-            Ok(j) => j,
+            Ok(j) => (j, FILE_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1),
             Err(e) => {
                 push_log_err(format!("文件历史序列化失败: {e}"));
                 return;
             }
         }
     };
-    let seq = FILE_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let task = move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let _g = file_save_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -285,7 +354,7 @@ fn schedule_file_events_save() {
 }
 
 /// 上传完成后记账为一条"文件消息"，并广播 chat:new 让所有端刷新时间线。
-fn record_file_event(name: String, size: u64, uploader: String) {
+fn record_file_event(name: String, size: u64, uploader: String, sender_id: Option<String>) {
     {
         let mut q = file_events().lock().unwrap_or_else(|e| e.into_inner());
         // 同名重传只保留最新一条: 否则同一路径会在时间线里出现多张卡片
@@ -294,6 +363,7 @@ fn record_file_event(name: String, size: u64, uploader: String) {
             name,
             size,
             uploader,
+            sender_id,
             timestamp: now_f64(),
         });
         while q.len() > FILE_EVENT_MAX {
@@ -309,7 +379,9 @@ fn record_file_event(name: String, size: u64, uploader: String) {
 static NEXT_CHAT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn next_chat_id() -> u64 {
-    NEXT_CHAT_ID.fetch_add(1, Ordering::SeqCst) + 1
+    let id = NEXT_CHAT_ID.fetch_add(1, Ordering::SeqCst) + 1;
+    schedule_chat_next_id_save(id);
+    id
 }
 
 /// 单条消息计入历史预算的字符数(昵称 + 正文 + 引用快照)。
@@ -329,7 +401,12 @@ fn chat_log() -> &'static Mutex<VecDeque<ChatMsg>> {
     static CHAT: OnceLock<Mutex<VecDeque<ChatMsg>>> = OnceLock::new();
     CHAT.get_or_init(|| {
         let q = load_chat_history();
-        let max = q.iter().map(|m| m.id).max().unwrap_or(0);
+        let max = q
+            .iter()
+            .map(|m| m.id)
+            .max()
+            .unwrap_or(0)
+            .max(load_chat_next_id());
         NEXT_CHAT_ID.store(max, Ordering::SeqCst);
         Mutex::new(q)
     })
@@ -692,7 +769,7 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         return IngestResult::default();
     }
     let port = v.get("port").and_then(|x| x.as_u64()).unwrap_or(0);
-    // 系统端口(1-1023)不可能是 CC-Flash 服务: 拒绝可减少"伪造包把发送方
+    // 系统端口(1-1023)不可能是 CC Flash 服务: 拒绝可减少"伪造包把发送方
     // 指向内网其他服务"的 SSRF 面; 0/超界同样拒绝。
     if !(1024..=u16::MAX as u64).contains(&port) {
         return IngestResult::default();
@@ -737,9 +814,11 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         .get(&id)
         .cloned()
     {
-        // 设备已 10 分钟没有任何宣告时允许换 IP/换令牌(真实 DHCP/重启);
+        // 设备已 90s 没有任何宣告时允许换 IP/换令牌(真实 DHCP/重启);
         // 在线期间则严格绑定, 挡住"等条目 30s 过期后从攻击者 IP 抢注"。
-        let b_stale = now_f64() - b.last_seen > 600.0;
+        // 与内存 TTL(30s)保持同一量级: 旧值 600s 会让换 Wi-Fi/DHCP 的设备
+        // 在列表里消失最长 10 分钟(与实际使用感知冲突)。
+        let b_stale = now_f64() - b.last_seen > 90.0;
         if b.ip != ip {
             let b_link_local_v6 = b.ip.starts_with("fe80:") || b.ip.contains('%');
             let new_ipv4 = !ip.contains(':');
@@ -758,7 +837,7 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
     }
     // 已登记设备 id 只允许从原 IP 续期: id 是明文广播的, 否则同网段任意主机
     // 可用"已知 id + 自己的 IP"覆盖目标条目(列表显示真设备名, 发送却落到攻击者)。
-    // 真实设备换 IP(DHCP)时最多等旧条目 TTL(30s)自然过期后重新登记。
+    // 真实设备换 IP(DHCP)时最多等旧条目 TTL(30s)过期、绑定 90s stale 后重新登记。
     if let Some(prev) = &previous {
         if prev.ip != ip {
             // 同一台设备会同时发出 IPv4 与 IPv6 link-local 宣告。若先到的 IPv6
@@ -1262,6 +1341,12 @@ fn send_announcement_on_all_interfaces(packet: &[u8], dest_port: u16) -> bool {
         if v4.ip.is_loopback() {
             continue;
         }
+        // 公网 IPv4 接口不广播昵称/平台/端口: 校园网/云主机/PPPoE 上直接持有
+        // 公网地址时, 旧实现会把发现报文发到公网同二层网段(TTL=1 只限路由跳数,
+        // 不限广播域)。接收端虽会按 is_lan_peer 丢弃，但抓包者仍可见。
+        if !is_lan_peer(std::net::IpAddr::V4(v4.ip)) {
+            continue;
+        }
         let sk = match socket2::Socket::new(
             socket2::Domain::IPV4,
             socket2::Type::DGRAM,
@@ -1377,7 +1462,7 @@ fn send_announcement_on_all_interfaces_v6(packet: &[u8], dest_port: u16) -> bool
         if discovery_iface_skipped(&it.name) {
             continue;
         }
-        let Some(idx) = iface_index(&it.name) else {
+        let Some(idx) = it.index.or_else(|| iface_index(&it.name)) else {
             continue;
         };
         let Ok(sk) = socket2::Socket::new(
@@ -1440,7 +1525,7 @@ fn ensure_discovery_v6(port: u16) {
             if v6.ip.is_loopback() || discovery_iface_skipped(&it.name) {
                 continue;
             }
-            if let Some(idx) = iface_index(&it.name) {
+            if let Some(idx) = it.index.or_else(|| iface_index(&it.name)) {
                 if sock.join_multicast_v6(&DISCOVERY_GROUP_V6, idx).is_ok() {
                     joined = true;
                 }
@@ -1470,7 +1555,7 @@ fn ensure_discovery_v6(port: u16) {
                         if v6.ip.is_loopback() || discovery_iface_skipped(&it.name) {
                             continue;
                         }
-                        if let Some(idx) = iface_index(&it.name) {
+                        if let Some(idx) = it.index.or_else(|| iface_index(&it.name)) {
                             if listener.join_multicast_v6(&DISCOVERY_GROUP_V6, idx).is_ok() {
                                 any = true;
                             }
@@ -1889,6 +1974,9 @@ fn discovery_packet_admit(peer: std::net::IpAddr) -> bool {
 /// 限流键: IPv6 按 /64 聚合 —— 同一网段内轮换接口地址(隐私扩展)不能刷新配额。
 /// v4(mapped 已折回)无轮换诉求, 仍按单地址计。
 fn rate_key(peer: std::net::IpAddr) -> std::net::IpAddr {
+    // 双栈监听下 IPv4 客户端是 ::ffff:a.b.c.d; 若不先折回纯 v4, pin_prefix6
+    // 会取前 8 字节(全 0)得到 "::", 所有 IPv4 设备共用同一个限流/连接桶。
+    let peer = normalize_peer(peer);
     pin_prefix6(peer).unwrap_or(peer)
 }
 
@@ -1974,6 +2062,12 @@ fn uploaders() -> &'static Mutex<HashMap<String, String>> {
     UP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 文件相对路径 → 上传者稳定 id(内存态; 重启后由文件事件历史补齐)
+fn uploader_senders() -> &'static Mutex<HashMap<String, String>> {
+    static S: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct UploadDone {
     name: String,
@@ -2025,7 +2119,9 @@ fn schedule_upload_results_save() {
                 m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
             };
             if let Ok(bytes) = serde_json::to_vec(&snap) {
-                let _ = std::fs::write(upload_results_file(), bytes);
+                // 原子写: 直接 write 掉电会留半截 JSON, 启动解析失败按空账本
+                // 处理, 之后响应丢失重试会生成 xxx(1) 重复文件。
+                let _ = write_secret_atomic(&upload_results_file(), &bytes);
             }
         });
     }
@@ -2040,7 +2136,13 @@ fn record_upload_result(id: &str, name: &str, size: u64) {
     let now = now_f64();
     m.retain(|_, r| now - r.ts < 24.0 * 3600.0);
     if m.len() > 2000 {
-        m.clear();
+        // 按时间淘汰最旧, 不再整体清空: 批量上传 >2000 个文件时清空会让
+        // 最近上传的幂等键也丢失, 响应丢失重试立刻产生重复文件。
+        let mut old: Vec<(String, f64)> = m.iter().map(|(k, r)| (k.clone(), r.ts)).collect();
+        old.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (k, _) in old.into_iter().take(m.len().saturating_sub(1500)) {
+            m.remove(&k);
+        }
     }
     m.insert(
         id.chars().take(64).collect(),
@@ -2191,9 +2293,9 @@ fn download_permits() -> &'static tokio::sync::Semaphore {
 }
 
 /// 目录列表并发闸: 遍历在 spawn_blocking 上跑, 无限制时空目录树可耗尽阻塞线程池。
-fn files_permits() -> &'static tokio::sync::Semaphore {
-    static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(2))
+fn files_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static S: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    S.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
 }
 
 /// 上传断点查询/取消的并发闸: 两者都会做 metadata / 整文件读取 / 阻塞删除,
@@ -2211,17 +2313,22 @@ enum PeerSlotKind {
     Download,
     Ws,
     Files,
+    /// 断点查询/上传状态/取消: 全局闸(8)之外再按来源限 2,
+    /// 否则单设备并发占满全局闸时其他设备的查询全部 429。
+    Meta,
 }
 fn peer_slots(kind: PeerSlotKind) -> &'static Mutex<HashMap<std::net::IpAddr, usize>> {
     static UP: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static DOWN: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static WS: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static FILES: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
+    static META: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     match kind {
         PeerSlotKind::Upload => UP.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Download => DOWN.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Ws => WS.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Files => FILES.get_or_init(|| Mutex::new(HashMap::new())),
+        PeerSlotKind::Meta => META.get_or_init(|| Mutex::new(HashMap::new())),
     }
 }
 fn peer_slot_try_acquire(
@@ -2370,7 +2477,7 @@ fn default_share_dir() -> PathBuf {
         }
     }
     // Android 应用进程 $HOME 无效(落到 "/" 或相对路径 → EACCES, 服务启动即失败):
-    // 由 lib.rs setup 注入 app 专属目录(父); 共享目录为其下 CC-Flash 子目录,
+    // 由 lib.rs setup 注入 app 专属目录(父); 共享目录为其下 CC Flash 子目录,
     // 偏好文件平级置放(不进共享目录内部, 否则会被 HTTP 列表当普通文件展示)
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let Some(d) = platform_default_dir() {
@@ -2407,14 +2514,14 @@ fn default_share_dir() -> PathBuf {
 /// 移动端专属: setup 阶段注入的 app 专属目录(Android/iOS 的 $HOME 不可用)。
 /// 桌面端无此机制, default_share_dir 走 $HOME 分支。
 #[cfg(any(target_os = "android", target_os = "ios"))]
-static PLATFORM_DEFAULT_DIR: OnceLock<String> = OnceLock::new();
+static PLATFORM_DEFAULT_DIR: OnceLock<PathBuf> = OnceLock::new();
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn set_platform_default_dir(dir: String) {
+pub fn set_platform_default_dir(dir: PathBuf) {
     let _ = PLATFORM_DEFAULT_DIR.set(dir);
 }
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn platform_default_dir() -> Option<&'static str> {
-    PLATFORM_DEFAULT_DIR.get().map(String::as_str)
+fn platform_default_dir() -> Option<&'static Path> {
+    PLATFORM_DEFAULT_DIR.get().map(PathBuf::as_path)
 }
 
 fn share_slot() -> &'static Mutex<PathBuf> {
@@ -2443,15 +2550,29 @@ pub fn share_dir() -> PathBuf {
 }
 
 /// 更换共享目录(与 PyQt 版一致: 运行中锁定, 停止后下次启动生效); 同步持久化选择
-pub fn set_share_dir(p: PathBuf) {
-    *share_slot().lock().unwrap_or_else(|e| e.into_inner()) = p.clone();
-    // 原子写: 掉电落在 truncate 与写完之间会留下空文件 → 下次启动回落默认目录,
-    // 用户会以为共享文件全部消失
-    if let Err(e) = write_secret_atomic(&share_pref_file(), p.to_string_lossy().as_bytes()) {
-        push_log_warn(format!("共享目录偏好保存失败(重启后可能回落默认目录): {e}"));
-    }
+fn set_share_dir(p: PathBuf) -> std::io::Result<()> {
+    let mut live = share_slot().lock().unwrap_or_else(|e| e.into_inner());
+    persist_then_set(&mut *live, p, |path| {
+        // 回载读取 UTF-8 并 trim；不能把重启后会指向别处的路径报告为成功。
+        let text = path.to_str().filter(|s| s.trim() == *s).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "目录路径无法无损保存")
+        })?;
+        write_secret_atomic(&share_pref_file(), text.as_bytes())
+    })?;
+    drop(live);
     // 换目录后旧票据按同名可能解析到新目录的文件, 必须全部作废
     clear_share_tickets();
+    Ok(())
+}
+
+fn persist_then_set<T>(
+    live: &mut T,
+    next: T,
+    persist: impl FnOnce(&T) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    persist(&next)?;
+    *live = next;
+    Ok(())
 }
 
 pub fn is_running() -> bool {
@@ -2465,10 +2586,10 @@ pub fn is_running() -> bool {
 pub fn open_with_system(target: &str) -> Result<(), String> {
     // iOS 沙箱禁止 spawn 外部进程: 旧 cfg 会落到 xdg-open 分支必然失败。
     // 明确报错, 前端据此走"复制链接, 请在浏览器中打开"的兜底路径
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let _ = target;
-        return Err("iOS 壳不支持直接调起浏览器，请复制链接后在浏览器中打开".into());
+        return Err("移动壳请通过 opener 打开链接；本地文件请复制到共享目录后下载".into());
     }
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -2494,39 +2615,12 @@ pub fn open_with_system(target: &str) -> Result<(), String> {
             c
         }
     };
-    // Android: 用 am 发 ACTION_VIEW 意图交给系统浏览器(壳内下载/外链的落地通道);
-    // WebView 无 DownloadListener, 锚点下载在安卓壳内不会有任何动作
-    #[cfg(target_os = "android")]
-    let mut cmd = {
-        // 本地文件路径不是 content:// URI, `am -d <path>` 必然 ActivityNotFound
-        // (FileProvider 改造需真机验证, 先明确拒绝而不是报"系统浏览器启动失败")(B2-9);
-        // URL 仍走 ACTION_VIEW 交给系统浏览器 —— 这是壳内外链的落地通道
-        if !(target.starts_with("http://") || target.starts_with("https://")) {
-            return Err("Android 壳不支持应用内打开本地文件，请在系统文件管理器中查看".into());
-        }
-        let mut c = std::process::Command::new("am");
-        c.arg("start")
-            .arg("-a")
-            .arg("android.intent.action.VIEW")
-            .arg("-d")
-            .arg(target);
-        c
-    };
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
         c.arg(target);
         c
     };
-    #[cfg(target_os = "android")]
-    {
-        // am 是短命启动器: 同步拿退出码, 失败时如实报错而不是"假成功"
-        let st = cmd.status().map_err(|e| e.to_string())?;
-        if !st.success() {
-            return Err("系统浏览器启动失败，请复制链接后手动打开".into());
-        }
-        return Ok(());
-    }
     #[cfg(not(target_os = "android"))]
     {
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
@@ -2728,13 +2822,21 @@ pub fn lan_ip() -> String {
 async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
     if let Ok(l) = tokio::net::TcpListener::bind(("::", p)).await {
         // 少数系统 net.ipv6.bindv6only=1: [::] 绑上但 v4 不通, 此时必须放弃回落,
-        // 否则局域网里绝大多数 IPv4 设备全部失联
-        if tokio::net::TcpStream::connect(("127.0.0.1", p))
-            .await
-            .is_ok()
-        {
-            push_log(format!("监听 [::]:{p}（IPv6 双栈，兼容 v4-mapped 连接）"));
-            return Some(l);
+        // 否则局域网里绝大多数 IPv4 设备全部失联。
+        // 不能只凭 connect 成功判定: 本机可能已有别的进程监听 127.0.0.1:p
+        // (开发服务/代理), 旧实现会连到它并误判双栈可用。这里用同一个 listener
+        // accept 一次, 校验连入端口等于探针本地端口, 才认可 v4-mapped。
+        if let Ok(probe) = tokio::net::TcpStream::connect(("127.0.0.1", p)).await {
+            let expect = probe.local_addr().ok().map(|a| a.port());
+            if let Ok(Ok((incoming, peer))) =
+                tokio::time::timeout(std::time::Duration::from_millis(300), l.accept()).await
+            {
+                drop(incoming);
+                if expect == Some(peer.port()) {
+                    push_log(format!("监听 [::]:{p}（IPv6 双栈，兼容 v4-mapped 连接）"));
+                    return Some(l);
+                }
+            }
         }
         drop(l);
     }
@@ -2820,25 +2922,20 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         );
     }
     tauri::async_runtime::block_on(async move {
-        // 启动清理必须与上传的"占位→标记→登记"共用 file_op_lock:
-        // 否则一个正在等待锁的旧 handler 会在清理之后才创建文件, 而 stop() 可能
-        // 已把 STOPPING 复位; 紧接着的清理会删掉它正在写的成品(Unix 上 unlink
-        // 仍打开的 inode, handler 继续写完并回 200, 文件却已消失)。
+        // Do not recover legacy uploads or expire staging files under an active writer.
         {
             let _op = file_op_lock().lock().await;
-            // 顺序敏感: 必须先清硬中断残留 —— 若先跑 clean_stale_parts(7天TTL按
-            // is_part_artifact 删标记), 老标记被删而半截成品留下, 后者再也识别不出来。
             // 仍有在途上传时跳过破坏性清理: stop() 的 3s 等待不是硬保证。
             if active_uploads()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_empty()
             {
-                clean_incomplete_uploads(&share); // 标记在 → 成品必是半截(启动时无在途上传)
+                clean_incomplete_uploads(&share);
+                clean_stale_parts(&share);
             } else {
                 push_log_warn("仍有在途上传，本次启动跳过残留清理".into());
             }
-            clean_stale_parts(&share); // 再清理过期续传断点(期内保留, 支持重启后续传)
         }
         let mut candidates: Vec<u16> = Vec::new();
         if let Some(p0) = preferred {
@@ -2891,7 +2988,9 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
 
         PORT.store(port, Ordering::Relaxed);
         LAN_ACTIVE.store(want_lan, Ordering::SeqCst);
-        ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
+        if want_lan {
+            ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
+        }
                             // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
                             // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
         if preferred.is_some() {
@@ -2953,10 +3052,13 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                             drop(stream);   // 连接已满: 直接关闭, 不再 spawn 任务
                             continue;
                         };
+                        // 按 rate_key 聚合(IPv6 /64 视为同一来源): 否则轮换 /64 内地址
+                        // 即可绕过 32/来源, 用极少主机占满 128 个全局连接槽
+                        let peer_ip = rate_key(addr.ip());
                         {
                             let slot = PEER_CONN.get_or_init(|| Mutex::new(HashMap::new()));
                             let mut m = match slot.lock() { Ok(g) => g, Err(_) => { drop(stream); drop(permit); continue; } };
-                            let c = m.entry(addr.ip()).or_insert(0);
+                            let c = m.entry(peer_ip).or_insert(0);
                             if *c >= PEER_CONN_MAX {
                                 drop(stream);   // 单来源连接超限
                                 drop(permit);
@@ -2964,7 +3066,7 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                             }
                             *c += 1;
                         }
-                        let conn_guard = PeerConnGuard(addr.ip());
+                        let conn_guard = PeerConnGuard(peer_ip);
                         let mut app = app.clone();
                         conns.spawn(async move {
                             let svc = match app.call(addr).await {
@@ -3058,7 +3160,7 @@ fn clean_stale_parts(share: &Path) {
                 .duration_since(t)
                 .map(|d| d.as_secs() >= UPLOAD_PART_TTL_SECS)
                 .unwrap_or(false),
-            Err(_) => true, // 时间戳拿不到按过期处理
+            Err(_) => false,
         }
     }
     fn walk(dir: &Path, n: &mut usize, depth: usize, budget: &mut CleanBudget) {
@@ -3076,26 +3178,23 @@ fn clean_stale_parts(share: &Path) {
             let Ok(md) = e.metadata() else { continue }; // DirEntry::metadata 不跟随符号链接
             if md.is_dir() {
                 walk(&p, n, depth + 1, budget);
-            } else if md.is_file()
+            } else if md.is_file() && expired(&md)
                 && p.file_name()
                     .and_then(|s| s.to_str())
-                    // 只回收"带会话指纹的旧断点"和系统的原子写临时名; 普通用户文件
-                    // 即使同名同后缀也保留。.ccup 由 clean_incomplete_uploads 单独处理。
-                    .map_or(false, |n| {
-                        let low = n.to_ascii_lowercase();
-                        if low.ends_with(".ccpart.meta.tmp") {
-                            return true;
+                    // A stage name or a .meta.tmp suffix alone proves nothing after restart.
+                    .is_some_and(|name| {
+                        let low = name.to_ascii_lowercase();
+                        // Keep the ownership record until the corresponding part is gone,
+                        // independent of directory iteration order and its own age.
+                        if let Some(part) = low.strip_suffix(UPLOAD_PART_META_SUFFIX) {
+                            if part.ends_with(UPLOAD_PART_SUFFIX)
+                                && require_absent(&dir.join(&name[..part.len()])).is_err()
+                            {
+                                return false;
+                            }
                         }
-                        // 悬浮球导入的隐藏临时文件: 没有 meta, 用固定前缀识别
-                        if low.starts_with(".ccimport-") && low.ends_with(".ccpart") {
-                            return true;
-                        }
-                        is_session_part_name(&low)
-                            && !low.ends_with(".ccup")
-                            // 必须能对上 meta 里的会话 id, 否则可能是用户自己的同名文件
-                            && session_part_meta_matches(&p, &low)
+                        session_part_meta_matches(&p, &low)
                     })
-                && expired(&md)
                 && std::fs::remove_file(&p).is_ok()
             {
                 *n += 1;
@@ -3116,11 +3215,72 @@ fn clean_stale_parts(share: &Path) {
     }
 }
 
-/// 硬中断残留清理(#1 数据完整性): upload 在写入首个字节前先创建 `.{文件名}.ccup` 标记,
-/// 成功后删除; 崩溃/停服超时 abort/进程被杀都不会走到错误清理路径 —— 启动时见标记即认定
-/// 对应成品是半截文件, 连标记一并删除。仅启动执行(此刻必无在途上传)。
-/// 残余窗口: "占位创建后、标记创建前"崩溃会留下 0 字节成品(无标记)——空文件肉眼可辨,
-/// 不属"与完整文件无法区分"的静默损坏, 接受。
+/// Move within one filesystem without replacing any directory entry (including dangling links).
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        #[cfg(target_vendor = "apple")]
+        let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let rc = unsafe {
+            libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(),
+                libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE)
+        };
+        if rc != 0 { return Err(std::io::Error::last_os_error()); }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
+            let mut s: Vec<_> = p.as_os_str().encode_wide().collect();
+            if s.contains(&0) { return Err(std::io::ErrorKind::InvalidInput.into()); }
+            s.push(0);
+            Ok(s)
+        };
+        let (from, to) = (wide(from)?, wide(to)?);
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android", windows))]
+    return Ok(());
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android", windows)))]
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn require_absent(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(e) => Err(e),
+    }
+}
+
+fn require_free_marker(dest: &Path) -> std::io::Result<()> {
+    let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
+    require_absent(&dest.with_file_name(format!(".{base}.ccup")))
+}
+
+fn recover_incomplete(path: &Path, name: &str, candidates: usize) -> std::io::Result<()> {
+    for i in 0..candidates {
+        let suffix = if i == 0 { String::new() } else { format!("-{i}") };
+        let alt = path.with_file_name(format!("{name}.incomplete{suffix}"));
+        match require_free_marker(&alt).and_then(|()| rename_exclusive(path, &alt)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => return result,
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Recover old direct-write uploads without overwriting existing files.
 fn clean_incomplete_uploads(share: &Path) {
     fn walk(dir: &Path, n: &mut usize, depth: usize, budget: &mut CleanBudget) {
         if depth > CLEAN_MAX_DEPTH {
@@ -3136,21 +3296,10 @@ fn clean_incomplete_uploads(share: &Path) {
             let p = e.path();
             let Ok(md) = e.metadata() else { continue };
             if md.is_dir() {
-                // 目录形态的 ".x.ccup" 是攻击残留(上传接口已拒绝, 但旧版本可创建):
-                // 只清理空目录, 非空目录递归后保留, 绝不能删用户数据
-                if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                    let l = fname.to_ascii_lowercase();
-                    if l.starts_with('.') && l.ends_with(".ccup") {
-                        if std::fs::remove_dir(&p).is_ok() {
-                            *n += 1;
-                            push_log_warn(format!("清理目录形态的上传标记 {fname}"));
-                        }
-                        continue;
-                    }
-                }
                 walk(&p, n, depth + 1, budget);
                 continue;
             }
+            if !md.is_file() { continue; }
             let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -3163,138 +3312,27 @@ fn clean_incomplete_uploads(share: &Path) {
                 continue;
             };
             let final_path = dir.join(final_name);
-            // 标记格式: 首行会话令牌 / 第二行声明大小(可选); "ok" = 上传成功但标记删除失败。
-            // 不是这两种形态的一律视为用户自己的 .ccup 文件, 绝不触碰(旧实现见名就删同名成品)。
-            // 只读前 256 字节: token 26 + 声明大小 < 20, 足够; 避免用户大 .ccup 整份读入。
-            let content = read_ccup_prefix(&p, 256).unwrap_or_default();
+            // Only a namespaced record authorizes recovery. Neither "ok" nor a bare
+            // hex string establishes ownership, even if a sibling has the stated size.
+            let Some(content) = read_ccup_prefix(&p, 256) else { continue };
             let mut lines = content.lines();
             let token = lines.next().unwrap_or("").trim();
             let declared = lines.next().and_then(|s| s.trim().parse::<u64>().ok());
-            let done = token == "ok";
-            if !done && !is_upload_token(token) {
-                // 空标记 = 崩溃在"建标记后、写令牌前": 成品通常还是 0 字节, 直接回收。
-                // 非空内容一律视为用户自己的 .x.ccup, 保留并提示(不静默删用户文件)。
-                if token.is_empty() {
-                    if let Ok(md) = std::fs::metadata(&final_path) {
-                        if md.is_file() && md.len() == 0 {
-                            let _ = std::fs::remove_file(&final_path);
-                            if std::fs::remove_file(&p).is_ok() {
-                                *n += 1;
-                                push_log_warn(format!("清理空上传标记与 0 字节残留 {final_name}"));
-                            }
-                        }
-                    }
-                    continue;
-                }
-                // v1.2.1 及更早的标记是裸 16 位 hex: 只做安全迁移 ——
-                // 成品大小与声明吻合时清标记；不吻合时保留标记/成品，绝不自动删成品
-                // (避免把用户自己的 .x.ccup 文件误判后删掉同名文件)。
-                let old_style = token.len() == 16
-                    && token
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-                if old_style && declared.is_some() {
-                    let complete = declared.map_or(false, |d| {
-                        d > 0
-                            && std::fs::metadata(&final_path)
-                                .map(|m| m.is_file() && m.len() == d)
-                                .unwrap_or(false)
-                    });
-                    if complete && std::fs::remove_file(&p).is_ok() {
-                        push_log_warn(format!("清理旧版完成标记(成品完好) {final_name}"));
-                    } else {
-                        push_log_warn(format!(
-                            "发现旧版上传标记 .{final_name}.ccup，成品未自动删除；如为残留请手动清理"
-                        ));
-                    }
-                }
+            if !is_upload_token(token) || safe_rel_path(final_name, true).as_deref() != Some(final_name) {
                 continue;
             }
-            let mut removed = false;
-            if done {
-                removed |= std::fs::remove_file(&p).is_ok();
-                if removed {
-                    push_log_warn(format!("清理未删除的完成标记(成品完好) {final_name}"));
+            match std::fs::symlink_metadata(&final_path) {
+                Ok(md) if md.is_file() && declared != Some(md.len()) => {
+                    if let Err(e) = recover_incomplete(&final_path, final_name, 1000) {
+                        push_log_warn(format!("未能安全保留上传残留 {final_name} ({e})，保留标记"));
+                        continue;
+                    }
                 }
-                continue;
+                Ok(md) if md.is_file() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => continue,
             }
-            // 无声明大小(客户端未发 X-File-Size): 无法区分"半截"与"已完整落盘但标记未删"。
-            // 绝不能按"判定不了就删"处理 —— 崩溃窗口前用户可能已把文件换成自己的完整文件。
-            // 非破坏性做法: 把成品改名保留(.incomplete 后缀), 清标记让用户在列表里看到并自行判断。
-            if declared.is_none() {
-                match std::fs::metadata(&final_path) {
-                    Ok(md) if md.is_file() => {
-                        let mut alt = dir.join(format!("{final_name}.incomplete"));
-                        let mut variant = 1u32;
-                        while alt.exists() && variant < 1000 {
-                            alt = dir.join(format!("{final_name}.incomplete-{variant}"));
-                            variant += 1;
-                        }
-                        match std::fs::rename(&final_path, &alt) {
-                            Ok(()) => {
-                                let _ = std::fs::remove_file(&p);
-                                push_log_warn(format!(
-                                    "发现无大小声明的上传残留 {final_name}，已改名保留为 {}（请人工确认完整性）",
-                                    alt.file_name().and_then(|s| s.to_str()).unwrap_or("*.incomplete")
-                                ));
-                            }
-                            Err(e) => push_log_warn(format!(
-                                "无大小声明的上传残留 {final_name} 改名失败({e})，保留原标记等待下次启动"
-                            )),
-                        }
-                    }
-                    _ => {
-                        let _ = std::fs::remove_file(&p);
-                    }
-                }
-                continue;
-            }
-            // 声明大小吻合 = 崩溃发生在"成品已完整落盘、标记尚未删除"的窗口:
-            // 保留成品, 只清标记(旧实现会把完整文件当半截删掉)
-            let complete = declared.map_or(false, |d| {
-                d > 0
-                    && std::fs::metadata(&final_path)
-                        .map(|m| m.is_file() && m.len() == d)
-                        .unwrap_or(false)
-            });
-            if complete {
-                removed |= std::fs::remove_file(&p).is_ok();
-                if removed {
-                    push_log_warn(format!("清理完成标记(成品大小吻合, 已保留) {final_name}"));
-                }
-            } else {
-                // 声明大小不吻合时也不能直接删成品: 硬杀进程后用户可能在重启前
-                // 把该路径换成自己的完整文件。采用与"无声明大小"相同的非破坏性策略,
-                // 改名保留 .incomplete, 只清标记, 让用户自行确认。
-                match std::fs::metadata(&final_path) {
-                    Ok(md) if md.is_file() => {
-                        let mut alt = dir.join(format!("{final_name}.incomplete"));
-                        let mut variant = 1u32;
-                        while alt.exists() && variant < 1000 {
-                            alt = dir.join(format!("{final_name}.incomplete-{variant}"));
-                            variant += 1;
-                        }
-                        match std::fs::rename(&final_path, &alt) {
-                            Ok(()) => {
-                                let _ = std::fs::remove_file(&p);
-                                removed = true;
-                                push_log_warn(format!(
-                                    "发现大小不符的上传残留 {final_name}，已改名保留为 {}（请人工确认完整性）",
-                                    alt.file_name().and_then(|s| s.to_str()).unwrap_or("*.incomplete")
-                                ));
-                            }
-                            Err(e) => push_log_warn(format!(
-                                "大小不符的上传残留 {final_name} 改名失败({e})，保留原标记等待下次启动"
-                            )),
-                        }
-                    }
-                    _ => {
-                        let _ = std::fs::remove_file(&p);
-                        removed = true;
-                    }
-                }
-            }
-            if removed {
+            if std::fs::remove_file(&p).is_ok() {
                 *n += 1;
             }
         }
@@ -3405,10 +3443,14 @@ pub fn stop() -> bool {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         });
+        // 停服是用户可见的"结束": 把 300ms 合并窗口里的最后一条聊天/文件/
+        // 剪贴板记录同步落盘, 避免紧接着退出时丢最后一条。
+        flush_persistents();
         STOPPING.store(false, Ordering::SeqCst);
         STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
         true
     } else {
+        flush_persistents();
         STOPPING.store(false, Ordering::SeqCst);
         STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
         false
@@ -3421,27 +3463,38 @@ pub fn autostart() -> Result<u16, String> {
     start(last_preferred_port())
 }
 
-/// 桌面端与移动端都作为独立节点监听局域网(产品定位就是同 Wi-Fi 互传)。
-/// 移动端首次启动自动生成本机访问令牌, 同网段设备需配对码; 不再提供"仅回环"开关。
-static OPEN_LAN: AtomicBool = AtomicBool::new(true);
-fn open_lan() -> bool {
-    // 桌面端与移动端都始终监听局域网(产品定位就是同一 Wi-Fi 互传), 不再提供开关;
-    // 历史 open_lan_pref=0 不再生效, 避免"设置页没有入口却停在仅本机"的死角。
-    // 移动端仍自动生成本机访问令牌, 同网段设备需配对码。
-    OPEN_LAN.load(Ordering::Relaxed)
+fn desktop_lan_pref(saved: std::io::Result<String>) -> bool {
+    match saved {
+        Ok(text) => text.trim() == "1",
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
-pub fn set_open_lan(open: bool) {
+fn lan_pref_file() -> PathBuf {
+    port_pref_file().with_file_name("open_lan_pref")
+}
+
+fn lan_pref_slot() -> &'static Mutex<bool> {
+    static PREF: OnceLock<Mutex<bool>> = OnceLock::new();
+    PREF.get_or_init(|| {
+        Mutex::new(!cfg!(desktop) || desktop_lan_pref(std::fs::read_to_string(lan_pref_file())))
+    })
+}
+
+pub(crate) fn open_lan() -> bool {
+    *lan_pref_slot().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn set_open_lan(open: bool) -> Result<(), String> {
     if !open {
-        // 产品已取消局域网开关；保留命令兼容旧前端，但绝不能打印“已启用安全模式”
-        // 让用户误以为关闭成功。
-        OPEN_LAN.store(true, Ordering::Relaxed);
-        push_log_warn("局域网访问始终开启，忽略关闭请求".into());
-        return;
+        return Err("不支持通过此命令关闭局域网访问".into());
     }
-    // 不再落盘 open_lan_pref: open_lan() 恒读静态量, 该文件只写不读(B2-20 死代码)
-    OPEN_LAN.store(true, Ordering::Relaxed);
-    push_log("已开放局域网访问（重启服务后生效）".into());
+    let mut live = lan_pref_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if !*live {
+        persist_then_set(&mut *live, true, |_| write_secret_atomic(&lan_pref_file(), b"1"))
+            .map_err(|e| format!("局域网访问偏好保存失败: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn status() -> (bool, u16, String) {
@@ -3616,8 +3669,8 @@ fn session_part_path(share: &Path, name: &str, upload_id: &str) -> (PathBuf, Pat
 /// 只改末段文件名, 子目录前缀不动; 无扩展名/点开头文件(.gitignore, 首段为空)整体视为
 /// stem, 避免 ".gitignore" 被拆成空 stem + "gitignore" 扩展名。循环上限防病态目录。
 /// 上传入口 create_new 撞名后调用(整文件直传路径); 单测覆盖变体规则
-fn dedup_hints() -> &'static Mutex<HashMap<String, u32>> {
-    static H: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+fn dedup_hints() -> &'static Mutex<HashMap<PathBuf, u32>> {
+    static H: OnceLock<Mutex<HashMap<PathBuf, u32>>> = OnceLock::new();
     H.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -3636,7 +3689,7 @@ fn dedup_rel_name(dir: &Path, rel: &str) -> String {
     // 上次命中的序号作为起点: 同一目录反复上传同名文件时, 旧实现每次都从 1
     // 开始做最多 1 万次 stat; 且调用发生在全局 file_op_lock 内, 慢盘会串行
     // 拖死所有上传/删除。
-    let key = format!("{}|{}", dir.display(), rel);
+    let key = dir.join(rel);
     let hint = dedup_hints()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -3644,7 +3697,9 @@ fn dedup_rel_name(dir: &Path, rel: &str) -> String {
         .copied()
         .unwrap_or(1)
         .max(1);
-    for i in hint..10000u32 {
+    // 上限 999 而非 1 万: 该循环发生在全局 file_op_lock 内, 慢盘上 1 万次 stat
+    // 会把所有上传/删除串行拖住; 999 个同名变体对正常使用已足够。
+    for i in hint..1000u32 {
         let cand = match ext {
             Some(e) => format!("{stem}({i}).{e}"),
             None => format!("{stem}({i})"),
@@ -3659,7 +3714,7 @@ fn dedup_rel_name(dir: &Path, rel: &str) -> String {
             return full;
         }
     }
-    rel.to_string() // 万级变体全占(实际不可达): 回落旧版覆盖行为
+    rel.to_string() // 千级变体全占(实际不可达): 回落旧版覆盖行为
 }
 
 /// 可安全 inline 预览的扩展名: 排除 html/svg/xml 等能在服务同源执行脚本的类型
@@ -3689,32 +3744,18 @@ fn is_inline_safe(name: &str) -> bool {
     )
 }
 
-/// 合法的旧版会话断点名: <name>.<16hex>.ccpart / <name>.<16hex>.ccpart.meta。
-/// 用于 TTL 清理门槛 —— 不带会话指纹的同后缀普通文件可能是用户自己的数据, 不删。
-fn is_session_part_name(fname: &str) -> bool {
-    let rest = fname
-        .strip_suffix(".ccpart.meta")
-        .or_else(|| fname.strip_suffix(".ccpart"));
-    let Some(pre) = rest else { return false };
-    pre.rsplit('.')
-        .next()
-        .map(|h| {
-            h.len() == 16
-                && h.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
-        .unwrap_or(false)
-}
-
 /// 会话断点是否真的属于内部产物: 除文件名带 16hex 指纹外, 还要求同名 .meta
 /// 的首行会话 id 经 FNV 后与文件名指纹一致。用户自己恰好命名的
 /// `xxx.0123456789abcdef.ccpart` 没有匹配 meta, 不会被隐藏/清理。
-fn session_part_meta_matches(file: &Path, fname: &str) -> bool {
-    let low = fname.to_ascii_lowercase();
-    let Some(hash) = low
-        .strip_suffix(UPLOAD_PART_META_SUFFIX)
+fn session_part_meta_matches(file: &Path, low: &str) -> bool {
+    let record = low.strip_suffix(".ccpart.meta.tmp")
+        .or_else(|| low.strip_suffix(UPLOAD_PART_META_SUFFIX));
+    // part_meta_path appends the full metadata suffix to the part path.
+    let Some(hash) = record.map(|pre| pre.strip_suffix(UPLOAD_PART_SUFFIX).unwrap_or(pre))
         .or_else(|| low.strip_suffix(UPLOAD_PART_SUFFIX))
-        .and_then(|pre| pre.rsplit('.').next())
+        .and_then(|pre| pre.rsplit_once('.'))
+        .filter(|(base, _)| !base.is_empty())
+        .map(|(_, hash)| hash)
         .filter(|h| {
             h.len() == 16
                 && h.bytes()
@@ -3723,35 +3764,46 @@ fn session_part_meta_matches(file: &Path, fname: &str) -> bool {
     else {
         return false;
     };
-    let meta = if low.ends_with(UPLOAD_PART_META_SUFFIX) {
+    let meta = if record.is_some() {
         file.to_path_buf()
     } else {
         part_meta_path(file)
     };
     // 只读前 4KB: meta 首行即够; 本地/外部盘塞巨 .meta 曾可被列表轮询整份读入(B2-18)
+    session_meta_id(&meta).is_some_and(|id| session_hash(&id) == hash)
+}
+
+fn session_meta_id(meta: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(meta).ok()?.is_file() {
+        return None;
+    }
     let content = {
         use std::io::Read;
         let mut buf = String::new();
-        match std::fs::File::open(&meta)
-            .and_then(|mut f| f.by_ref().take(4096).read_to_string(&mut buf))
-        {
-            Ok(_) => buf,
-            Err(_) => return false,
+        let n = std::fs::File::open(meta).ok()?.take(4096).read_to_string(&mut buf).ok()?;
+        if n == 4096 && !buf.contains('\n') {
+            return None;
         }
+        buf
     };
     let id = content.lines().next().unwrap_or("").trim();
-    !id.is_empty() && session_hash(id) == hash
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// 共享目录遍历时跳过断点产物(中间文件与其 meta 及原子写临时名; 大小写不敏感——exFAT/U盘 拷来的变体同样跳)
+fn is_stage_name(lower: &str) -> bool {
+    let Some((pid, seq)) = lower.strip_prefix(".ccimport-")
+        .and_then(|s| s.strip_suffix(".ccpart"))
+        .and_then(|s| s.split_once('-')) else { return false };
+    [pid, seq].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_part_artifact(path: &Path, fname: &str) -> bool {
     let f = fname.to_ascii_lowercase();
-    (f.ends_with(UPLOAD_PART_SUFFIX) || f.ends_with(UPLOAD_PART_META_SUFFIX))
-        && session_part_meta_matches(path, &f)
-        || (f.starts_with(".ccimport-") && f.ends_with(UPLOAD_PART_SUFFIX))
-        || f.ends_with(&format!("{}.tmp", UPLOAD_PART_META_SUFFIX))
+    session_part_meta_matches(path, &f)
+        || is_stage_name(&f)
         // 完整性标记(见 upload 的 .{名}.ccup): 硬中断残留的半截成品凭它识别,
-        // 不进列表、不参与下载; 启动时 clean_incomplete_uploads 见标记即删
+        // 不进列表、不参与下载; 恢复时另行检查标记归属
         || (f.starts_with('.') && f.ends_with(".ccup"))
 }
 
@@ -3764,31 +3816,28 @@ fn is_junk_file(fname: &str) -> bool {
 
 /// 正在流式写入的会话计数。取消请求不能直接删除仍被 handler 打开的 part，
 /// 否则 Unix 上会写入已删除 inode、Windows 上会因句柄占用删除失败。
-fn active_uploads() -> &'static Mutex<HashMap<String, usize>> {
-    static ACTIVE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+fn active_uploads() -> &'static Mutex<HashMap<PathBuf, usize>> {
+    static ACTIVE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cancel_requests() -> &'static Mutex<HashSet<String>> {
-    static CANCEL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+fn cancel_requests() -> &'static Mutex<HashSet<PathBuf>> {
+    static CANCEL: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     CANCEL.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn active_key(path: &Path) -> String {
+fn active_key(path: &Path) -> PathBuf {
     // 只有 Windows 默认大小写不敏感; Linux/区分大小写 APFS 的 Report.pdf 与
     // report.pdf 是两个文件, 统一小写会让无关文件互相锁死。
     #[cfg(windows)]
-    {
-        path.to_string_lossy().to_lowercase()
+    if let Some(s) = path.to_str() {
+        return PathBuf::from(s.to_lowercase());
     }
-    #[cfg(not(windows))]
-    {
-        path.to_string_lossy().to_string()
-    }
+    path.to_owned()
 }
 
 /// 在途计数减一(上传成功/失败/中止均调用; 归零即移除 key)
-fn drop_active(key: &str) {
+fn drop_active(key: &Path) {
     let mut m = active_uploads().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = m.get_mut(key) {
         *c = c.saturating_sub(1);
@@ -3798,9 +3847,7 @@ fn drop_active(key: &str) {
     }
 }
 
-/// 上传/删除的"占位→标记→在途登记"临界区锁: 三段窗口内若 delete 恰好进来,
-/// 文件会被删掉而上传方仍继续写入并回 200(Unix 写已删除 inode = 假成功)。
-/// 该锁把上传的占位/标记/登记与删除的复查/删除串行化(锁内只做短文件操作)。
+/// Serialize registration, publication and deletion, not the streaming copy.
 fn file_op_lock() -> &'static tokio::sync::Mutex<()> {
     static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -3835,15 +3882,6 @@ fn fill_random(bytes: &mut [u8]) {
     }
 }
 
-fn new_upload_token() -> String {
-    let mut bytes = [0u8; 8];
-    fill_random(&mut bytes);
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    // 固定前缀 = 标记签名: 用户自己的 .x.ccup 文件即使首行恰好是 16 位 hex,
-    // 也不会被当成系统标记而删掉同名成品
-    format!("{UPLOAD_TOKEN_PREFIX}{hex}")
-}
-
 /// 标记首行是否为系统生成的会话令牌(前缀 + 16 位小写十六进制)
 fn is_upload_token(s: &str) -> bool {
     s.strip_prefix(UPLOAD_TOKEN_PREFIX)
@@ -3855,22 +3893,29 @@ fn is_upload_token(s: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `.x.ccup` 是否属于系统上传标记: 空文件(崩溃在写令牌前)、`ccflash-v1:<hex>`、
-/// 或完成标记 `ok`。用户自建的同名文件内容任意, 不属于内部产物。
-/// 读取 .ccup 前 max 字节并按行解析。标记只有"首行 token + 可选的声明大小",
-/// 不需要整份读入内存 —— /api/files 每 5s 会对每个标记调用一次。
+/// Only accept a complete legacy record, never a recognizable prefix of user data.
 fn read_ccup_prefix(path: &Path, max: usize) -> Option<String> {
     use std::io::Read;
-    if !std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    if !md.is_file() || md.len() > max as u64 {
         return None;
     }
     let f = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
-    f.take(max as u64).read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    f.take(max as u64 + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() > max { return None; }
+    let s = String::from_utf8(buf).ok()?;
+    let mut lines = s.lines();
+    let first = lines.next()?;
+    let (token, legacy) = ccup_marker_token(&s);
+    if first != token || !(legacy || is_upload_token(token)) { return None; }
+    if let Some(size) = lines.next() {
+        if size.parse::<u64>().is_err() || !size.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if lines.next().is_some() { return None; }
+    Some(s)
 }
 
 /// 首行是否为系统标记(含 v1.2.1 及更早的裸 16 位 hex 形态)。
@@ -3883,13 +3928,7 @@ fn ccup_marker_token(s: &str) -> (&str, bool) {
 }
 
 fn is_system_ccup(path: &Path) -> bool {
-    let Some(s) = read_ccup_prefix(path, 128) else {
-        return false;
-    };
-    let (t, legacy) = ccup_marker_token(&s);
-    // 二进制/非 UTF8/空内容不再被当成系统标记: 用户自建的 .x.ccup(含 0 字节)
-    // 不应把同名成品永久隐藏/锁成"上传中"(旧实现 Err/空 => true)。
-    t == "ok" || is_upload_token(t) || legacy
+    read_ccup_prefix(path, 128).is_some()
 }
 
 /// 成品是否仍处于"上传中": 对应 .{名}.ccup 标记是系统标记且不是完成的 "ok"。
@@ -3902,53 +3941,72 @@ fn marker_is_incomplete(file: &Path) -> bool {
         return false;
     };
     let marker = dir.join(format!(".{base}.ccup"));
-    let Some(s) = read_ccup_prefix(&marker, 128) else {
-        return false;
-    };
-    let (t, legacy) = ccup_marker_token(&s);
-    let system = t == "ok" || is_upload_token(t) || legacy;
-    if !system {
-        return false; // 用户自建的同名 .ccup 不能把成品锁成"上传中"
-    }
-    t != "ok"
+    is_system_ccup(&marker)
 }
 
-/// 上传 handler 被底层连接直接 drop(客户端 RST/连接任务取消)时的兜底:
-/// 正常错误路径会显式 abort_upload; 但 hyper 可能直接丢弃 future, 导致
-/// active_uploads 计数、marker、半截成品永久残留。Drop 里 spawn 一次同样的
-/// 清理(abort_upload 会校验标记令牌, 正常成功路径调用也无害)。
-struct UploadCleanup {
+struct UploadStage {
     path: PathBuf,
-    marker: PathBuf,
-    token: String,
-    key: String,
-    /// 显式清理/成功路径会先置 false: 否则 Drop 会再执行一次 abort_upload,
-    /// 同名新上传已注册同一路径 key 时, 第二次递减会把新会话的计数误清掉
-    armed: bool,
+    key: PathBuf,
+    moved: bool,
 }
-impl Drop for UploadCleanup {
+
+impl UploadStage {
+    fn create(path: PathBuf) -> std::io::Result<(Self, std::fs::File)> {
+        let _op = file_op_lock().blocking_lock();
+        let file = std::fs::File::create_new(&path)?;
+        let key = active_key(&path);
+        *active_uploads().lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+        Ok((Self { path, key, moved: false }, file))
+    }
+
+    fn publish(&mut self, dest: &Path) -> std::io::Result<()> {
+        self.publish_with(dest, |from, to| std::fs::hard_link(from, to))
+    }
+
+    fn publish_with(&mut self, dest: &Path, link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        require_free_marker(dest)?;
+        match link(&self.path, dest) {
+            Ok(()) => {
+                self.moved = std::fs::remove_file(&self.path).is_ok();
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) => {
+                // FAT and some network shares cannot link. Never copy to a visible
+                // destination or fall back to a replacing rename.
+                rename_exclusive(&self.path, dest)?;
+                self.moved = true;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for UploadStage {
     fn drop(&mut self) {
-        if !self.armed {
+        if self.moved {
+            drop_active(&self.key);
             return;
         }
-        let (path, marker, token, key) = (
-            self.path.clone(),
-            self.marker.clone(),
-            self.token.clone(),
-            self.key.clone(),
-        );
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                abort_upload(&path, &marker, &token, &key).await;
-            });
+        let path = self.path.clone();
+        let key = self.key.clone();
+        let clean = move || {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    if let Some(parent) = path.parent() { prune_empty_parents(parent); }
+                }
+                Err(e) => push_log_warn(format!("临时文件未清理 {}: {e}", path.display())),
+            }
+            drop_active(&key);
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn_blocking(clean);
         } else {
-            drop_active(&self.key);
+            clean();
         }
     }
 }
 
-/// 上传失败统一清理: 仅在完整性标记仍属于本会话时删除半截成品与标记。
-/// 若标记已被同名新上传替换/移除, 成品可能已属于别人 —— 绝不能按路径无条件删。
 /// 删除/中止后自底向上剪掉空目录(至共享根, 最多 8 层): 列表不展示空目录,
 /// 不剪会永久残留且应用内无法清理(B2-7)。只删空目录, 有内容即停, 不碰用户数据。
 fn prune_empty_parents(start: &std::path::Path) {
@@ -3968,45 +4026,9 @@ fn prune_empty_parents(start: &std::path::Path) {
     }
 }
 
-async fn abort_upload(path: &std::path::Path, marker: &std::path::Path, token: &str, key: &str) {
-    // 与 DELETE 的复查/删除互斥, 避免"判定后删除"与清理互相踩踏
-    let _op = file_op_lock().lock().await;
-    let owned = tokio::fs::read(marker)
-        .await
-        .map(|b| {
-            String::from_utf8_lossy(&b)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                == token
-        })
-        .unwrap_or(false);
-    let mut removed_parent: Option<std::path::PathBuf> = None;
-    if owned {
-        // 只有成品确实消失(删除成功或本来就不存在)才移除标记: Windows 上杀软/
-        // 索引器持有句柄时 remove 会失败, 先删标记会让半截文件以真实文件名出现在
-        // 列表里并被当成完整文件下载(NFS 瞬时错误同理)。
-        let gone = match tokio::fs::remove_file(path).await {
-            Ok(_) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-            Err(_) => false,
-        };
-        if gone {
-            let _ = tokio::fs::remove_file(marker).await;
-            removed_parent = path.parent().map(|p| p.to_path_buf());
-        } else {
-            push_log_warn(format!(
-                "半截文件删除失败(可能被占用)，已保留上传标记等待下次启动清理: {}",
-                path.display()
-            ));
-        }
-    }
-    drop_active(key);
-    drop(_op);   // 剪枝放到锁外: 避免与另一上传的 create_dir_all 竞争窗口拉长
-    if let Some(parent) = removed_parent {
-        let _ = tokio::task::spawn_blocking(move || prune_empty_parents(&parent)).await;
-    }
+/// 上传早退时剪掉本次新建的空目录(只删空目录, 不碰用户数据)
+async fn prune_empty_dir_async(dir: std::path::PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || prune_empty_parents(&dir)).await;
 }
 
 /// 一次性分享票据：授权“某个相对路径的单次下载”，永不授予上传/删除/API 能力。
@@ -4014,6 +4036,8 @@ async fn abort_upload(path: &std::path::Path, marker: &std::path::Path, token: &
 /// 创建方是桌面壳(127.0.0.1)、接收方必然是局域网另一台设备, 校验 owner 会让分享永远失败。
 struct ShareTicket {
     name: String,
+    /// 签发来源(仅用于每来源配额; 票据本身仍是 bearer, 不校验来源 IP)
+    issuer: std::net::IpAddr,
     /// 用单调时钟: 系统时间回拨不会把 10 分钟有效期的分享链接无限延长
     expires_at: std::time::Instant,
     /// 签发时的文件指纹: 文件被删除/同名重传后票据立即失效, 不能下载替换后的内容
@@ -4108,10 +4132,22 @@ async fn share_ticket(
     let ticket = {
         let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
         prune_tickets_locked(&mut tickets);
-        // 满额不再随机驱逐 —— 同网段任意设备都能刷票, 驱逐会让合法分享链接
-        // 静默失效。宁可拒绝新票, 也不牺牲已发出的链接。
+        // 每来源配额: 单台设备不能凭持续开票占满全局表(合法用户被 503)。
+        // 共享同一出口 IP 的多台设备共享 256 张, 正常使用(每页 10 张/10 分钟)足够。
+        let same_issuer = tickets.values().filter(|t| t.issuer == peer).count();
+        if same_issuer >= 256 {
+            return err(StatusCode::TOO_MANY_REQUESTS, "该设备分享链接生成过多，请稍后再试");
+        }
+        // 全局满额时优先回收最早过期的票, 而不是让合法分享直接 503;
+        // 已发出的票仍有 10 分钟窗口, 攻击者也无法永久占满。
         if tickets.len() >= 2048 {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "分享链接过多，请稍后再试");
+            if let Some(k) = tickets
+                .iter()
+                .min_by_key(|(_, t)| t.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                tickets.remove(&k);
+            }
         }
         // 即使碰撞概率极低也不覆盖已有票据(否则旧分享链接会静默失效)
         let generated = loop {
@@ -4124,6 +4160,7 @@ async fn share_ticket(
             generated.clone(),
             ShareTicket {
                 name: name.clone(),
+                issuer: peer,
                 expires_at: std::time::Instant::now()
                     + std::time::Duration::from_secs(SHARE_TICKET_TTL_SECS),
                 size,
@@ -4152,8 +4189,19 @@ async fn media_session(
         let mut m = media_sessions().lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         m.retain(|_, s| s.expires_at > now);
+        // 每来源最多 16 个会话: 单台设备不能刷满全局表让其他人预览 503。
+        if m.values().filter(|s| s.peer == peer).count() >= 16 {
+            return err(StatusCode::TOO_MANY_REQUESTS, "该设备媒体会话过多，请稍后再试");
+        }
+        // 全局满额回收最早过期的会话(预览可按需重新取令牌), 不硬拒绝合法用户
         if m.len() >= 2048 {
-            return err(StatusCode::SERVICE_UNAVAILABLE, "媒体会话过多，请稍后再试");
+            if let Some(k) = m
+                .iter()
+                .min_by_key(|(_, s)| s.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                m.remove(&k);
+            }
         }
         let token = loop {
             let t = random_token();
@@ -4178,24 +4226,8 @@ async fn media_session(
 /// 票据创建时存的是解码后的文件名, 不解码则中文名票据永远匹配不上;
 /// 先解码后校验也保证 %2E%2E 等穿越形态仍被 safe_rel_path 拦下。
 async fn valid_ticket(query: &str, raw_path: &str) -> Option<String> {
-    let ticket = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("ticket="))
-        .map(|v| {
-            percent_encoding::percent_decode_str(v)
-                .decode_utf8_lossy()
-                .to_string()
-        })?;
-    let decoded = raw_path
-        .split('/')
-        .map(|s| {
-            percent_encoding::percent_decode_str(s)
-                .decode_utf8_lossy()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    let name = safe_rel_path(decoded.trim_start_matches('/'), false)?;
+    let ticket = query_ticket_value(query)?;
+    let name = ticket_path_name(raw_path)?;
     // 先在锁内取票据身份, 文件指纹校验放在锁外(可能触发磁盘 IO)
     let (size, etag) = {
         let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
@@ -4216,24 +4248,8 @@ async fn valid_ticket(query: &str, raw_path: &str) -> Option<String> {
 /// 原子取出票据: 校验与移除在同一把锁内完成。
 /// 旧实现"peek 校验 → handler await → 事后移除"存在 TOCTOU, 并发请求都能通过校验并各下载一次。
 async fn take_ticket(query: &str, raw_path: &str) -> Option<(String, ShareTicket)> {
-    let ticket = query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("ticket="))
-        .map(|v| {
-            percent_encoding::percent_decode_str(v)
-                .decode_utf8_lossy()
-                .to_string()
-        })?;
-    let decoded = raw_path
-        .split('/')
-        .map(|s| {
-            percent_encoding::percent_decode_str(s)
-                .decode_utf8_lossy()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    let name = safe_rel_path(decoded.trim_start_matches('/'), false)?;
+    let ticket = query_ticket_value(query)?;
+    let name = ticket_path_name(raw_path)?;
     let (size, etag) = {
         let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
         prune_tickets_locked(&mut tickets);
@@ -4268,24 +4284,13 @@ fn query_ticket_value(query: &str) -> Option<String> {
     query
         .split('&')
         .find_map(|kv| kv.strip_prefix("ticket="))
-        .map(|v| {
-            percent_encoding::percent_decode_str(v)
-                .decode_utf8_lossy()
-                .to_string()
-        })
+        .and_then(|v| percent_decode_str(v).decode_utf8().ok())
+        .map(|s| s.into_owned())
 }
 
 /// 把 `/api/download` 之后的原始路径解码成安全相对路径。
 fn ticket_path_name(raw_path: &str) -> Option<String> {
-    let decoded = raw_path
-        .split('/')
-        .map(|s| {
-            percent_encoding::percent_decode_str(s)
-                .decode_utf8_lossy()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("/");
+    let decoded = percent_decode_str(raw_path).decode_utf8().ok()?;
     safe_rel_path(decoded.trim_start_matches('/'), false)
 }
 
@@ -4300,6 +4305,8 @@ struct RecentTicket {
     used_at: std::time::Instant,
     /// 不能超过原始一次性票据的过期时间；否则“下载一次”可被续到签发后 20 分钟。
     expires_at: std::time::Instant,
+    /// 已消费票据允许复用的剩余字节预算: 防止用 4MB 分段反复拼出整文件
+    reuse_left: u64,
 }
 
 const RECENT_TICKET_TTL_SECS: u64 = 10 * 60;
@@ -4316,7 +4323,13 @@ fn remember_ticket(id: &str, t: &ShareTicket, peer: std::net::IpAddr) {
         now < r.expires_at && now.duration_since(r.used_at).as_secs() < RECENT_TICKET_TTL_SECS
     });
     if m.len() >= 2048 {
-        if let Some(k) = m.keys().next().cloned() {
+        // 满额回收"最早过期"的记录(与 share_ticket 同策略): HashMap 任意序驱逐
+        // 会让某个仍在续传的会话提前失效, 而真正快过期的记录反而留下。
+        if let Some(k) = m
+            .iter()
+            .min_by_key(|(_, r)| r.expires_at)
+            .map(|(k, _)| k.clone())
+        {
             m.remove(&k);
         }
     }
@@ -4329,34 +4342,25 @@ fn remember_ticket(id: &str, t: &ShareTicket, peer: std::net::IpAddr) {
             peer,
             used_at: now,
             expires_at: t.expires_at,
+            // 允许"中断后续传"：预算按文件完整大小计，但禁止从 0 重放整包。
+            // 浏览器断点续传(Range: bytes=N-)在 PIN 开启时也能继续下载，
+            // 不再因 4MB 预算直接 401。
+            reuse_left: t.size,
         },
     );
 }
 
-/// 是否是 `bytes=0-...` 整包 Range：已消费票据不允许再用它重放整文件。
-fn range_starts_at_zero(req: &axum::extract::Request) -> bool {
-    let Some(v) = req
-        .headers()
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    let Some(raw) = v.strip_prefix("bytes=") else {
-        return false;
-    };
-    let first = raw.split(',').next().unwrap_or("").trim();
-    let Some((a, _)) = first.split_once('-') else {
-        return false;
-    };
-    !a.trim().is_empty() && a.trim().parse::<u64>() == Ok(0)
-}
-
-/// 已消费票据的 Range 复用校验: 同票据 + 同来源 IP + 同文件 + 文件内容未变。
-async fn recent_ticket_allows(id: &str, name: &str, peer: std::net::IpAddr) -> bool {
+/// 已消费票据的 Range 复用校验: 同票据 + 同来源 IP + 同文件 + 文件内容未变,
+/// 且请求区间不超过票据剩余复用预算(防分段拼回整包)。
+async fn recent_ticket_allows(
+    id: &str,
+    name: &str,
+    peer: std::net::IpAddr,
+    range: Option<&str>,
+) -> bool {
     let now = std::time::Instant::now();
     // 锁守卫不能跨 await: 先取出指纹再释放锁, 否则中间件 future 不是 Send
-    let (size, etag) = {
+    let (size, etag, wanted) = {
         let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, r| {
             now < r.expires_at && now.duration_since(r.used_at).as_secs() < RECENT_TICKET_TTL_SECS
@@ -4367,9 +4371,62 @@ async fn recent_ticket_allows(id: &str, name: &str, peer: std::net::IpAddr) -> b
         if r.peer != peer || r.name != name || now >= r.expires_at {
             return false;
         }
-        (r.size, r.etag.clone())
+        let Some(wanted) = range_ticket_len(range, r.size) else {
+            return false;
+        };
+        if wanted > r.reuse_left {
+            return false;
+        }
+        (r.size, r.etag.clone(), wanted)
     };
-    ticket_file_matches_async(&share_dir(), name, size, &etag).await
+    if !ticket_file_matches_async(&share_dir(), name, size, &etag).await {
+        return false;
+    }
+    // 指纹校验后重新取锁扣减, 并发复用也不能超预算
+    let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(r) = m.get_mut(id) else {
+        return false;
+    };
+    if wanted > r.reuse_left {
+        return false;
+    }
+    r.reuse_left -= wanted;
+    true
+}
+
+/// 已消费票据的 Range 复用预算: 允许从非 0 位置续传/分段读取(Safari 媒体、
+/// 浏览器断点续传)。从 0 开始的重放和覆盖整包的后缀仍拒绝，把"一次性"
+/// 收紧为"一次完整读取(可因网络中断分多段)"，而不是 4MB 硬顶。
+fn range_ticket_len(range: Option<&str>, size: u64) -> Option<u64> {
+    let Some(raw) = range.and_then(|v| v.strip_prefix("bytes=")) else {
+        return None;
+    };
+    let first = raw.split(',').next().unwrap_or("").trim();
+    let Some((a, b)) = first.split_once('-') else {
+        return None;
+    };
+    if a.trim().is_empty() {
+        // 后缀区间 bytes=-N: 拒绝覆盖整包
+        let Ok(n) = b.trim().parse::<u64>() else {
+            return None;
+        };
+        return (n > 0 && n < size).then_some(n);
+    }
+    let s = a.trim().parse::<u64>().ok()?;
+    // 从 0 开始的复用等价重放整包, 拒绝(续传请求的起点必然 > 0)
+    if s == 0 || s >= size {
+        return None;
+    }
+    let e = b.trim();
+    if e.is_empty() {
+        // bytes=N-: 开放式续传到文件末尾
+        return Some(size - s);
+    }
+    let e = e.parse::<u64>().ok()?;
+    if e < s || e >= size {
+        return None;
+    }
+    Some(e - s + 1)
 }
 
 /// 当前所有票据(轮换/关闭访问码时统一作废, 兑现日志里"旧分享链接随之失效"的承诺)
@@ -4414,7 +4471,8 @@ fn ticket_admit(peer: std::net::IpAddr) -> bool {
     true
 }
 
-/// 开票限流: 每 IP 每分钟最多 60 张。前端每页预取 8 张, 正常用户远低于阈值;
+/// 开票限流: 每 IP 每分钟最多 60 张。前端只在打开面板/翻页/排序时按 5s 节流预取,
+/// 上传期间暂停, 正常用户远低于阈值;
 /// 防止单个 LAN 客户端(或本机页面)灌满 2048 张票据表, 让合法分享返回 503。
 const TICKET_ISSUE_PER_MIN: u32 = 60;
 
@@ -4647,23 +4705,24 @@ fn mime_for_path(path: &Path) -> &'static str {
 }
 
 fn safe_join_existing(share: &Path, name: &str) -> Option<PathBuf> {
+    resolve_existing(share, name).map(|(path, _)| path)
+}
+
+fn resolve_existing(share: &Path, name: &str) -> Option<(PathBuf, String)> {
     let p = share.join(name);
     let canon = p.canonicalize().ok()?;
     let base = share.canonicalize().ok()?;
-    canon.starts_with(base).then_some(canon)
+    let resolved = relative_api_name(&base, &canon)?;
+    Some((canon, resolved))
 }
 
 /// 从 canonical 路径反推共享目录内的真实相对名(统一 `/`)。
 /// Windows 的尾随点/空格、8.3 短名、ADS 等别名经 canonicalize 后会落回真实文件；
 /// 删除/标记/在途计数必须用真实名，否则按别名算出的 key 与 marker 查不到目标。
-fn canonical_rel_name(share: &Path, path: &Path) -> Option<String> {
-    let base = share.canonicalize().ok()?;
-    let rel = path.strip_prefix(&base).ok()?;
-    let mut s = rel.to_string_lossy().to_string();
-    if cfg!(windows) {
-        s = s.replace('\\', "/");
-    }
-    (!s.is_empty()).then_some(s)
+fn relative_api_name(base: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(base).ok()?;
+    let name = safe_rel_path(rel.to_str()?, false)?;
+    (Path::new(&name) == rel).then_some(name)
 }
 
 /// async handler 禁止直接 canonicalize/metadata/查盘: 慢盘/NFS 会阻塞 tokio worker
@@ -4696,13 +4755,6 @@ async fn available_space_async(path: PathBuf) -> Option<u64> {
         .await
         .ok()
         .flatten()
-}
-
-async fn dedup_rel_name_async(dir: PathBuf, rel: String) -> String {
-    let fallback = rel.clone();
-    tokio::task::spawn_blocking(move || dedup_rel_name(&dir, &rel))
-        .await
-        .unwrap_or(fallback)
 }
 
 /// 强 ETag: 大小 + mtime(纳秒)。同名文件被删除后重新上传会得到不同 ETag,
@@ -4783,9 +4835,10 @@ fn static_headers(mime: &str, cache: &'static str) -> HeaderMap {
     // - 脚本只允许同源构建产物(无 eval/无内联);
     // - 样式允许内联(Vue 动态 style / 主题变量);
     // - 图片/媒体允许 data:/blob:(预览缩略图与下载 blob);
-    // - ws: 供同源 WebSocket 事件推送; 其余外连一律禁止(更新检查走 GitHub 的
-    //   connect-src 白名单, 由 Tauri 壳内的 CSP 管; 浏览器版更新检查在 fetchLatestRelease
-    //   里失败即静默, 不影响主功能)。
+    // - 同源 WebSocket 由 'self' 按 CSP3 的 http→ws / https→wss 升级规则匹配
+    //   (能跑本页面的内核都实现了 CSP3; 不再放行 ws:/wss: 任意主机);
+    // - 其余外连一律禁止(更新检查走 GitHub 的 connect-src 白名单, 由 Tauri 壳内的
+    //   CSP 管; 浏览器版更新检查在 fetchLatestRelease 里失败即静默, 不影响主功能)。
     h.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
@@ -4795,7 +4848,7 @@ fn static_headers(mime: &str, cache: &'static str) -> HeaderMap {
              img-src 'self' data: blob:; \
              media-src 'self' blob:; \
              font-src 'self' data:; \
-             connect-src 'self' ws: wss:; \
+             connect-src 'self' https://api.github.com; \
              object-src 'none'; \
              base-uri 'self'; \
              frame-ancestors 'self'",
@@ -4861,6 +4914,9 @@ struct FileEntry {
     /// 上传者昵称: 本次进程内上传过的文件才有; 重启后旧文件为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     uploader: Option<String>,
+    /// 上传者稳定 id: 用于前端判断"这个文件是不是我发的"(改昵称/同昵称多设备不错位)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_id: Option<String>,
 }
 
 /// 递归收集文件(深度上限 8, 跳过上传断点临时文件); name 为相对路径
@@ -4886,6 +4942,7 @@ fn collect_files(
         }
         *visited += 1;
         let p = e.path();
+        let Some(rel) = relative_api_name(base, &p) else { continue };
         // 先看自身类型再 follow: 指向目录的符号链接若先 metadata 会递归到共享目录之外
         // (并可形成环); 列表/下载/删除的越界校验虽会拒绝，也不能把界外文件名/metadata 列出来。
         let Ok(ft) = e.file_type() else { continue };
@@ -4901,10 +4958,10 @@ fn collect_files(
         if !md.is_file() {
             continue;
         }
-        let fname = e.file_name().to_string_lossy().to_string();
+        let fname = rel.rsplit('/').next().unwrap();
         // 用户自建的同后缀文件(内容不是系统令牌)是合法数据, 必须出现在列表里
         let user_ccup = fname.to_ascii_lowercase().ends_with(".ccup") && !is_system_ccup(&p);
-        if (is_part_artifact(&p, &fname) && !user_ccup) || is_junk_file(&fname) {
+        if (is_part_artifact(&p, fname) && !user_ccup) || is_junk_file(fname) {
             continue; // 断点续传中间文件/元数据、系统垃圾文件(.DS_Store 等)不进列表
         }
         // 正在上传的最终名文件带 .{名}.ccup 标记: 不列进列表, 避免用户下载半截
@@ -4918,20 +4975,12 @@ fn collect_files(
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
-        let mut rel = p
-            .strip_prefix(base)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .to_string();
-        // 仅 Windows 归一化路径分隔符; Unix 反斜杠是文件名的一部分, 不能改写
-        if cfg!(windows) {
-            rel = rel.replace('\\', "/");
-        }
         out.push(FileEntry {
             name: rel,
             size: md.len(),
             modified,
             uploader: None,
+            sender_id: None,
         });
     }
 }
@@ -4941,7 +4990,7 @@ async fn files(
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
 ) -> Response {
     let peer = normalize_peer(addr.ip());
-    let Ok(_permit) = files_permits().try_acquire() else {
+    let Ok(files_permit) = files_permits().clone().try_acquire_owned() else {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             "文件列表刷新过快，请稍后重试",
@@ -4956,6 +5005,9 @@ async fn files(
     };
     // 同步递归遍历放进阻塞线程: 大目录时别把 tokio worker 卡住(饿死 WS 心跳等其他任务)
     let (out, visited) = tokio::task::spawn_blocking(move || {
+        // 许可必须在遍历任务内部持有: handler 被断连取消时许可不会提前归还,
+        // 否则可以靠"请求后立刻断开"绕过全局 2 个遍历限制。
+        let _files_permit = files_permit;
         let mut out: Vec<FileEntry> = Vec::new();
         let mut visited = 0usize;
         collect_files(&share, &share, 0, &mut out, &mut visited);
@@ -4975,13 +5027,53 @@ async fn files(
                 }
             }
         }
+        {
+            let senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
+            for f in &mut out {
+                if let Some(sid) = senders.get(&f.name) {
+                    f.sender_id = Some(sid.clone());
+                }
+            }
+        }
+        // 重启后 uploaders 内存表为空: 用持久化文件事件补上传者, 保证“按上传者搜索”可用
+        {
+            let hist = file_events().lock().unwrap_or_else(|e| e.into_inner());
+            if !hist.is_empty() {
+                let mut map: std::collections::HashMap<&str, &str> =
+                    std::collections::HashMap::new();
+                let mut sid_map: std::collections::HashMap<&str, &str> =
+                    std::collections::HashMap::new();
+                for ev in hist.iter() {
+                    if !ev.uploader.is_empty() {
+                        map.insert(ev.name.as_str(), ev.uploader.as_str());
+                    }
+                    if let Some(sid) = ev.sender_id.as_deref().filter(|s| !s.is_empty()) {
+                        sid_map.insert(ev.name.as_str(), sid);
+                    }
+                }
+                for f in &mut out {
+                    if f.uploader.is_none() {
+                        if let Some(nick) = map.get(f.name.as_str()) {
+                            f.uploader = Some((*nick).to_string());
+                        }
+                    }
+                    if f.sender_id.is_none() {
+                        if let Some(sid) = sid_map.get(f.name.as_str()) {
+                            f.sender_id = Some((*sid).to_string());
+                        }
+                    }
+                }
+            }
+        }
         out.sort_by(|a, b| b.modified.total_cmp(&a.modified));
         (out, visited)
     })
     .await
     .unwrap_or_default();
     let truncated = out.len() >= FILES_LIST_MAX || visited >= FILES_LIST_MAX * 4;
-    Json(serde_json::json!({ "files": out, "truncated": truncated })).into_response()
+    ([
+        (header::CACHE_CONTROL, "no-store"),
+    ], Json(serde_json::json!({ "files": out, "truncated": truncated }))).into_response()
 }
 
 async fn download(
@@ -5234,6 +5326,12 @@ async fn download(
             let mut last_bytes = 0u64;
             let mut last_at = std::time::Instant::now();
             loop {
+                // 先查存活再等通知: notify_waiters 不保存许可, 若流在 watchdog
+                // 注册 waiter 之前就结束, 通知会丢失; 旧实现要等 5s tick 才归还
+                // 下载许可(缩略图批量请求会因此 429)。
+                if alive.load(Ordering::Relaxed) {
+                    break;
+                }
                 tokio::select! {
                     _ = alive_notify.notified() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
@@ -5245,8 +5343,10 @@ async fn download(
                 if cur != last_bytes {
                     last_bytes = cur;
                     last_at = std::time::Instant::now();
+                // 45s 无进度才中止。总时长上限放宽到 24h: 旧实现 2h 会把
+                // 持续推进的大文件(1.4MB/s 的 10GB、2MB/s 的 30GB)在传输中断掉。
                 } else if last_at.elapsed() >= std::time::Duration::from_secs(45)
-                    || started.elapsed() >= std::time::Duration::from_secs(2 * 3600)
+                    || started.elapsed() >= std::time::Duration::from_secs(24 * 3600)
                 {
                     abort_tx.abort();
                     break;
@@ -5376,6 +5476,17 @@ async fn upload(
         .filter(|c| *c != '\0')
         .take(NICK_MAX_CHARS)
         .collect::<String>();
+    // 发送方稳定 id(可选): 与文本消息同一套归属判断, 文件卡片不再按昵称翻边
+    let sender_id = headers
+        .get("X-Sender-Id")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(64)
+                .collect::<String>()
+        })
+        .filter(|v| !v.is_empty());
     // 客户端上传幂等键(可缺省): 只用于"响应丢失后的重试查完成", 不参与落盘命名。
     let upload_id = headers
         .get("X-Upload-Id")
@@ -5387,21 +5498,26 @@ async fn upload(
         .collect::<String>();
     let upload_id = (!upload_id.is_empty()).then_some(upload_id);
     // 请求头未经过 axum 解码, 在此解一次; safe_rel_path 不再解码(避免双重解码)
-    let decoded = percent_decode_str(raw).decode_utf8_lossy().to_string();
-    let Some(name) = safe_rel_path(&decoded, true) else {
+    let Some(name) = percent_decode_str(raw).decode_utf8().ok().and_then(|s| safe_rel_path(&s, true)) else {
         return err(StatusCode::BAD_REQUEST, "缺少或非法的文件名");
     };
     // Windows MAX_PATH(260) 预检: 深目录整目录上传时 create_dir_all/open 会报
     // ERROR_FILENAME_EXCED_RANGE, 不预检会在写盘阶段才失败且文案笼统; 提前 400 + 明确文案。
     // 按 UTF-16 code unit 计(MAX_PATH 的真实计量, 中文 1 字=1 单元, 否则 3 倍过度保守);
-    // 整文件直传直接落最终名, 检查最终路径即可(v1.1.5-1.1.7 还需给 .ccpart.meta 留余量, 已无此需求)
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        let units: usize = share.join(&name).as_os_str().encode_wide().count();
+        // Publication checks for collisions with legacy markers as well.
+        let full = share.join(&name);
+        let base = name.rsplit('/').next().unwrap_or(name.as_str());
+        let marker_path = full
+            .parent()
+            .map(|p| p.join(format!(".{base}.ccup")))
+            .unwrap_or_else(|| full.clone());
+        let units: usize = marker_path.as_os_str().encode_wide().count();
         if units > 259 {
             push_log_warn(format!(
-                "上传拒绝 {name}: 路径过长({units} UTF-16 单元 > 260)"
+                "上传拒绝 {name}: 含标记路径过长({units} UTF-16 单元 > 260)"
             ));
             return err(
                 StatusCode::BAD_REQUEST,
@@ -5462,6 +5578,20 @@ async fn upload(
             }
         }
     }
+    // 文件名长度预检必须在 create_dir_all 之前: 旧实现先建目录、后报 400,
+    // 长文件名请求会在共享目录里留下列表不展示、应用内也删不掉的空目录。
+    let base_for_len = name.rsplit('/').next().unwrap_or(name.as_str());
+    if base_for_len.len() + 6 > 249 {
+        push_log_warn(format!("上传拒绝 {name}: 文件名过长(含 .ccup 标记超出上限)"));
+        return err(
+            StatusCode::BAD_REQUEST,
+            "文件名过长（含上传标记超出系统上限），请缩短文件名",
+        );
+    }
+    // 停服窗口内不再建任何目录/占位文件(建了也没人清理)
+    if STOPPING.load(Ordering::SeqCst) {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
+    }
     let path = share.join(&name); // safe_rel_path 逐段已校验, 不会越界
                                   // 越界预检必须在建目录之前: create_dir_all 会跟随符号链接, 先建后查会把目录建到界外。
                                   // 对"最近存在的祖先"做 canonical 校验(其下若链向界外, 在此拦截, 且未创建任何东西)
@@ -5508,183 +5638,20 @@ async fn upload(
     }
     // 停服进行中: 不再受理新上传(旧监听在优雅关闭窗口内仍可能收到请求)
     if STOPPING.load(Ordering::SeqCst) {
+        if let Some(p) = path.parent() {
+            prune_empty_dir_async(p.to_path_buf()).await;
+        }
         return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
     }
-    // 同名自动改名(1.1.5/1.1.6 策略恢复): 绝不覆盖已有文件 —— create_new 原子占位,
-    // 并发同名被抢先则 dedup_rel_name 顺延 (1)(2)… 重试, 无 check-then-create 竞态
-    let mut final_name = name.clone();
-    let token = new_upload_token();
-    // 占位 → 标记 → 在途登记 三段必须在同一临界区内完成(见 file_op_lock 注释):
-    // 否则并发 DELETE 可在窗口内删掉成品, 上传方仍写完并回 200(假成功)
-    let op_guard = file_op_lock().lock().await;
-    // 等待锁期间服务可能已开始/完成停机, 且 stop() 可能已把 STOPPING 复位;
-    // 这里再查一次, 避免在"启动清理已跑完"之后凭空建出一个没人清理的占位文件。
-    if STOPPING.load(Ordering::SeqCst) {
-        return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
-    }
-    let (path, mut file) = loop {
-        // 首轮直接抢原名; 被占则每轮从**原名**重算第一个空闲变体 (1)(2)…
-        let p = share.join(&final_name);
-        match tokio::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&p)
-            .await
-        {
-            Ok(f) => break (p, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let next = dedup_rel_name_async(share.clone(), name.clone()).await;
-                if next == final_name {
-                    return err(StatusCode::INTERNAL_SERVER_ERROR, "同名文件名变体已用尽");
-                }
-                // Windows 审查回归: 入口 MAX_PATH 预检只测了原名, 顺延变体 +"(1)"
-                // 可能刚超出 260 —— 不复查会落到笼统的「写入失败」500
-                #[cfg(windows)]
-                {
-                    use std::os::windows::ffi::OsStrExt;
-                    let units = share.join(&next).as_os_str().encode_wide().count();
-                    if units > 259 {
-                        push_log_warn(format!(
-                            "上传拒绝 {name}: 同名改名后路径过长({units} UTF-16 单元 > 260)"
-                        ));
-                        return err(
-                            StatusCode::BAD_REQUEST,
-                            "同名自动改名后路径超过 Windows 260 字符上限，请缩短文件名或所在目录",
-                        );
-                    }
-                }
-                final_name = next;
-            }
-            Err(e) => {
-                if log_admit(peer) {
-                    push_log_err(format!("上传失败 {name}: 创建文件失败({e}) ← {peer}"));
-                }
-                return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}"));
-            }
-        }
-    };
-    // 完整性标记(#1 数据完整性): 写首个字节前先落标记, 成功后删 ——
-    // 崩溃/停服 abort/进程被杀不会走下面的错误清理, 启动时 clean_incomplete_uploads
-    // 凭标记识别半截成品并连标记一并删除(否则截断文件以真实文件名永久残留、与完整文件无法区分)。
-    // 首行 = 会话令牌(abort 只清理自己的产物), 第二行 = 声明大小(崩溃时据此保留已完整落盘的成品)
-    let base = final_name.rsplit('/').next().unwrap_or(final_name.as_str());
-    // marker 比成品名多 6 个字符(".{名}.ccup"): 预检必须算进去, 否则接近 NAME_MAX
-    // 的合法文件名会卡在 marker 创建失败, 跨平台永远传不上去。
-    if base.len() + 6 > 249 {
-        let _ = tokio::fs::remove_file(&path).await;
-        push_log_warn(format!(
-            "上传拒绝 {final_name}: 文件名过长(含 .ccup 标记超出上限)"
-        ));
-        return err(
-            StatusCode::BAD_REQUEST,
-            "文件名过长（含上传标记超出系统上限），请缩短文件名",
-        );
-    }
-    let Some(dir) = path.parent() else {
-        let _ = tokio::fs::remove_file(&path).await;
-        return err(StatusCode::INTERNAL_SERVER_ERROR, "路径异常");
-    };
-    let marker = dir.join(format!(".{base}.ccup"));
-    // 同名 .ccup 若不是系统标记(用户自己的文件), 绝不能覆盖删除;
-    // 空内容的标记视为崩溃残留, 允许回收后重建。
-    // 读文件必须离开 async worker: 共享目录可能是 NFS/SMB, 慢盘会卡死整个服务。
-    let marker_prefix = {
-        let probe_marker = marker.clone();
-        tokio::task::spawn_blocking(move || read_ccup_prefix(&probe_marker, 256))
-            .await
-            .ok()
-            .flatten()
-    };
-    if let Some(c) = marker_prefix {
-        let t = c.lines().next().unwrap_or("").trim().to_string();
-        if t.is_empty() {
-            let _ = tokio::fs::remove_file(&marker).await;
-        } else if t != "ok" && !is_upload_token(&t) {
-            let _ = tokio::fs::remove_file(&path).await;
-            return err(
-                StatusCode::CONFLICT,
-                "同名 .ccup 文件已存在，请先清理或改名后重试",
-            );
-        }
-    }
-    let marker_body = if size > 0 {
-        format!("{token}\n{size}")
-    } else {
-        token.clone()
-    };
-    let marker_result = async {
-        match tokio::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&marker)
-            .await
-        {
-            Ok(mut mf) => {
-                use tokio::io::AsyncWriteExt;
-                // 标记先落盘再收 body: 掉电时"标记在而内容未落"会让半截成品
-                // 失去识别依据(审查 B2-13)
-                mf.write_all(marker_body.as_bytes()).await?;
-                mf.sync_all().await
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // 陈旧标记(正常应被启动清理移除): 清掉重建, 保证本次上传受保护
-                let _ = tokio::fs::remove_file(&marker).await;
-                match tokio::fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&marker)
-                    .await
-                {
-                    Ok(mut mf) => {
-                        use tokio::io::AsyncWriteExt;
-                        mf.write_all(marker_body.as_bytes()).await?;
-                        mf.sync_all().await
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        }
-    }
-    .await;
-    if let Err(e) = marker_result {
-        let _ = tokio::fs::remove_file(&marker).await;
-        let _ = tokio::fs::remove_file(&path).await; // 回收占位, 不留无标记空文件
-        if log_admit(peer) {
-            push_log_err(format!("上传 {final_name}: 标记创建失败({e}) ← {peer}"));
-        }
-        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}"));
-    }
-    // 在途计数(#2 数据一致性): delete_file 见 key 或标记即 409 —— 消除"删在途文件 →
-    // 上传方收 200 但字节已被移走"的假成功竞态
-    let akey = active_key(&path);
-    *active_uploads()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(akey.clone())
-        .or_insert(0) += 1;
-    drop(op_guard);
-    // 正常成功/显式失败路径之外的“future 被 drop”兜底; 绑定必须活到函数结束
-    let mut upload_cleanup = UploadCleanup {
-        path: path.clone(),
-        marker: marker.clone(),
-        token: token.clone(),
-        key: akey.clone(),
-        armed: true,
+    let temp = import_temp_name(path.parent().expect("validated relative filename"));
+    let (mut stage, mut file) = match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
+        Ok(Ok((stage, file))) => (stage, tokio::fs::File::from_std(file)),
+        Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("创建临时文件失败: {e}")),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "创建临时文件失败"),
     };
     if log_admit(peer) {
         push_log(format!(
-            "上传开始 {name} (声明 {}) ← {peer}{}",
-            if size > 0 {
-                humans(size)
-            } else {
-                "未知大小".into()
-            },
-            if final_name != name {
-                format!(" · 已有同名，将改存为 {final_name}")
-            } else {
-                String::new()
-            }
+            "上传开始 {name} (声明 {}) ← {peer}", humans(size)
         ));
     }
     let started = std::time::Instant::now();
@@ -5694,13 +5661,11 @@ async fn upload(
     let mut last_check: u64 = 0;
     let mut rate_at = started;
     let mut rate_bytes: u64 = 0;
-    loop {
+    'upload_body: loop {
         // 停服: 先于读循环判断, 保证 stop() 能在数秒内回收全部在途上传,
         // 否则 start() 的启动清理会在旧 handler 仍在写盘时删掉"在途文件"
         if STOPPING.load(Ordering::SeqCst) {
             drop(file);
-            upload_cleanup.armed = false;
-            abort_upload(&path, &marker, &token, &akey).await;
             push_log_warn(format!(
                 "上传中止 {name}: 服务停止，已清理半截文件 ← {peer}"
             ));
@@ -5709,8 +5674,6 @@ async fn upload(
         // 总时长上限: 空闲超时挡不住"每 119s 滴一个字节"的慢速滴流
         if started.elapsed().as_secs() > UPLOAD_MAX_DURATION_SECS {
             drop(file);
-            upload_cleanup.armed = false;
-            abort_upload(&path, &marker, &token, &akey).await;
             push_log_warn(format!(
                 "上传中止 {name}: 超过总时长上限({}s)，已清理半截文件 ← {peer}",
                 UPLOAD_MAX_DURATION_SECS
@@ -5722,9 +5685,12 @@ async fn upload(
         // 与停服信号 select: 客户端不再发数据时也能被 stop() 立即打断
         let chunk = tokio::select! {
             _ = kick.recv() => {
+                // ws_kick 同时用于"开/关访问令牌时踢掉旧 WS"。只有真正停服
+                // (STOPPING)才中止上传; 切换 PIN 不应把大文件传输当停服回滚。
+                if !STOPPING.load(Ordering::SeqCst) {
+                    continue 'upload_body;
+                }
                 drop(file);
-                upload_cleanup.armed = false;
-                abort_upload(&path, &marker, &token, &akey).await;
                 push_log_warn(format!("上传中止 {name}: 服务停止，已清理半截文件 ← {peer}"));
                 return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，上传已中止");
             }
@@ -5735,8 +5701,6 @@ async fn upload(
                 Ok(c) => c,
                 Err(_) => {
                     drop(file);
-                    upload_cleanup.armed = false;
-                    abort_upload(&path, &marker, &token, &akey).await;
                     push_log_warn(format!(
                         "上传中止 {name}: 空闲超时({}s 无数据)，已清理半截文件 ← {peer}",
                         UPLOAD_IDLE_TIMEOUT_SECS
@@ -5750,8 +5714,6 @@ async fn upload(
         };
         let Ok(c) = c else {
             drop(file);
-            upload_cleanup.armed = false;
-            abort_upload(&path, &marker, &token, &akey).await;
             if log_admit(peer) {
                 push_log_err(format!(
                     "上传中断 {name}: 连接断开，已清理半截文件 ← {peer}"
@@ -5765,8 +5727,6 @@ async fn upload(
             if let Some(free) = available_space_async(share.clone()).await {
                 if free < UPLOAD_FREE_RESERVE_BYTES {
                     drop(file);
-                    upload_cleanup.armed = false;
-                    abort_upload(&path, &marker, &token, &akey).await;
                     push_log_warn(format!(
                         "上传中止 {name}: 磁盘剩余不足，已写入 {}，已清理半截文件 ← {peer}",
                         humans(written)
@@ -5782,8 +5742,6 @@ async fn upload(
         // 任意字节落盘且最终回 200; 0 字节合法文件没有 chunk, 不受此判断影响。
         if written.saturating_add(c.len() as u64) > size {
             drop(file);
-            upload_cleanup.armed = false;
-            abort_upload(&path, &marker, &token, &akey).await;
             push_log_warn(format!(
                 "上传中止 {name}: 实际内容超过声明大小 {size} 字节，已清理半截文件 ← {peer}"
             ));
@@ -5791,8 +5749,6 @@ async fn upload(
         }
         if let Err(e) = file.write_all(&c).await {
             drop(file);
-            upload_cleanup.armed = false;
-            abort_upload(&path, &marker, &token, &akey).await;
             if log_admit(peer) {
                 push_log_err(format!(
                     "上传失败 {name}: 写入失败({e})，已清理半截文件 ← {peer}"
@@ -5807,8 +5763,6 @@ async fn upload(
         if rate_at.elapsed().as_secs() >= 60 {
             if written.saturating_sub(rate_bytes) < 128 * 1024 {
                 drop(file);
-                upload_cleanup.armed = false;
-                abort_upload(&path, &marker, &token, &akey).await;
                 push_log_warn(format!(
                     "上传中止 {name}: 速率过低(60s < 128KB)，已清理半截文件 ← {peer}"
                 ));
@@ -5822,10 +5776,11 @@ async fn upload(
         }
     }
     // 刷盘失败不能回 200: 原实现吞掉错误, 断电/坏盘时调用方会以为文件已安全落盘
+    if let Err(e) = file.flush().await {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}"));
+    }
     if let Err(e) = file.sync_all().await {
         drop(file);
-        upload_cleanup.armed = false;
-        abort_upload(&path, &marker, &token, &akey).await;
         if log_admit(peer) {
             push_log_err(format!(
                 "上传失败 {name}: 落盘失败({e})，已清理半截文件 ← {peer}"
@@ -5833,48 +5788,41 @@ async fn upload(
         }
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("落盘失败: {e}"));
     }
-    drop(file); // Windows 上先关句柄, 标记/成品才可能删除成功
-                // 声明了大小就必须收满: 分片/提前"正常收尾"的截断体不能当成功 ——
-                // 否则标记被当"已完成"移除, 落盘即静默损坏文件, 对端拿到 Content-Length 自洽的半截。
-                // 无条件比较(size==0 也走): 谎报 0 的请求体在此被拒(审查 B2-3)
+    drop(file); // Close the staging handle before Windows publication.
     if written != size {
-        upload_cleanup.armed = false;
-        abort_upload(&path, &marker, &token, &akey).await;
         push_log_warn(format!(
-            "上传中止 {final_name}: 声明 {size} 字节, 实际收到 {written} 字节, 已清理 ← {peer}"
+            "上传中止 {name}: 声明 {size} 字节, 实际收到 {written} 字节 ← {peer}"
         ));
         return err(
             StatusCode::BAD_REQUEST,
             format!("上传不完整: 声明 {size} 字节, 实际收到 {written} 字节"),
         );
     }
-    // 完整性标记使命完成: 成品已完整落盘。删除失败(Windows 杀软/NFS 短暂锁)时
-    // 不能一走了之 —— 留下空标记会让下次启动把已回 200 的完整成品当半截删掉;
-    // 改写入 "ok", 启动清理见完成标记只删标记本身。
-    // 必须先校验 marker 仍属于本会话: 成品被外部删除/改名后, 同名新上传可能已
-    // 把 marker 换成 tokenB —— 无条件删除会拆掉新上传的保护, 让它失败时留下
-    // 无标记的半截文件(列表/下载都当完整文件)。
-    {
-        let _op = file_op_lock().lock().await;
-        let owned = tokio::fs::read(&marker)
-            .await
-            .map(|b| {
-                String::from_utf8_lossy(&b)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    == token
-            })
-            .unwrap_or(false);
-        if owned {
-            if tokio::fs::remove_file(&marker).await.is_err() {
-                let _ = tokio::fs::write(&marker, b"ok").await;
+    let dest_name = name.clone();
+    let final_name = match tokio::task::spawn_blocking(move || {
+        let _op = file_op_lock().blocking_lock();
+        let candidate = dedup_rel_name(&share, &dest_name);
+        let dest = share.join(&candidate);
+        let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
+        if base.len() + 6 > 249 { return Err(std::io::ErrorKind::InvalidInput.into()); }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            if dest.with_file_name(format!(".{base}.ccup")).as_os_str().encode_wide().count() > 259 {
+                return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }
-    }
-    upload_cleanup.armed = false; // 成功路径已自行释放计数, 防止 Drop 二次递减
-    drop_active(&akey);
+        stage.publish(&dest)?;
+        Ok::<_, std::io::Error>(candidate)
+    }).await {
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists =>
+            return err(StatusCode::CONFLICT, "同名文件或上传标记已存在"),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput =>
+            return err(StatusCode::BAD_REQUEST, "文件名或路径过长"),
+        Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("转正失败: {e}")),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "转正失败"),
+    };
     if log_admit(peer) {
         push_log_ok(format!(
             "上传完成 {final_name} ({}, {}ms{}{}) ← {peer}",
@@ -5895,9 +5843,16 @@ async fn upload(
         }
         up.insert(final_name.clone(), uploader.clone());
     }
+    if let Some(sid) = sender_id.as_deref().filter(|s| !s.is_empty()) {
+        let mut senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
+        if senders.len() >= 10_000 {
+            senders.clear();
+        }
+        senders.insert(final_name.clone(), sid.to_string());
+    }
     // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
     // 时间线仍能看到发送过的文件; 内部会广播 chat:new 让所有端刷新。
-    record_file_event(final_name.clone(), written, uploader.clone());
+    record_file_event(final_name.clone(), written, uploader.clone(), sender_id);
     if let Some(uid) = upload_id.as_deref() {
         record_upload_result(uid, &final_name, written);
     }
@@ -5972,15 +5927,33 @@ fn ledger_state(line3: Option<&str>) -> LedgerState {
     }
 }
 
+// Query's form decoder replaces invalid UTF-8. Validate the bytes first so a
+// progress or cancel request cannot acquire a different session's filename.
+fn upload_path_query(uri: &axum::http::Uri) -> Option<HashMap<String, String>> {
+    percent_decode_str(uri.query()?).decode_utf8().ok()?;
+    axum::extract::Query::try_from_uri(uri).ok().map(|q| q.0)
+}
+
 async fn upload_progress(
     State(share): State<PathBuf>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
+    uri: axum::http::Uri,
 ) -> Response {
     let Ok(_permit) = upload_meta_permits().try_acquire() else {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             "断点查询过于频繁，请稍后再试",
         );
+    };
+    let Some(_peer_slot) = peer_slot_try_acquire(normalize_peer(addr.ip()), 2, PeerSlotKind::Meta)
+    else {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "该设备查询过于频繁，请稍后再试",
+        );
+    };
+    let Some(params) = upload_path_query(&uri) else {
+        return err(StatusCode::BAD_REQUEST, "缺少或非法的文件名");
     };
     let raw = params.get("name").map(String::as_str).unwrap_or("");
     let Some(name) = safe_rel_path(raw, true) else {
@@ -6071,10 +6044,18 @@ async fn upload_progress(
 
 /// 上传幂等查询: 客户端超时/响应丢失后, 重试前先确认该 uploadId 是否已完成。
 async fn upload_status(
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let Ok(_permit) = upload_meta_permits().try_acquire() else {
         return err(StatusCode::TOO_MANY_REQUESTS, "查询过于频繁，请稍后再试");
+    };
+    let Some(_peer_slot) = peer_slot_try_acquire(normalize_peer(addr.ip()), 2, PeerSlotKind::Meta)
+    else {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "该设备查询过于频繁，请稍后再试",
+        );
     };
     let id = params.get("id").map(String::as_str).unwrap_or("").trim();
     if id.is_empty() {
@@ -6098,13 +6079,24 @@ async fn upload_status(
 /// 只允许删除与 id 匹配的会话产物, 防止猜 id 删他人断点。
 async fn upload_cancel(
     State(share): State<PathBuf>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
+    uri: axum::http::Uri,
 ) -> Response {
     let Ok(_permit) = upload_meta_permits().try_acquire() else {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             "取消请求过于频繁，请稍后再试",
         );
+    };
+    let Some(_peer_slot) = peer_slot_try_acquire(normalize_peer(addr.ip()), 2, PeerSlotKind::Meta)
+    else {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "该设备请求过于频繁，请稍后再试",
+        );
+    };
+    let Some(params) = upload_path_query(&uri) else {
+        return err(StatusCode::BAD_REQUEST, "缺少或非法的文件名");
     };
     let raw = params.get("name").map(String::as_str).unwrap_or("");
     let Some(name) = safe_rel_path(raw, true) else {
@@ -6135,9 +6127,17 @@ async fn upload_cancel(
         return Json(serde_json::json!({ "ok": true, "removed": false, "pending": true }))
             .into_response();
     }
+    let id = id.to_owned();
     let removed = tokio::task::spawn_blocking(move || {
+        if part.parent().and_then(|p| p.canonicalize().ok())
+            .zip(share.canonicalize().ok())
+            .is_none_or(|(dir, root)| !dir.starts_with(root))
+            || session_meta_id(&meta).as_deref() != Some(id.as_str())
+        {
+            return false;
+        }
         let mut removed = false;
-        if std::fs::metadata(&part).is_ok() {
+        if std::fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
             removed |= std::fs::remove_file(&part).is_ok();
         }
         if std::fs::metadata(&meta).is_ok() {
@@ -6178,25 +6178,23 @@ async fn delete_file(
     let Some(name) = safe_rel_path(raw.trim_start_matches('/'), false) else {
         return err(StatusCode::BAD_REQUEST, "非法的文件名");
     };
-    let Some(path) = safe_join_existing_async(&share, &name).await else {
-        return err(StatusCode::NOT_FOUND, "文件不存在");
-    };
     // 用 canonical 真实名做保护检查: Windows 的 8.3 短名等别名 canonicalize 后
     // 仍会落回真实路径, 按请求名算 key/marker 会漏检, 导致删掉在途文件/完整性标记。
-    let resolved_name = {
+    let Some((path, resolved_name)) = ({
         let share2 = share.clone();
-        let path2 = path.clone();
-        tokio::task::spawn_blocking(move || canonical_rel_name(&share2, &path2))
+        let name2 = name.clone();
+        tokio::task::spawn_blocking(move || resolve_existing(&share2, &name2))
             .await
             .ok()
             .flatten()
-    }
-    .unwrap_or_else(|| name.clone());
-    // 复查与删除必须与上传的"占位→标记→登记"临界区互斥: 否则检查通过后上传刚完成登记,
-    // 删除仍会把在途文件删掉, 上传方收到 200 但字节已消失(TOCTOU 假成功)
+    }) else {
+        return err(StatusCode::NOT_FOUND, "文件不存在");
+    };
+    // Serialize the check and deletion with staging and publication.
     let op_guard = file_op_lock().lock().await;
-    // 在途上传保护(#2): 直写最终名期间文件已存在, 无防护的删除会让上传方
-    // "收到 200 但字节已全部消失"; key 与 upload 的占位路径同构(share.join(名))
+    if is_stage_name(&resolved_name.rsplit('/').next().unwrap_or("").to_ascii_lowercase()) {
+        return err(StatusCode::CONFLICT, "上传临时文件不可删除");
+    }
     {
         let m = active_uploads().lock().unwrap_or_else(|e| e.into_inner());
         if m.get(&active_key(&share.join(&resolved_name)))
@@ -6212,26 +6210,20 @@ async fn delete_file(
     }
     // 标记检查涉及共享目录上的文件读取(可能是 NFS/休眠盘): 放进阻塞线程,
     // 否则一次 DELETE 就能卡住一个 tokio worker, 连带冻结 WS 心跳与所有 API。
-    let (system_ccup, marker_token, marker_path) = {
+    let (system_ccup, uploading) = {
         let share2 = share.clone();
         let name2 = resolved_name.clone();
         tokio::task::spawn_blocking(move || {
             let base = name2.rsplit('/').next().unwrap_or("").to_string();
             let is_ccup = base.to_ascii_lowercase().ends_with(".ccup");
             let system_ccup = is_ccup && is_system_ccup(&share2.join(&name2));
-            let (token, path) = match share2.join(&name2).parent() {
-                Some(parent) => {
-                    let marker = parent.join(format!(".{base}.ccup"));
-                    let tok = read_ccup_prefix(&marker, 256)
-                        .and_then(|c| c.lines().next().map(|t| t.trim().to_string()));
-                    (tok, Some(marker))
-                }
-                None => (None, None),
-            };
-            (system_ccup, token, path)
+            let uploading = share2.join(&name2).parent()
+                .and_then(|parent| read_ccup_prefix(&parent.join(format!(".{base}.ccup")), 256))
+                .is_some_and(|s| is_upload_token(ccup_marker_token(&s).0));
+            (system_ccup, uploading)
         })
         .await
-        .unwrap_or((false, None, None))
+        .unwrap_or((true, true))
     };
     // 系统上传标记不是用户数据: 删掉它会解除在途上传的保护, 半截成品随后会被
     // 当成完整文件列出/下载。用户自建的 .ccup(内容不是系统令牌)仍允许删除。
@@ -6240,18 +6232,11 @@ async fn delete_file(
     }
     // 只有"系统上传令牌"才代表正在写入。上传成功但标记删除失败会留下 "ok",
     // 用户自建的同名 .ccup 也不属于上传中 —— 二者都不应把文件永久锁成 409。
-    if let Some(t) = marker_token {
-        if is_upload_token(&t) {
-            return err(
-                StatusCode::CONFLICT,
-                "该文件正在上传中，请等上传完成后再删除",
-            );
-        }
-        if t == "ok" {
-            if let Some(marker) = marker_path {
-                let _ = tokio::fs::remove_file(marker).await; // 完成标记残留: 顺手回收
-            }
-        }
+    if uploading {
+        return err(
+            StatusCode::CONFLICT,
+            "该文件正在上传中，请等上传完成后再删除",
+        );
     }
     // 符号链接只删链接本身: safe_join_existing 返回的是 canonical 目标路径,
     // 直接 remove 会删掉共享目录里的另一个真实文件。
@@ -6287,8 +6272,16 @@ async fn delete_file(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&name);
+            uploader_senders()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&name);
             if resolved_name != name {
                 uploaders()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&resolved_name);
+                uploader_senders()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&resolved_name);
@@ -6366,7 +6359,10 @@ async fn chat_get() -> Response {
             return err(StatusCode::INTERNAL_SERVER_ERROR, "聊天历史序列化失败");
         }
     };
-    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+    ([
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CACHE_CONTROL, "no-store"),
+    ], body).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -6379,12 +6375,33 @@ struct ChatIn {
     /// 客户端幂等键(旧客户端不传则不去重)
     #[serde(default, alias = "clientId")]
     client_id: Option<String>,
+    /// 稳定发送方 id(旧客户端不传则为 None, 前端回退昵称判断)
+    #[serde(default, alias = "senderId")]
+    sender_id: Option<String>,
+    /// 直发通道标记: 仅直发允许客户端引用快照兜底(前端标记“外部引用”)
+    #[serde(default, alias = "directQuote")]
+    direct_quote: Option<bool>,
+}
+
+/// 引用预览最多保留 200 个字符(与前端 startQuote 的 clampChars(200) 一致)。
+const QUOTE_PREVIEW_CHARS: usize = 200;
+fn quote_text(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| *c != '\0' && *c != '\u{1}').collect();
+    let mut out: String = cleaned.chars().take(QUOTE_PREVIEW_CHARS).collect();
+    if cleaned.chars().count() > QUOTE_PREVIEW_CHARS {
+        out.push('…');
+    }
+    out
 }
 
 #[derive(serde::Deserialize)]
 struct ChatQuoteIn {
     id: Option<u64>,
+    // 直发目标没有本机历史, 或原消息已滚出 200 条窗口时用快照兜底;
+    // 房间内 id 命中时仍以服务端历史为准(防伪造)
+    #[serde(default)]
     nickname: Option<String>,
+    #[serde(default)]
     message: Option<String>,
 }
 
@@ -6436,20 +6453,39 @@ async fn chat_post(
         );
     }
     let message = text;
-    // 引用快照同样消毒/截断: 内容来自客户端, 不能信任其长度
+    // 发送方 id 只接受字母数字/连字符/下划线, 限长 64, 防止任意内容进入历史与前端比较
+    let sender_id = body
+        .sender_id
+        .map(|v| {
+            v.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(64)
+                .collect::<String>()
+        })
+        .filter(|v| !v.is_empty());
+    // 引用: 房间内 id 命中时以服务端历史为准(防伪造); 未命中(直发/已滚出窗口)
+    // 才回退客户端快照。快照与展示统一截断 200 字, 避免整段 20 万字进气泡/预算。
+    let direct_quote = body.direct_quote.unwrap_or(false);
     let quote = body.quote.and_then(|q| {
-        let qtext = q
-            .message
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .filter(|c| *c != '\0' && *c != '\u{1}')
-            .take(MSG_MAX_CHARS)
-            .collect::<String>();
-        if qtext.is_empty() {
+        let id = q.id.unwrap_or(0);
+        let stored = if id == 0 {
+            None
+        } else {
+            chat_log().lock().ok().and_then(|log| {
+                log.iter().find(|m| m.id == id).map(|m| {
+                    (m.nickname.clone(), quote_text(&m.message))
+                })
+            })
+        };
+        if let Some((nickname, message)) = stored {
+            return Some(ChatQuote { id, nickname, message, external: false });
+        }
+        // 只有直发通道允许客户端快照兜底(对端没有本机历史); 房间内未命中的 id
+        // 一律丢弃, 不再接受客户端任意昵称/正文伪造引用。
+        if id != 0 || !direct_quote {
             return None;
         }
-        let qnick = q
+        let fallback_nick = q
             .nickname
             .unwrap_or_default()
             .trim()
@@ -6457,14 +6493,15 @@ async fn chat_post(
             .filter(|c| *c != '\0')
             .take(NICK_MAX_CHARS)
             .collect::<String>();
+        let fallback_msg = quote_text(q.message.as_deref().unwrap_or_default().trim());
+        if fallback_msg.is_empty() {
+            return None;
+        }
         Some(ChatQuote {
-            id: q.id.unwrap_or(0),
-            nickname: if qnick.is_empty() {
-                DEFAULT_NICK.into()
-            } else {
-                qnick
-            },
-            message: qtext,
+            id: 0,
+            nickname: if fallback_nick.is_empty() { DEFAULT_NICK.into() } else { fallback_nick },
+            message: fallback_msg,
+            external: true,
         })
     });
     let client_id = body
@@ -6479,7 +6516,7 @@ async fn chat_post(
     // id 分配与入队必须在同一临界区: 分两段加锁时并发发送会算出重复 id,
     // 前端 :key="m.id" 出现重复键导致列表渲染错乱。
     // 锁内只做内存序列化, 落盘交给 schedule_chat_save 的阻塞线程(见函数注释)。
-    let (msg, save) = {
+    let (msg, save, seq) = {
         let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
         // 同一来源 + 同一 client_id 视为重试: 直接返回已有 id, 不重复入队/广播。
         // 必须比对来源(ip): 只比 client_id 时, 另一台设备提交相同 id 会被误判重复而静默丢消息。
@@ -6511,6 +6548,7 @@ async fn chat_post(
             ip: peer.to_string(),
             quote,
             client_id,
+            sender_id,
         };
         q.push_back(msg.clone());
         // 条数 + 总字符双上限: 20 万字 × 200 条可达数千万字符, 会拖垮内存、历史落盘
@@ -6520,9 +6558,13 @@ async fn chat_post(
             let Some(old) = q.pop_front() else { break };
             total = total.saturating_sub(chat_msg_chars(&old));
         }
-        (msg, chat_history_json(&q))
+        let save = chat_history_json(&q);
+        // 取号必须与快照在同一把锁内: 否则"先快照后取号"的线程可能拿到
+        // 更大的序号，把更旧的快照放到最后落盘(丢最新消息/复活已删消息)。
+        let seq = if save.is_some() { chat_save_seq() } else { 0 };
+        (msg, save, seq)
     };
-    schedule_chat_save(save);
+    schedule_chat_save(seq, save);
     let id = msg.id;
     let preview: String = msg.message.chars().take(CHAT_PREVIEW_CHARS).collect();
     let dots = if msg.message.chars().count() > CHAT_PREVIEW_CHARS {
@@ -6549,17 +6591,25 @@ async fn chat_delete(
             "删除操作过于频繁，请稍后再试",
         );
     }
-    let (removed, save) = {
+    let (removed, save, seq) = {
         let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = q.iter().position(|m| m.id == id) {
             q.remove(pos);
-            (true, chat_history_json(&q))
+            // 引用快照含原文: 原消息被删除后必须一并清掉, 否则删除只是从列表隐藏
+            for m in q.iter_mut() {
+                if m.quote.as_ref().map(|x| x.id) == Some(id) {
+                    m.quote = None;
+                }
+            }
+            let save = chat_history_json(&q);
+            let seq = chat_save_seq();
+            (true, save, seq)
         } else {
-            (false, None)
+            (false, None, 0)
         }
     };
     if removed {
-        schedule_chat_save(save);
+        schedule_chat_save(seq, save);
     }
     if !removed {
         return err(StatusCode::NOT_FOUND, "消息不存在");
@@ -6613,11 +6663,14 @@ fn clip_save_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
 }
-fn schedule_clip_save(json: Option<Vec<u8>>) {
+fn clip_save_seq() -> u64 {
+    CLIP_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
     let (Some(path), Some(json)) = (shared_clip_file(), json) else {
         return;
     };
-    let seq = CLIP_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let task = move || {
         let _g = clip_save_lock().lock().unwrap_or_else(|e| e.into_inner());
         if seq <= CLIP_SAVED_SEQ.load(Ordering::SeqCst) {
@@ -6640,17 +6693,63 @@ fn schedule_clip_save(json: Option<Vec<u8>>) {
     }
 }
 
+/// 退出/停服前同步落盘: 300ms 合并窗口内的最后一次写入不能因为进程结束而丢。
+/// 调用方(停服/退出事件)不持有任何状态锁, 这里逐个快照后直接原子写。
+pub fn flush_persistents() {
+    if let Some(path) = chat_history_file() {
+        let snapshot = {
+            let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
+            chat_history_json(&q).map(|json| (chat_save_seq(), json))
+        };
+        if let Some((seq, json)) = snapshot {
+            persist_chat_snapshot(&path, seq, &json);
+        }
+    }
+    if let Some(path) = chat_next_id_file() {
+        // 与 schedule_chat_next_id_save 的调度写共用 chat_save_lock:
+        // 停服/退出的直写不能被 fsync 拖延中的调度线程用旧值覆盖
+        let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let id = NEXT_CHAT_ID.load(Ordering::SeqCst);
+        let _ = write_secret_atomic(&path, id.to_string().as_bytes());
+    }
+    if let Some(path) = file_events_file() {
+        let json = {
+            let q = file_events().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*q).ok()
+        };
+        if let Some(json) = json {
+            let _ = write_secret_atomic(&path, &json);
+        }
+    }
+    if let Some(path) = shared_clip_file() {
+        let json = {
+            let c = shared_clip().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*c).ok()
+        };
+        if let Some(json) = json {
+            let _ = write_secret_atomic(&path, &json);
+        }
+    }
+    let ledger = {
+        let m = upload_results().lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_vec(&*m).ok()
+    };
+    if let Some(json) = ledger {
+        let _ = write_secret_atomic(&upload_results_file(), &json);
+    }
+}
+
 async fn clipboard_get() -> Response {
     let c = shared_clip()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    Json(serde_json::json!({
+    ([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
         "text": c.text,
         "updatedAt": c.updated_at,
         "from": c.from,
         "maxChars": CLIP_MAX_CHARS,
-    }))
+    })))
     .into_response()
 }
 
@@ -6692,7 +6791,7 @@ async fn clipboard_post(
         .filter(|c| *c != '\0' && !c.is_control())
         .take(NICK_MAX_CHARS)
         .collect::<String>();
-    let (updated, save) = {
+    let (updated, save, seq) = {
         let mut c = shared_clip().lock().unwrap_or_else(|e| e.into_inner());
         c.text = text.clone();
         c.updated_at = now_f64();
@@ -6701,10 +6800,12 @@ async fn clipboard_post(
         } else {
             from
         };
-        // 锁内只序列化; 落盘交给阻塞线程
-        (c.updated_at, serde_json::to_vec(&*c).ok())
+        // 锁内只序列化; 落盘交给阻塞线程。取号同样在锁内, 防止旧快照后落盘。
+        let save = serde_json::to_vec(&*c).ok();
+        let seq = if save.is_some() { clip_save_seq() } else { 0 };
+        (c.updated_at, save, seq)
     };
-    schedule_clip_save(save);
+    schedule_clip_save(seq, save);
     // 日志只记长度与来源, 不落内容 —— 共享剪贴板可能含密码/验证码
     push_log(format!(
         "共享剪贴板更新 {} 字 ← {}",
@@ -6726,17 +6827,19 @@ async fn clipboard_delete(
             "剪贴板更新过于频繁，请稍后再试",
         );
     }
-    let (had_content, save) = {
+    let (had_content, save, seq) = {
         let mut c = shared_clip().lock().unwrap_or_else(|e| e.into_inner());
         let had = !c.text.is_empty() || !c.from.is_empty();
         *c = SharedClip::default();
-        (had, serde_json::to_vec(&*c).ok())
+        let save = serde_json::to_vec(&*c).ok();
+        let seq = if save.is_some() { clip_save_seq() } else { 0 };
+        (had, save, seq)
     };
     if !had_content {
         // 已经是空槽: 跳过磁盘写与广播, 高频空删除不再制造 I/O/广播风暴
         return Json(serde_json::json!({ "ok": true })).into_response();
     }
-    schedule_clip_save(save);
+    schedule_clip_save(seq, save);
     push_log("共享剪贴板已清空".into());
     broadcast_event("clipboard:changed");
     Json(serde_json::json!({ "ok": true })).into_response()
@@ -7188,7 +7291,7 @@ fn diagnostics_entries() -> Vec<(String, Vec<u8>)> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for ent in rd.flatten() {
                 let name = ent.file_name();
-                let name = name.to_string_lossy();
+                let Some(name) = name.to_str() else { continue };
                 if !name.starts_with("pref-pet-dbg-") {
                     continue;
                 }
@@ -7255,9 +7358,30 @@ fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()?;
     drop(f);
     if let Err(e) = std::fs::rename(&tmp, path) {
+        // 与 write_text_atomic/write_secret_atomic 同一套 Windows 回滚:
+        // 旧文件先改名 .bak, 新文件失败时恢复; 绝不能"删旧再 rename",
+        // 第二次失败会把用户原有导出/日志文件删掉。
         if cfg!(windows) && path.exists() {
-            let _ = std::fs::remove_file(path);
-            return std::fs::rename(&tmp, path);
+            let bak = parent.join(format!(
+                ".{name}.bak-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            if std::fs::rename(path, &bak).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            return match std::fs::rename(&tmp, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&bak);
+                    Ok(())
+                }
+                Err(e2) => {
+                    let _ = std::fs::rename(&bak, path);
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(e2)
+                }
+            };
         }
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -7343,105 +7467,15 @@ fn import_temp_name(share: &Path) -> PathBuf {
     share.join(format!(".ccimport-{}-{n}.ccpart", std::process::id()))
 }
 
-async fn link_import_file(temp: &Path, share: &Path, name: &str) -> Result<String, String> {
-    for _ in 0..100 {
-        let dest = unique_import_name(share, name);
-        match tokio::fs::hard_link(temp, &dest).await {
-            Ok(()) => {
-                let _ = tokio::fs::remove_file(temp).await;
-                return Ok(dest
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(name)
-                    .to_string());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                // FAT/exFAT/SMB 等不支持硬链接。不能用 "exists() 再 rename":
-                // POSIX rename 会覆盖检查后并发出现的同名文件, 造成静默丢文件。
-                // 改为 create_new 原子占位 + 复制; 慢一点但不会覆盖任何既有文件。
-                //
-                // 与 HTTP 上传同款 .{名}.ccup 完整性标记(审查 B2-2): 复制期间半截成品
-                // 以最终名暴露、崩溃后启动清理无法识别。标记先于成品创建 ——
-                // 崩溃在两步之间时清理只见到标记(成品缺失)→ 仅清标记, 安全。
-                use tokio::io::AsyncWriteExt;
-                let dest_name = dest
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(name)
-                    .to_string();
-                let marker = dest.with_file_name(format!(".{dest_name}.ccup"));
-                let declared = tokio::fs::metadata(temp).await.map(|m| m.len()).unwrap_or(0);
-                let token = new_upload_token();
-                let mut mf = match tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&marker)
-                    .await
-                {
-                    Ok(f) => f,
-                    Err(e) => return Err(format!("转正失败(标记): {e}")),
-                };
-                if let Err(e) = mf
-                    .write_all(format!("{token}\n{declared}\n").as_bytes())
-                    .await
-                {
-                    let _ = tokio::fs::remove_file(&marker).await;
-                    return Err(format!("转正失败(标记): {e}"));
-                }
-                let _ = mf.sync_all().await;
-                drop(mf);
-                let mut out = match tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&dest)
-                    .await
-                {
-                    Ok(f) => f,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let _ = tokio::fs::remove_file(&marker).await;
-                        continue;
-                    }
-                    Err(e) => {
-                        let _ = tokio::fs::remove_file(&marker).await;
-                        return Err(format!("转正失败: {e}"));
-                    }
-                };
-                let mut input = match tokio::fs::File::open(temp).await {
-                    Ok(f) => f,
-                    Err(e) => {
-                        let _ = tokio::fs::remove_file(&dest).await;
-                        let _ = tokio::fs::remove_file(&marker).await;
-                        return Err(format!("转正失败: {e}"));
-                    }
-                };
-                if let Err(e) = tokio::io::copy(&mut input, &mut out).await {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    let _ = tokio::fs::remove_file(&marker).await;
-                    return Err(format!("转正失败: {e}"));
-                }
-                if let Err(e) = out.sync_all().await {
-                    let _ = tokio::fs::remove_file(&dest).await;
-                    let _ = tokio::fs::remove_file(&marker).await;
-                    return Err(format!("转正失败: {e}"));
-                }
-                drop(out);
-                // 成品完整落盘后才撤标记: 崩溃在撤标记前后时, 启动清理按
-                // "大小吻合保留成品、只清标记" 处理(见 clean_incomplete_uploads)
-                let _ = tokio::fs::remove_file(&marker).await;
-                let _ = tokio::fs::remove_file(temp).await;
-                return Ok(dest_name);
-            }
-            Err(e) => return Err(format!("转正失败: {e}")),
-        }
-    }
-    Err("同名文件冲突过多，导入失败".into())
+async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> Result<String, String> {
+    let (share, name) = (share.to_owned(), name.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let _op = file_op_lock().blocking_lock();
+        let dest = unique_import_name(&share, &name);
+        let name = dest.file_name().and_then(|s| s.to_str()).ok_or("非法的文件名")?;
+        stage.publish(&dest).map_err(|e| format!("转正失败: {e}"))?;
+        Ok(name.to_owned())
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// 悬浮球拖入的本地文件: 先写隐藏 .ccpart, 完成后 fsync + 原子转正; 不经过 HTTP
@@ -7524,15 +7558,14 @@ pub async fn pet_upload_paths_cmd(
                 continue;
             }
         };
-        let mut output = match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .await
-        {
-            Ok(f) => f,
-            Err(e) => {
+        let (stage, mut output) = match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
+            Ok(Ok((stage, f))) => (stage, tokio::fs::File::from_std(f)),
+            Ok(Err(e)) => {
                 errors.push(serde_json::json!({ "name": raw_name, "error": format!("创建临时文件失败: {e}") }));
+                continue;
+            }
+            Err(e) => {
+                errors.push(serde_json::json!({ "name": raw_name, "error": e.to_string() }));
                 continue;
             }
         };
@@ -7543,7 +7576,6 @@ pub async fn pet_upload_paths_cmd(
             let n = match tokio::io::AsyncReadExt::read(&mut input, &mut buf).await {
                 Ok(n) => n,
                 Err(e) => {
-                    let _ = tokio::fs::remove_file(&temp).await;
                     errors.push(
                         serde_json::json!({ "name": raw_name, "error": format!("读取失败: {e}") }),
                     );
@@ -7554,7 +7586,6 @@ pub async fn pet_upload_paths_cmd(
                 break;
             }
             if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut output, &buf[..n]).await {
-                let _ = tokio::fs::remove_file(&temp).await;
                 errors.push(
                     serde_json::json!({ "name": raw_name, "error": format!("写入失败: {e}") }),
                 );
@@ -7576,26 +7607,23 @@ pub async fn pet_upload_paths_cmd(
             }
         }
         if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut output).await {
-            let _ = tokio::fs::remove_file(&temp).await;
             errors.push(serde_json::json!({ "name": raw_name, "error": format!("落盘失败: {e}") }));
             continue 'files;
         }
         if let Err(e) = output.sync_all().await {
-            let _ = tokio::fs::remove_file(&temp).await;
             errors.push(serde_json::json!({ "name": raw_name, "error": format!("同步失败: {e}") }));
             continue 'files;
         }
         if size != expected {
-            let _ = tokio::fs::remove_file(&temp).await;
             errors.push(
                 serde_json::json!({ "name": raw_name, "error": "源文件在上传过程中发生变化" }),
             );
             continue 'files;
         }
-        let final_name = match link_import_file(&temp, &share, &name).await {
+        drop(output);
+        let final_name = match link_import_file(stage, &share, &name).await {
             Ok(n) => n,
             Err(e) => {
-                let _ = tokio::fs::remove_file(&temp).await;
                 errors.push(serde_json::json!({ "name": raw_name, "error": e }));
                 continue 'files;
             }
@@ -7607,7 +7635,7 @@ pub async fn pet_upload_paths_cmd(
             }
             up.insert(final_name.clone(), uploader.clone());
         }
-        record_file_event(final_name.clone(), size, uploader.clone());
+        record_file_event(final_name.clone(), size, uploader.clone(), None);
         // 批量中第 N 个失败时, 前面已成功的文件也要让主窗/手机端立即看到;
         // 带 action=uploaded 与 HTTP 上传一致, 前端据此点亮"新文件"绿点(审查 X2-12)
         let _ = event_bus()
@@ -7899,6 +7927,54 @@ fn pin_global_fail(now: std::time::Instant) {
     g.1 = now;
 }
 
+/// 局域网来源的全局 PIN 失败预算(与来源无关)。单 IP/单 /64 退避挡不住
+/// "自己给自己配一堆源地址"的攻击机：IPv6 link-local 每地址 8 次免费尝试且
+/// 不做 /64 聚合，IPv4 也没有前缀聚合。这里再叠一层主机级"焦油坑"：
+/// 失败累计到阈值后，所有局域网 PIN 尝试统一加延迟(不硬锁，避免攻击者
+/// 用少量错误把正常用户永久锁在门外)。900k 组合在 1-5s/次下需要数天到数十天。
+const PIN_LAN_SLOW_FREE: u32 = 60;
+const PIN_LAN_WINDOW_SECS: u64 = 600;
+
+fn pin_lan_state() -> &'static Mutex<(u32, std::time::Instant)> {
+    static G: OnceLock<Mutex<(u32, std::time::Instant)>> = OnceLock::new();
+    G.get_or_init(|| Mutex::new((0, std::time::Instant::now())))
+}
+
+/// 纯函数便于单测: 0/1/2/5 秒四档
+fn pin_lan_delay_for(count: u32) -> std::time::Duration {
+    let secs = if count >= 600 {
+        5
+    } else if count >= 200 {
+        2
+    } else if count >= PIN_LAN_SLOW_FREE {
+        1
+    } else {
+        0
+    };
+    std::time::Duration::from_secs(secs)
+}
+
+fn pin_lan_delay(now: std::time::Instant) -> std::time::Duration {
+    let g = pin_lan_state().lock().unwrap_or_else(|e| e.into_inner());
+    if now.duration_since(g.1).as_secs() >= PIN_LAN_WINDOW_SECS {
+        return std::time::Duration::ZERO;
+    }
+    pin_lan_delay_for(g.0)
+}
+
+fn pin_lan_fail(now: std::time::Instant) {
+    let mut g = pin_lan_state().lock().unwrap_or_else(|e| e.into_inner());
+    if now.duration_since(g.1).as_secs() >= PIN_LAN_WINDOW_SECS {
+        *g = (0, now);
+    }
+    g.0 = g.0.saturating_add(1);
+    g.1 = now;
+}
+
+fn pin_lan_reset(now: std::time::Instant) {
+    *pin_lan_state().lock().unwrap_or_else(|e| e.into_inner()) = (0, now);
+}
+
 /// IPv6 聚合键: /64 前缀(同网段设备同前缀, 隐私扩展只换接口标识); v4 与已折叠的
 /// v4-mapped 返回 None —— v4 无轮换诉求, 单 IP 层足够
 fn pin_prefix6(ip: std::net::IpAddr) -> Option<std::net::IpAddr> {
@@ -8019,6 +8095,8 @@ fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
             // 同时清空公网全局失败预算 —— 合法用户成功一次即可从公网 DoS 中恢复。
             if is_public {
                 *pin_global_fails().lock().unwrap_or_else(|e| e.into_inner()) = (0, now);
+            } else {
+                pin_lan_reset(now);
             }
             m.remove(&peer);
             drop(m);
@@ -8034,6 +8112,9 @@ fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
         // 锁序改为"判定先行"后前缀计数原在判定块内, 重排时必须补回, 否则前缀锁永不触发
         if is_public {
             pin_global_fail(now);
+        } else {
+            // 局域网来源: 记录主机级失败数, 后续请求进入焦油坑延迟
+            pin_lan_fail(now);
         }
         if let Some(p) = pfx {
             let mut pm = pin_prefix_fails().lock().unwrap_or_else(|e| e.into_inner());
@@ -8106,7 +8187,7 @@ pub async fn control_status_cmd() -> serde_json::Value {
     // 网卡枚举/磁盘查询是同步阻塞调用, 每 2.5s 一次: 放工作线程, 不能卡 UI 主线程
     tauri::async_runtime::spawn_blocking(|| {
         let (running, port, ip) = status();
-        let share = strip_verbatim(&share_dir().to_string_lossy());
+        let share = share_dir().to_str().map(strip_verbatim);
         let (free, total) = disk_space();
         let pin = access_pin()
             .lock()
@@ -8164,10 +8245,10 @@ pub fn control_clear_logs_cmd() -> serde_json::Value {
 }
 
 #[tauri::command]
-pub fn set_open_lan_cmd(open: bool) -> serde_json::Value {
-    set_open_lan(open);
+pub fn set_open_lan_cmd(open: bool) -> Result<serde_json::Value, String> {
+    set_open_lan(open)?;
     // 回报实际保存值(监听地址需下次 start 才切换)
-    serde_json::json!({ "ok": true, "openLan": open_lan() })
+    Ok(serde_json::json!({ "ok": true, "openLan": open_lan() }))
 }
 
 fn path_component_eq(a: &Path, b: &Path) -> bool {
@@ -8178,9 +8259,7 @@ fn path_component_eq(a: &Path, b: &Path) -> bool {
             (None, None) => return true,
             (Some(x), Some(y)) => {
                 let eq = if cfg!(windows) {
-                    x.as_os_str()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy())
+                    x.as_os_str().eq_ignore_ascii_case(y.as_os_str())
                 } else {
                     x == y
                 };
@@ -8203,9 +8282,7 @@ fn path_starts_with_components(child: &Path, base: &Path) -> bool {
     }
     cc[..bc.len()].iter().zip(bc.iter()).all(|(x, y)| {
         if cfg!(windows) {
-            x.as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy())
+            x.as_os_str().eq_ignore_ascii_case(y.as_os_str())
         } else {
             x == y
         }
@@ -8270,8 +8347,12 @@ pub fn set_share_dir_cmd(path: String, force: Option<bool>) -> serde_json::Value
     if !force.unwrap_or(false) && is_dangerous_share_dir(&canon) {
         return serde_json::json!({ "ok": false, "dangerous": true, "error": "高风险目录" });
     }
-    let shown = canon.to_string_lossy().to_string();
-    set_share_dir(canon);
+    let Some(shown) = canon.to_str().map(str::to_owned) else {
+        return serde_json::json!({ "ok": false, "error": "目录路径不是有效的 UTF-8" });
+    };
+    if let Err(e) = set_share_dir(canon) {
+        return serde_json::json!({ "ok": false, "error": format!("共享目录偏好保存失败: {e}") });
+    }
     if force.unwrap_or(false) {
         push_log_warn(format!(
             "共享目录已切换为 {shown}（高风险目录，用户已二次确认）"
@@ -8347,6 +8428,30 @@ fn is_executable_name(name: &str) -> bool {
             | "webloc"
             | "mhtml"
             | "mht"
+            // 宏文档/镜像/帮助文件同样会在双击时交给系统默认程序执行:
+            // Office 宏(docm/xlsm/pptm…)、ISO/VHD 挂载、CHM、RTF 漏洞、
+            // Windows 的 settingcontent-ms/appref-ms/diagcab 等(B2-19 扩展)
+            | "docm"
+            | "dotm"
+            | "xlsm"
+            | "xltm"
+            | "xlam"
+            | "pptm"
+            | "potm"
+            | "ppam"
+            | "sldm"
+            | "iso"
+            | "vhd"
+            | "vhdx"
+            | "img"
+            | "chm"
+            | "rtf"
+            | "settingcontent-ms"
+            | "appref-ms"
+            | "diagcab"
+            | "inf"
+            | "scf"
+            | "jnlp"
     )
 }
 
@@ -8383,7 +8488,10 @@ pub fn open_path_cmd(path: String) -> serde_json::Value {
     if open_blocked(name, is_dir, has_exec_bit) {
         return serde_json::json!({ "ok": false, "error": "可执行文件/脚本不在应用内打开，请使用「在文件夹中显示」" });
     }
-    match open_path(&canon.to_string_lossy()) {
+    let Some(path) = canon.to_str() else {
+        return serde_json::json!({ "ok": false, "error": "路径不是有效的 UTF-8" });
+    };
+    match open_path(path) {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": e }),
     }
@@ -8406,7 +8514,11 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
         .status();
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", canon.display()))
+        .arg({
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(&canon);
+            arg
+        })
         .status();
     #[cfg(target_os = "android")]
     let result: std::io::Result<std::process::ExitStatus> = {
@@ -8431,18 +8543,31 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub fn open_url_cmd(url: String) -> serde_json::Value {
+pub fn open_url_cmd(app: tauri::AppHandle, url: String) -> serde_json::Value {
     // 诊断页需要直接打开系统网络/防火墙设置; 除此之外只放行 http(s)。
     // 不走 cmd/shell, 全部是固定参数直传。
     let allowed = url.starts_with("http://")
         || url.starts_with("https://")
         || url.starts_with("x-apple.systempreferences:")
         || url.starts_with("ms-settings:");
-    match if allowed {
-        open_with_system(&url)
-    } else {
-        Err("仅允许 http/https 或系统设置链接".into())
-    } {
+    if !allowed {
+        return serde_json::json!({ "ok": false, "error": "仅允许 http/https 或系统设置链接" });
+    }
+    // Android: 普通应用域被 SELinux 禁止执行 /system/bin/am(shell 脚本)，
+    // 旧实现会把所有下载/预览/外链退化成"复制链接"。改用官方 opener 的
+    // 原生 ACTION_VIEW Intent; 桌面仍走 open/rundll32/xdg-open。
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        return match app.opener().open_url(&url, None::<&str>) {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+        };
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = &app;
+    #[cfg(not(target_os = "android"))]
+    match open_with_system(&url) {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(e) => serde_json::json!({ "ok": false, "error": e }),
     }
@@ -8471,7 +8596,9 @@ fn copy_file_blocking(name: String) -> serde_json::Value {
     if !path.is_file() {
         return serde_json::json!({ "ok": false, "error": "文件不存在" });
     }
-    let p = path.to_string_lossy().to_string();
+    let Some(p) = path.to_str().map(str::to_owned) else {
+        return serde_json::json!({ "ok": false, "error": "路径不是有效的 UTF-8" });
+    };
     // 移动端没有系统剪贴板文件复制能力(下面直接返回 Unsupported), 仅消除未用警告
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = &p;
@@ -8649,9 +8776,7 @@ fn browser_origin_guard(req: &axum::extract::Request) -> Result<bool, Response> 
         // 全部精确匹配: 子串匹配可被 tauri.localhost.evil.com 绕过(该域名合法注册即含此子串),
         // 叠加 CorsLayer::permissive 的 ACAO:* 后攻击者 JS 可读取全部响应
         let self_ok = origin == format!("http://{host}")
-            || origin == "tauri://localhost"          // macOS/iOS WKWebView
-            || origin == "http://tauri.localhost"     // Windows WebView2
-            || origin == "https://tauri.localhost"    // Android WebView(https 源)
+            || shell_origin(origin)
             // tauri dev: 窗口加载自 devServer(5173)。仅 debug 构建放行 ——
             // release 下放行"本机任意端口"会让本机任何网页跨源读数据/启停服务
             || (cfg!(debug_assertions)
@@ -8756,6 +8881,32 @@ fn normalize_peer(ip: std::net::IpAddr) -> std::net::IpAddr {
     }
 }
 
+const RECEIVER_HEADER: &str = "x-receiver-id";
+const RECEIVER_CHECK: &str = "/api/receiver-check";
+
+fn shell_origin(origin: &str) -> bool {
+    matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+}
+
+// Ordinary same-server browser operations have no selected peer. Once a target
+// is specified, never downgrade an invalid/ambiguous header to untargeted use.
+fn check_receiver(headers: &HeaderMap, required: bool) -> Result<(), StatusCode> {
+    let mut ids = headers.get_all(RECEIVER_HEADER).iter();
+    match ids.next() {
+        None if required => Err(StatusCode::PRECONDITION_REQUIRED),
+        None => Ok(()),
+        Some(id) if ids.next().is_none() && id.as_bytes() == discovery_id().as_bytes() => Ok(()),
+        Some(_) => Err(StatusCode::CONFLICT),
+    }
+}
+
+async fn receiver_check() -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "receiverId": discovery_id() })),
+    ).into_response()
+}
+
 /// 请求日志中间件: 每个 HTTP 请求记一行(方法/路径/状态/耗时/来源)。
 /// 高频轮询噪音不记录, 清单见 config.rs 的 NOISY_GET_PATHS
 /// (与前端 config.js 的轮询路径一一对应, 前端调整轮询时需同步)。
@@ -8776,6 +8927,18 @@ async fn log_middleware(
             Ok(v) => cross_lan_origin = v,
             Err(resp) => return resp,
         }
+        let probe = path == RECEIVER_CHECK && method == "GET";
+        let directed_post = method == "POST" && matches!(path.as_str(), "/api/chat" | "/api/upload")
+            && (cross_lan_origin || (req.headers().get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok()).is_some_and(shell_origin) && !is_local_source(peer)));
+        if let Err(status) = check_receiver(req.headers(), probe || directed_post) {
+            return err(status, "目标设备未指定或已更改，请重新发现设备");
+        }
+        // Only this read-only LAN check is available before PIN authentication.
+        // Older receivers may serve the SPA fallback: clients must verify the JSON ID.
+        if probe && is_lan_peer(peer) {
+            return next.run(req).await;
+        }
     }
     // 无访问令牌时禁止跨设备 Origin: 否则恶意局域网页面可借受害者浏览器
     // (源地址=受害者本机, 默认豁免 PIN)绕过 AP 隔离读取/删除本机文件。
@@ -8789,6 +8952,19 @@ async fn log_middleware(
         // 无令牌时只放行“投递类”POST(附近设备发消息/文件)。读列表、下载、删除、
         // 生成分享票据等一律拒绝 —— 否则恶意局域网页面可借同机浏览器读取/删除/外带。
         let deliver = method.as_str() == "POST" && (path == "/api/upload" || path == "/api/chat");
+        if deliver {
+            // 浏览器跨站页面(恶意网页借受害者浏览器)不允许直接投递:
+            // 无 Origin 的原生客户端/同源页面不受影响; Sec-Fetch-Site 由浏览器强制附带,
+            // 普通 <form>/fetch/beacon 无法伪造为 same-origin。
+            let sfs = req
+                .headers()
+                .get("sec-fetch-site")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if sfs == "cross-site" {
+                return err(StatusCode::FORBIDDEN, "跨站页面不允许直接投递，请在应用内发送");
+            }
+        }
         if !deliver {
             return err(StatusCode::FORBIDDEN, "跨源请求需要目标设备开启访问令牌");
         }
@@ -8870,10 +9046,7 @@ async fn log_middleware(
                         .split('?')
                         .next()
                         .unwrap_or("");
-                    let media_name = percent_encoding::percent_decode_str(media_name)
-                        .decode_utf8_lossy()
-                        .to_string();
-                    if wants_inline && is_inline_safe(&media_name) {
+                    if wants_inline && ticket_path_name(media_name).is_some_and(|s| is_inline_safe(&s)) {
                         return next.run(req).await;
                     }
                     // 不满足 → 落回票据/访问码路径(有票/有码的正常请求不受影响)
@@ -8910,11 +9083,18 @@ async fn log_middleware(
             // 文件内容未变才放行; 无 Range 的第二次整包下载仍然 401。
             if method == "GET"
                 && req.headers().get(header::RANGE).is_some()
-                && !range_starts_at_zero(&req)
                 && query.split('&').any(|kv| kv.starts_with("ticket="))
             {
+                // 不能把 &Request 跨 await 传入(内部 Body 非 Sync, 会让中间件 future 非 Send)
+                let range_hdr = req
+                    .headers()
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
                 let reusable = match query_ticket_value(&query).zip(ticket_path_name(raw_path)) {
-                    Some((id, name)) => recent_ticket_allows(&id, &name, peer).await,
+                    Some((id, name)) => {
+                        recent_ticket_allows(&id, &name, peer, range_hdr.as_deref()).await
+                    }
                     None => false,
                 };
                 if reusable {
@@ -8942,12 +9122,14 @@ async fn log_middleware(
         if let Some(pin) = pin_enabled {
             let given = query
                 .split('&')
-                .find_map(|kv| kv.strip_prefix("pin="))
+                .filter_map(|kv| kv.strip_prefix("pin="))
                 .map(|v| {
                     percent_encoding::percent_decode_str(v)
                         .decode_utf8_lossy()
                         .to_string()
                 })
+                // 先出现空 pin= 时继续找后面的非空值(旧书签/二次拼接链接)
+                .find(|v| !v.is_empty())
                 .or_else(|| {
                     req.headers()
                         .get("X-Access-Pin")
@@ -8964,6 +9146,15 @@ async fn log_middleware(
             // 只有真正提交了配对码才进入失败计数；无码请求直接走 401，
             // 否则正常页面轮询会把自己轰进退避锁定。
             let admitted = if given.is_some() {
+                // 局域网来源的全局焦油坑: 失败累计后每次尝试先睡 1-5s,
+                // 拖慢"轮换源地址 + 8 次免费额度"的暴力穷举。公网来源已有
+                // 全局失败预算, 不再叠加延迟。
+                if is_lan_peer(peer) {
+                    let d = pin_lan_delay(std::time::Instant::now());
+                    if !d.is_zero() {
+                        tokio::time::sleep(d).await;
+                    }
+                }
                 pin_admit(peer, ok)
             } else {
                 true
@@ -9209,13 +9400,14 @@ fn router(share: PathBuf) -> Router {
         .route("/api/upload_status", get(upload_status))
         .route("/api/upload_cancel", post(upload_cancel))
         .route("/api/delete/*name", delete(delete_file))
-        // 单条消息 2 万字 + 引用快照, 极端转义下合法请求约 240KB → DefaultBodyLimit 256KB
-        // (旧注释写 4MB 与实现不符; 扩字段前先核这里)
+        // 单条消息 20 万字符(UTF-8 中文 3B/emoji 4B) + 引用快照最坏约 1.6MB;
+        // 256KB 只够 ASCII 2 万字, 会把合法的中文 20 万字符请求提前 413。
+        // 2MB 覆盖消息+引用, 具体长度仍由 MSG_MAX_CHARS 校验。
         .route(
             "/api/chat",
             get(chat_get)
                 .post(chat_post)
-                .layer(DefaultBodyLimit::max(256 * 1024)),
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route("/api/chat/:id", delete(chat_delete))
         .route(
@@ -9238,6 +9430,7 @@ fn router(share: PathBuf) -> Router {
             post(device_hello).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route("/api/devices", get(device_list))
+        .route(RECEIVER_CHECK, get(receiver_check))
         .route(
             "/api/discovery/probe",
             post(discovery_probe).layer(DefaultBodyLimit::max(4 * 1024)),
@@ -9270,6 +9463,138 @@ fn router(share: PathBuf) -> Router {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn receiver_guard_distinguishes_untargeted_and_ambiguous_requests() {
+        use super::*;
+        let mut h = HeaderMap::new();
+        assert_eq!(check_receiver(&h, false), Ok(()));
+        assert_eq!(check_receiver(&h, true), Err(StatusCode::PRECONDITION_REQUIRED));
+        h.insert(RECEIVER_HEADER, "another-device".parse().unwrap());
+        assert_eq!(check_receiver(&h, false), Err(StatusCode::CONFLICT));
+        h.insert(RECEIVER_HEADER, discovery_id().parse().unwrap());
+        assert_eq!(check_receiver(&h, true), Ok(()));
+        h.append(RECEIVER_HEADER, discovery_id().parse().unwrap());
+        assert_eq!(check_receiver(&h, true), Err(StatusCode::CONFLICT));
+    }
+
+    #[test]
+    fn path_identity_roundtrips_api_text() {
+        let base = std::path::Path::new("share");
+        let name = "資料/� %FF.txt";
+        assert_eq!(super::relative_api_name(base, &base.join(name)).as_deref(), Some(name));
+        assert_eq!(super::ticket_path_name("/資料/%EF%BF%BD%20%25FF.txt").as_deref(), Some(name));
+        assert!(super::ticket_path_name("/%FF").is_none());
+        let query = super::upload_path_query(&"/?name=%EF%BF%BD+%25FF".parse().unwrap()).unwrap();
+        assert_eq!(query["name"], "� %FF");
+        assert!(super::upload_path_query(&"/?name=%FF".parse().unwrap()).is_none());
+        #[cfg(unix)]
+        assert_eq!(super::relative_api_name(base, &base.join(r"a\b")).as_deref(), Some(r"a\b"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn path_identity_skips_unrepresentable_components() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"\xff").to_owned()
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
+        let base = std::path::Path::new("share");
+        let path = base.join(invalid);
+        assert!(super::relative_api_name(base, &path).is_none());
+        assert!(super::relative_api_name(base, &path.join("file")).is_none());
+        assert_eq!(super::relative_api_name(&path, &path.join("file")).as_deref(), Some("file"));
+        assert_ne!(super::active_key(&path), super::active_key(&base.join("�")));
+    }
+
+    #[test]
+    fn preference_migration_desktop_lan() {
+        use super::desktop_lan_pref;
+        use std::io::ErrorKind;
+        assert!(desktop_lan_pref(Err(ErrorKind::NotFound.into())));
+        assert!(desktop_lan_pref(Ok("1\n".into())));
+        for saved in ["0\n", "", "invalid"] {
+            assert!(!desktop_lan_pref(Ok(saved.into())));
+        }
+        assert!(!desktop_lan_pref(Err(ErrorKind::PermissionDenied.into())));
+    }
+
+    #[test]
+    fn preference_migration_persist_before_publish() {
+        use super::persist_then_set;
+        use std::{io::ErrorKind, path::PathBuf};
+        let mut live = PathBuf::from("old");
+        let new = PathBuf::from("new");
+        assert!(persist_then_set(&mut live, new.clone(), |_| Err(ErrorKind::PermissionDenied.into())).is_err());
+        assert_eq!(live, PathBuf::from("old"));
+        let mut saved = None;
+        persist_then_set(&mut live, new.clone(), |path| {
+            saved = Some(path.clone());
+            Ok(())
+        }).unwrap();
+        assert_eq!(live, new);
+        assert_eq!(saved.as_ref(), Some(&live));
+    }
+
+    #[test]
+    fn quote_preview_truncates_and_strips_controls() {
+        let s = "a".repeat(250);
+        let q = super::quote_text(&s);
+        assert_eq!(q.chars().count(), 201);
+        assert!(q.ends_with('…'));
+        assert_eq!(super::quote_text("x\0y\u{1}z"), "xyz");
+        assert_eq!(super::quote_text(&"b".repeat(200)).chars().count(), 200);
+    }
+
+    #[test]
+    fn rate_key_normalizes_v4_mapped_and_aggregates_v6() {
+        use std::net::IpAddr;
+        let a: IpAddr = "::ffff:192.168.1.5".parse().unwrap();
+        let b: IpAddr = "::ffff:192.168.1.6".parse().unwrap();
+        assert_eq!(super::rate_key(a), "192.168.1.5".parse::<IpAddr>().unwrap());
+        assert_ne!(super::rate_key(a), super::rate_key(b));
+        // 纯 IPv6 仍按 /64 聚合
+        let x: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let y: IpAddr = "2001:db8:1:2::2".parse().unwrap();
+        assert_eq!(super::rate_key(x), super::rate_key(y));
+    }
+
+    #[test]
+    fn ticket_range_reuse_blocks_whole_file() {
+        let ok = |r: &str| super::range_ticket_len(Some(r), 1000).is_some();
+        // 从 0 开始的重放: 拒绝复用(续传起点必然 > 0)
+        assert!(!ok("bytes=0-"));
+        assert!(!ok("bytes=0-999"));
+        assert!(!ok("bytes=0-100"));
+        // 开放式 bytes=N- 是断点续传的常见形态, 允许
+        assert!(ok("bytes=1-"));
+        assert!(ok("bytes=500-999"));
+        // 后缀: 尾部小段允许, 覆盖整包的后缀拒绝
+        assert!(ok("bytes=-100"));
+        assert!(!ok("bytes=-1000"));
+        assert!(!ok("bytes=-99999"));
+        // 畸形 Range: 不复用
+        assert!(!ok("bytes=abc-"));
+        assert!(!ok("items=0-1"));
+        assert!(!super::range_ticket_len(None, 1000).is_some());
+    }
+
+    #[test]
+    fn pin_lan_tarpit_escalates_with_failures() {
+        use std::time::Duration;
+        assert_eq!(super::pin_lan_delay_for(0), Duration::ZERO);
+        assert_eq!(super::pin_lan_delay_for(super::PIN_LAN_SLOW_FREE - 1), Duration::ZERO);
+        assert_eq!(super::pin_lan_delay_for(super::PIN_LAN_SLOW_FREE), Duration::from_secs(1));
+        assert_eq!(super::pin_lan_delay_for(200), Duration::from_secs(2));
+        assert_eq!(super::pin_lan_delay_for(600), Duration::from_secs(5));
+        assert_eq!(super::pin_lan_delay_for(u32::MAX), Duration::from_secs(5));
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -9422,6 +9747,8 @@ mod tests {
                         message: format!("message {i}"),
                         quote: None,
                         client_id: None,
+                        sender_id: None,
+                        direct_quote: None,
                     }),
                 )
                 .await;
@@ -9457,6 +9784,8 @@ mod tests {
                     message: too_long,
                     quote: None,
                     client_id: None,
+                    sender_id: None,
+                    direct_quote: None,
                 }),
             )
             .await;
@@ -10366,6 +10695,26 @@ mod tests {
 
     /// 聊天发送限流: 每 IP 60 条/分钟, 其他 IP 不受影响。
     #[test]
+    fn chat_snapshot_commit_skips_older_and_equal_sequences() {
+        let saved = Mutex::new(0);
+        assert!(commit_chat_snapshot(&saved, 2, || true));
+        for stale in [1, 2] {
+            assert!(commit_chat_snapshot(&saved, stale, || panic!("stale write")));
+        }
+        assert!(commit_chat_snapshot(&saved, 3, || true));
+        assert_eq!(*saved.lock().unwrap(), 3);
+    }
+
+    #[test]
+    fn chat_snapshot_commit_does_not_count_failed_writes() {
+        let saved = Mutex::new(1);
+        assert!(!commit_chat_snapshot(&saved, 2, || false));
+        assert_eq!(*saved.lock().unwrap(), 1);
+        assert!(commit_chat_snapshot(&saved, 2, || true));
+        assert_eq!(*saved.lock().unwrap(), 2);
+    }
+
+    #[test]
     fn chat_rate_limits_per_ip() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         chat_rate()
@@ -10541,6 +10890,8 @@ mod tests {
                     message: "hello ws".into(),
                     quote: None,
                     client_id: None,
+                    sender_id: None,
+                    direct_quote: None,
                 }),
             )
             .await;
@@ -10590,7 +10941,7 @@ mod tests {
     #[test]
     fn open_blocked_skips_exec_bit_for_directories() {
         // 回归(2026-11-27): 共享目录本身(755, x 位恒开)点"打开共享目录"曾被误拒
-        assert!(!super::open_blocked("CC-Flash", true, true), "普通目录带 x 位必须放行");
+        assert!(!super::open_blocked("CC Flash", true, true), "普通目录带 x 位必须放行");
         assert!(!super::open_blocked("photo.png", false, false), "普通文件放行");
         // 安全面不回退: 上传的脚本/二进制、以及 .app 这类目录型可执行仍拦截
         assert!(super::open_blocked("run.sh", false, false), "扩展名黑名单");
@@ -10629,20 +10980,180 @@ mod tests {
         assert!(z.windows(9).any(|w| w == b"meta.json"), "UTF-8 name");
     }
 
+    // Keep fixtures next to the test binary, never in the configured share.
+    // Exclusive creation means we never clean a pre-existing directory.
+    struct PublicationFixture(PathBuf);
+    impl PublicationFixture {
+        fn new(case: &str) -> Self {
+            let dir = std::env::current_exe().unwrap().with_file_name(format!(
+                "publication-test-{case}-{}", std::process::id()
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn stage(&self, bytes: &[u8]) -> UploadStage {
+            use std::io::Write;
+            let (stage, mut f) = UploadStage::create(import_temp_name(&self.0)).unwrap();
+            f.write_all(bytes).unwrap();
+            f.sync_all().unwrap();
+            stage
+        }
+    }
+    impl Drop for PublicationFixture {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
     #[test]
-    fn import_link_is_atomic_and_leaves_no_temp() {
-        let dir = std::env::temp_dir().join(format!(".ccflash-link-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let temp = dir.join(".ccflash-import.tmp.ccpart");
-        std::fs::write(&temp, b"complete").unwrap();
+    fn publication_import_is_atomic_and_leaves_no_temp() {
+        let fixture = PublicationFixture::new("link");
+        let dir = &fixture.0;
+        let stage = fixture.stage(b"complete");
+        let temp = stage.path.clone();
+        assert!(is_part_artifact(&temp, temp.file_name().unwrap().to_str().unwrap()));
+        assert!(!dir.join("a.txt").exists());
         let rt = tokio::runtime::Runtime::new().unwrap();
         let name = rt
-            .block_on(super::link_import_file(&temp, &dir, "a.txt"))
+            .block_on(super::link_import_file(stage, dir, "a.txt"))
             .expect("link");
         assert_eq!(name, "a.txt");
         assert!(!temp.exists(), "temp 应被删除");
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"complete");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publication_exclusive_fallback_preserves_collisions() {
+        let fixture = PublicationFixture::new("fallback");
+        let dest = fixture.0.join("report");
+        let marker = fixture.0.join(".report.ccup");
+        let mut stage = fixture.stage(b"complete");
+        let no_links = |_: &Path, _: &Path| Err(std::io::ErrorKind::Unsupported.into());
+        std::fs::write(&marker, b"").unwrap();
+        assert!(stage.publish_with(&dest, no_links).is_err());
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"");
+        std::fs::remove_file(marker).unwrap();
+        std::fs::write(&dest, b"original").unwrap();
+        assert!(stage.publish_with(&dest, no_links).is_err());
+        assert_eq!(std::fs::read(dest).unwrap(), b"original");
+        let other = fixture.0.join("other");
+        stage.publish_with(&other, no_links).unwrap();
+        assert_eq!(std::fs::read(other).unwrap(), b"complete");
+        assert!(!stage.path.exists());
+    }
+
+    #[test]
+    fn publication_http_preserves_existing_marker() {
+        let fixture = PublicationFixture::new("http");
+        let marker = fixture.0.join(".note.ccup");
+        std::fs::write(&marker, b"personal notes").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Filename", "note".parse().unwrap());
+        headers.insert("X-File-Size", "4".parse().unwrap());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let response = rt.block_on(super::upload(
+            State(fixture.0.clone()), axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+            headers, Body::from("data"),
+        ));
+        drop(rt); // wait for blocking cleanup
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read(marker).unwrap(), b"personal notes");
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn publication_legacy_recovery_preserves_ambiguous_and_occupied_names() {
+        let fixture = PublicationFixture::new("recovery");
+        let dir = &fixture.0;
+        for (name, data) in [
+            (".empty.ccup", ""), ("empty", ""),
+            (".note.ccup", "ok"), ("note", "keep"),
+            (".old.ccup", "0123456789abcdef\n4"), ("old", "keep"),
+            (".done.ccup", "ccflash-v1:0123456789abcdef\n4"), ("done", "done"),
+            (".personal.ccup", "ok\nnotes"), ("personal", "personal"),
+            (".report.ccup", "ccflash-v1:0123456789abcdef\n10"), ("report", "part"),
+            ("report.incomplete", "existing"), (".report.incomplete-1.ccup", "private"),
+        ] {
+            std::fs::write(dir.join(name), data).unwrap();
+        }
+        let exhausted = recover_incomplete(&dir.join("report"), "report", 2).unwrap_err();
+        assert_eq!(exhausted.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dir.join("report")).unwrap(), b"part");
+        assert!(dir.join(".report.ccup").exists());
+        clean_incomplete_uploads(dir);
+        assert_eq!(std::fs::read(dir.join(".note.ccup")).unwrap(), b"ok");
+        assert_eq!(std::fs::read(dir.join("note")).unwrap(), b"keep");
+        assert!(!is_system_ccup(&dir.join(".note.ccup")));
+        assert_eq!(std::fs::read(dir.join(".old.ccup")).unwrap(), b"0123456789abcdef\n4");
+        assert_eq!(std::fs::read(dir.join("old")).unwrap(), b"keep");
+        assert!(!dir.join(".done.ccup").exists());
+        assert_eq!(std::fs::read(dir.join("done")).unwrap(), b"done");
+        assert!(dir.join(".empty.ccup").exists() && dir.join("empty").exists());
+        assert_eq!(std::fs::read(dir.join(".personal.ccup")).unwrap(), b"ok\nnotes");
+        assert!(!dir.join(".report.ccup").exists() && !dir.join("report").exists());
+        assert_eq!(std::fs::read(dir.join("report.incomplete")).unwrap(), b"existing");
+        assert_eq!(std::fs::read(dir.join(".report.incomplete-1.ccup")).unwrap(), b"private");
+        assert_eq!(std::fs::read(dir.join("report.incomplete-2")).unwrap(), b"part");
+    }
+
+    #[test]
+    fn publication_explicit_delete_leaves_ok_sibling() {
+        let fixture = PublicationFixture::new("delete");
+        let marker = fixture.0.join(".note.ccup");
+        std::fs::write(&marker, b"ok").unwrap();
+        std::fs::write(fixture.0.join("note"), b"note").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let response = rt.block_on(delete_file(
+            State(fixture.0.clone()), axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+            AxPath("note".to_owned()),
+        ));
+        assert!(response.status().is_success());
+        assert!(!fixture.0.join("note").exists());
+        assert_eq!(std::fs::read(marker).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn publication_cancel_requires_matching_session() {
+        let fixture = PublicationFixture::new("cancel");
+        let (part, meta) = session_part_path(&fixture.0, "note", "fixture");
+        std::fs::write(&part, b"keep").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let cancel = || rt.block_on(upload_cancel(
+            State(fixture.0.clone()), axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+            "/api/upload_cancel?name=note&id=fixture".parse().unwrap(),
+        ));
+        std::fs::write(&meta, b"other").unwrap();
+        assert!(cancel().status().is_success());
+        assert_eq!(std::fs::read(&part).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&meta).unwrap(), b"other");
+        std::fs::write(&meta, b"fixture\nnote").unwrap();
+        assert!(cancel().status().is_success());
+        assert!(!part.exists() && !meta.exists());
+    }
+
+    #[test]
+    fn publication_stale_cleanup_requires_matching_metadata() {
+        let fixture = PublicationFixture::new("expiry");
+        let dir = &fixture.0;
+        let id = "fixture-session";
+        let (part, meta) = session_part_path(dir, "owned", id);
+        let tmp = dir.join(format!("pending.{}.ccpart.meta.tmp", session_hash(id)));
+        let unrelated = dir.join(format!("personal.{}.ccpart.meta.tmp", session_hash(id)));
+        let stage = dir.join(".ccimport-123-45.ccpart");
+        let plain = dir.join("personal.ccpart.meta.tmp");
+        for (path, data) in [
+            (&part, "part"), (&meta, id), (&tmp, id), (&unrelated, "notes"),
+            (&stage, "stage-like"), (&plain, "personal"),
+        ] {
+            std::fs::write(path, data).unwrap();
+            std::fs::File::options().write(true).open(path).unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        }
+        clean_stale_parts(dir);
+        clean_stale_parts(dir); // metadata may have been visited before the part
+        assert!(!part.exists() && !meta.exists() && !tmp.exists());
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"notes");
+        assert_eq!(std::fs::read(stage).unwrap(), b"stage-like");
+        assert_eq!(std::fs::read(plain).unwrap(), b"personal");
     }
 
     #[test]
@@ -10728,6 +11239,8 @@ mod tests {
             message: "same message".into(),
             quote: None,
             client_id: Some("cid-test-1".into()),
+            sender_id: None,
+            direct_quote: None,
         };
         let r1 = rt.block_on(super::chat_post(
             axum::extract::ConnectInfo(peer),

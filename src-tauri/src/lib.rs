@@ -46,9 +46,30 @@ fn write_text_atomic(path: &std::path::Path, value: &str) -> std::io::Result<()>
     f.sync_all()?;
     drop(f);
     if let Err(e) = std::fs::rename(&tmp, path) {
+        // Windows 目标已存在时部分环境 rename 不替换。旧实现先删目标再重试,
+        // 第二次 rename 仍失败会把唯一副本删掉(偏好/传输历史静默丢失)。
+        // 先把旧文件改名到 .bak, 新文件失败时回滚。
         if cfg!(windows) && path.exists() {
-            let _ = std::fs::remove_file(path);
-            return std::fs::rename(&tmp, path);
+            let bak = path.with_file_name(format!(
+                ".{name}.bak-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            if std::fs::rename(path, &bak).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            return match std::fs::rename(&tmp, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&bak);
+                    Ok(())
+                }
+                Err(e2) => {
+                    let _ = std::fs::rename(&bak, path);
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(e2)
+                }
+            };
         }
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -332,6 +353,49 @@ pub mod commands {
         main_window_state(&app)
     }
 
+    /// 传输历史固定文件: app_config_dir/transfer-history.json(与文档口径一致)
+    fn transfer_history_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, serde_json::Value> {
+        app.path()
+            .app_config_dir()
+            .map(|d| d.join("transfer-history.json"))
+            .map_err(|e| serde_json::json!({ "ok": false, "error": e.to_string() }))
+    }
+
+    /// 传输历史持久化: 最多 120 条, JSON 数组, 上限 512KB。
+    /// WKWebView 的 localStorage 可能重启即丢, 历史必须走 Rust 文件。
+    #[tauri::command]
+    pub fn save_transfer_history_cmd(app: tauri::AppHandle, json: String) -> serde_json::Value {
+        if json.len() > 512 * 1024 {
+            return serde_json::json!({ "ok": false, "error": "history 过大" });
+        }
+        if serde_json::from_str::<Vec<serde_json::Value>>(&json).is_err() {
+            return serde_json::json!({ "ok": false, "error": "history 不是 JSON 数组" });
+        }
+        match transfer_history_path(&app) {
+            Ok(p) => {
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                match write_text_atomic(&p, &json) {
+                    Ok(_) => serde_json::json!({ "ok": true }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
+            Err(e) => e,
+        }
+    }
+
+    #[tauri::command]
+    pub fn load_transfer_history_cmd(app: tauri::AppHandle) -> serde_json::Value {
+        match transfer_history_path(&app) {
+            Ok(p) => match std::fs::read_to_string(p) {
+                Ok(v) => serde_json::json!({ "ok": true, "value": v }),
+                Err(_) => serde_json::json!({ "ok": true, "value": serde_json::Value::Null }),
+            },
+            Err(e) => e,
+        }
+    }
+
     #[tauri::command]
     pub fn load_text_pref_cmd(app: tauri::AppHandle, key: String) -> serde_json::Value {
         match pref_path(&app, &key) {
@@ -430,7 +494,9 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(
         |app, _args, _cwd| show_main_window(app),
     ));
-    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    let builder = builder
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_notification::init())
@@ -458,6 +524,8 @@ pub fn run() {
             commands::load_pet_dock_cmd,
             commands::save_text_pref_cmd,
             commands::load_text_pref_cmd,
+            commands::save_transfer_history_cmd,
+            commands::load_transfer_history_cmd,
             commands::main_visible_cmd,
             commands::show_pet_menu_cmd
         ]);
@@ -481,7 +549,7 @@ pub fn run() {
                 use tauri::Manager;
                 if let Ok(dir) = app.path().app_data_dir() {
                     let _ = std::fs::create_dir_all(dir.join(config::SHARE_DIR_NAME));
-                    server::set_platform_default_dir(dir.to_string_lossy().to_string());
+                    server::set_platform_default_dir(dir);
                 }
             }
             // ---- 主窗口(代码创建以挂下载处理器): 配置文件不再定义窗口 ----
@@ -542,7 +610,7 @@ pub fn run() {
             let _ = qr.set_focus();
         }
         } else {
-            eprintln!("[CC-Flash] 悬浮码窗口创建失败，已禁用悬浮码（不影响主功能）");
+            eprintln!("[CC Flash] 悬浮码窗口创建失败，已禁用悬浮码（不影响主功能）");
         }
     }
             tauri::WebviewWindowBuilder::new(app_handle, "main", WebviewUrl::App("index.html".into()))
@@ -564,9 +632,9 @@ pub fn run() {
                         // 解码可能还原出 / \ (如 %2F), join 后会逃出下载目录;
                         // 空段(路径以 / 结尾)与 .. 同样兜底为 download
                         let raw = url.path().rsplit('/').next().unwrap_or("download");
-                        let decoded = percent_encoding::percent_decode_str(raw)
-                            .decode_utf8_lossy()
-                            .to_string();
+                        let Ok(decoded) = percent_encoding::percent_decode_str(raw).decode_utf8() else {
+                            return false;
+                        };
                         let fname = decoded
                             .rsplit(['/', '\\'])
                             .next()
@@ -612,7 +680,7 @@ pub fn run() {
                         true
                     }
                     tauri::webview::DownloadEvent::Finished { path, success, .. } => {
-                        let saved = path.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
+                        let saved = path.as_deref().and_then(|p| p.to_str());
                         let _ = webview.emit(
                             "download://done",
                             serde_json::json!({ "success": success, "path": saved }),
@@ -636,6 +704,10 @@ pub fn run() {
             let web = MenuItem::with_id(app, "web", "打开网页", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &copy, &toggle, &web, &quit])?;
+            if !server::open_lan() {
+                let enable = MenuItem::with_id(app, "enable-lan", "允许局域网访问（下次启动服务生效）", true, None::<&str>)?;
+                menu.insert(&enable, 3)?;
+            }
             let mut tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip(config::APP_NAME)
                 .menu(&menu)
@@ -657,6 +729,16 @@ pub fn run() {
                     "quit" => app.exit(0),
                     "show" => show_main_window(app),
                     "copy-address" => { let _ = copy_access_address(app); },
+                    "enable-lan" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let message = match server::set_open_lan(true) {
+                                Ok(()) => "已保存。下次启动服务时将允许局域网访问。".to_string(),
+                                Err(e) => e,
+                            };
+                            let _ = app.notification().builder().title(config::APP_NAME).body(message).show();
+                        });
+                    }
                     "toggle" => {
                         // 托盘回调运行在事件循环线程: start/stop 可能阻塞数秒,
                         // 必须放到工作线程, 否则整个托盘/窗口无响应
@@ -694,8 +776,9 @@ pub fn run() {
             // 悬浮球右键菜单(独立原生菜单)的事件: 只处理两个球菜单项, 托盘菜单仍由上方 TrayIcon 处理
             app.on_menu_event(|app, event| match event.id().as_ref() {
                 "pet-open-folder" => {
-                    let dir = server::share_dir().to_string_lossy().to_string();
-                    let _ = server::open_with_system(&dir);
+                    if let Some(dir) = server::share_dir().to_str() {
+                        let _ = server::open_with_system(dir);
+                    }
                 }
                 "pet-copy-address" => { let _ = copy_access_address(app); }
                 _ => {}
@@ -778,6 +861,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // 退出前同步落盘: 聊天/文件/剪贴板保存有 300ms 合并窗口,
+            // 直接结束进程会把最后一条留在内存里。
+            if matches!(&event, tauri::RunEvent::ExitRequested { .. }) {
+                server::flush_persistents();
+            }
             // macOS: 关窗收到托盘后点程序坞图标 → applicationShouldHandleReopen 触发,
             // 重新显示主窗口(否则窗口已隐藏时 Dock 点击无反应)
             #[cfg(target_os = "macos")]
@@ -788,4 +876,3 @@ pub fn run() {
             let _ = (&app, &event);
         });
 }
-

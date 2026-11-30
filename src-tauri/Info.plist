@@ -8,6 +8,13 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>CC-Flash 需要访问本地网络，以便同一 Wi-Fi 下的手机、平板和电脑发现并连接本机的文件传输服务。</string>
+    <string>CC Flash 需要访问本地网络，以便同一 Wi-Fi 下的手机、平板和电脑发现并连接本机的文件传输服务。</string>
+    <!-- 启动台/程序坞显示名: 覆盖 productName 生成的 "CC-Flash"(2026-11-28 需求)。
+         macOS 程序坞标题仍取 .app 文件名，因此安装窗必须把构建产物复制为
+         "CC Flash.app"（见 scripts/rebuild-dmg.sh），仅设置本键不够。 -->
+    <key>CFBundleName</key>
+    <string>CC Flash</string>
+    <key>CFBundleDisplayName</key>
+    <string>CC Flash</string>
 </dict>
 </plist>

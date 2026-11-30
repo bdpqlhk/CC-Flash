@@ -55,7 +55,11 @@ add_path() {
     # 内容取 HEAD 而非工作区: 旧版 base64 -i "$f" 会把未提交改动推上远端
     local B64 SHA MODE
     B64=$(git show "HEAD:$f" | base64 | tr -d '\n')
-    SHA=$(gh api "repos/$REPO/git/blobs" -f content="$B64" -f encoding=base64 --jq .sha)
+    # 不能把 base64 当 argv 传: >780KB 文件会超过 ARG_MAX(E2BIG), 应急通道失效
+    local TMPJ; TMPJ=$(mktemp)
+    printf '{"content":"%s","encoding":"base64"}' "$B64" > "$TMPJ"
+    SHA=$(gh api "repos/$REPO/git/blobs" --input "$TMPJ" --jq .sha)
+    rm -f "$TMPJ"
     MODE=$(git ls-tree HEAD -- "$f" | awk '{print $1}')
     LINES+=("${f}"$'\t'"${MODE:-100644}"$'\t'"$SHA")
   else
@@ -96,7 +100,9 @@ echo "✔ main 已通过 API 更新: $NEW_COMMIT"
 
 # 已存在 tag / 已公开 Release 时默认拒绝重写, 避免资产与 tag 代码不一致。
 # 只有明确设置 CCFLASH_ALLOW_TAG_MOVE=1 才允许移动旧 tag（仍会先确认 Release 是草稿）。
+TAG_EXISTS=0
 if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+  TAG_EXISTS=1
   if [ "${CCFLASH_ALLOW_TAG_MOVE:-0}" != "1" ]; then
     echo "✘ tag $TAG 已存在；拒绝覆盖。请使用新版本 tag，或显式设置 CCFLASH_ALLOW_TAG_MOVE=1" >&2
     exit 1
@@ -114,10 +120,14 @@ if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
     echo "✘ Release $TAG 已公开，拒绝移动 tag/替换线上资产" >&2
     exit 1
   fi
-  gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG" >/dev/null
 fi
+# 先创建 tag object 再移动 ref: 旧实现先删 ref, 后续失败会留下“tag 消失”的状态
 TS=$(gh api "repos/$REPO/git/tags" -f tag="$TAG" -f message="$TAG" -f object="$NEW_COMMIT" -f type=commit --jq .sha)
-gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$TS" --jq .ref >/dev/null
+if [ "$TAG_EXISTS" = 1 ]; then
+  gh api -X PATCH "repos/$REPO/git/refs/tags/$TAG" -f sha="$TS" -F force=true --jq .ref >/dev/null
+else
+  gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$TS" --jq .ref >/dev/null
+fi
 echo "✔ 标签 $TAG 已指向 $NEW_COMMIT, 构建将自动触发"
 rm -f .git-commit-msg.txt
 echo "完成。本地同步前先确认没有未提交改动(有则 git stash): git fetch origin && git reset --hard origin/main && git fetch --tags --force"

@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CC Flash · 同一个 Wi-Fi，文件直接到</title>
+  <meta name="description" content="CC Flash 是开源免费的局域网文件互传工具。电脑启动服务，手机扫码即用；文件、消息与剪贴板进入同一条时间线。无需登录，不经过云端。">
+  <meta name="keywords" content="CC Flash, ccflashv5.github.io, 局域网传输, 文件传输, 手机电脑互传, 无网传输, 开源工具">
+  <meta name="theme-color" content="#090c08">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="CC Flash · 同一个 Wi-Fi，文件直接到">
+  <meta property="og:description" content="电脑就是服务器，手机扫码即用。文件、消息、剪贴板汇入同一条时间线，数据只在局域网内流动。">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ccflashv5.github.io/">
+  <meta property="og:image" content="https://ccflashv5.github.io/assets/screenshot-hero.png">
+  <link rel="canonical" href="https://ccflashv5.github.io/">
+  <link rel="icon" href="../../public/logo-v20261130.png">
+  <link rel="preload" href="../assets/fonts/cubic-11.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../assets/fonts/silkscreen-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="ccflash-site.css">
+</head>
+<body class="crt">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <header class="site-head">
+    <div class="mast">
+      <a class="brand" href="#page010" aria-label="CC Flash 首页">
+        <img src="../../public/logo-v20261130.png" alt="" width="128" height="128">
+        <span class="brand-name">CC FLASH</span>
+      </a>
+      <div class="mast-status">
+        <span class="status-dot" aria-hidden="true"></span>
+        DEMO / LOCAL NODE
+      </div>
+      <a class="mast-page" href="#page168">
+        <strong>168</strong>
+        <span>DOWNLOAD</span>
+      </a>
+    </div>
+
+    <div class="nav-row">
+      <nav class="tele-nav" aria-label="页面导航">
+        <a href="#page010" aria-current="location" aria-keyshortcuts="1" data-short="HOME"><span class="page-key">010</span><span class="nav-label">HOME</span></a>
+        <a href="#page020" aria-keyshortcuts="2" data-short="020 TRANSFER"><span class="page-key">020</span><span class="nav-label">TRANSFER</span></a>
+        <a href="#page030" aria-keyshortcuts="3" data-short="030 START"><span class="page-key">030</span><span class="nav-label">START</span></a>
+        <a href="#page040" aria-keyshortcuts="4" data-short="040 LOCAL"><span class="page-key">040</span><span class="nav-label">LOCAL</span></a>
+        <a href="#page050" aria-keyshortcuts="5" data-short="050 THEMES"><span class="page-key">050</span><span class="nav-label">THEMES</span></a>
+        <a href="#page060" aria-keyshortcuts="6" data-short="060 FAQ"><span class="page-key">060</span><span class="nav-label">FAQ</span></a>
+        <a href="#page168" aria-keyshortcuts="7" data-short="168 DOWNLOAD"><span class="page-key">168</span><span class="nav-label">DOWNLOAD</span></a>
+      </nav>
+      <button class="hold-button" id="hold-live" type="button" aria-pressed="false" aria-label="暂停实时状态演示" title="暂停实时状态演示">HOLD</button>
+    </div>
+
+    <div class="live-line" aria-label="实时状态演示">
+      <span class="demo-label">DEMO</span>
+      <span>LIVE</span>
+      <p id="live-message">需求评审纪要.pdf · 2.4 MB · 已完成 · 来源 MAC-7804</p>
+      <span id="live-time">12:47:01</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page hero-page" id="page010" aria-labelledby="hero-title">
+      <div class="page-inner">
+        <div class="tele-grid hero-grid">
+          <div class="hero-main">
+            <h1 id="hero-title">
+              <span>同一个 Wi-Fi，</span>
+              <span>文件直接到。</span>
+            </h1>
+            <p class="hero-lede">
+              电脑启动本地服务，手机扫码打开。文件、消息和剪贴板进入同一条时间线。
+              <strong>不登录，不上云，接收端不用安装。</strong>
+            </p>
+            <div class="hero-actions">
+              <a class="action" href="#page168">
+                免费下载 v1.3.0
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+              </a>
+              <a class="action secondary" href="软件使用说明.html">查看使用说明 <span aria-hidden="true">↗</span></a>
+            </div>
+            <div class="hero-note" aria-label="产品特性">
+              <span>无账号体系</span>
+              <span>断外网也能传</span>
+              <span>开源且免费</span>
+            </div>
+          </div>
+
+          <aside class="hero-side" aria-label="本地设备状态与扫码入口">
+            <div class="terminal-window">
+              <div class="window-bar">
+                <span>LIVE NODES / SAME WI-FI</span>
+                <b>DEMO · 03 NODES</b>
+              </div>
+              <div class="device-list">
+                <div class="device-row">
+                  <i></i><span>MacBook · 客厅</span><small>CONNECTED<br>192.168.31.86</small>
+                </div>
+                <div class="device-row">
+                  <i></i><span>Pixel 8 · 小林</span><small>CONNECTED</small>
+                </div>
+                <div class="device-row">
+                  <i class="busy"></i><span>Windows · 工位</span><small>READY</small>
+                </div>
+              </div>
+            </div>
+
+            <div class="scan-panel">
+              <img src="../assets/ccflash-demo-qr.png" alt="局域网示例地址二维码" width="768" height="768">
+              <div class="scan-copy">
+                <p>SCAN TO CONNECT</p>
+                <button class="address-button" type="button" data-copy-address="192.168.31.86:1688" aria-label="复制示例地址 192.168.31.86:1688">
+                  <span>192.168.31.86:1688</span>
+                  <span class="copy-hint" aria-hidden="true">COPY</span>
+                </button>
+                <small>示例地址仅用于界面演示。真实地址以 CC Flash 启动后显示为准。</small>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="fact-row" aria-label="产品数据">
+          <div class="fact"><b>0</b><span>账号与云中转</span></div>
+          <div class="fact"><b>3</b><span>步开始传输</span></div>
+          <div class="fact"><b>6</b><span>套配色与明暗模式</span></div>
+          <div class="fact"><b>1688</b><span>默认本地端口</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page content-page" id="page020" aria-labelledby="page020-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page020-title">文件与消息，<br><span>在同一条时间线。</span></h2>
+          <div class="page-number">020</div>
+        </header>
+
+        <div class="tele-grid timeline-layout">
+          <figure class="shot-frame">
+            <div class="window-bar">
+              <span>CC FLASH / TRANSFER TIMELINE</span>
+              <b>REAL INTERFACE</b>
+            </div>
+            <img src="../assets/screenshot-timeline.webp" alt="CC Flash 文件卡片、消息和传输回执共用的时间线界面" width="1064" height="729" loading="lazy" decoding="async">
+            <figcaption class="frame-caption">
+              <span>上传即出现在对话里 · 文件组、进度、回执与消息共用一条时间线</span>
+              <span>v1.3.0</span>
+            </figcaption>
+          </figure>
+
+          <div class="spec-list">
+            <article class="spec-row">
+              <h3>拖进来，马上开始。</h3>
+              <b>UPLOAD</b>
+              <p>拖拽、粘贴、点击或整个文件夹上传。进度和实时速率直接进入对话，不必另开传输窗口。</p>
+            </article>
+            <article class="spec-row">
+              <h3>打开之前，先看一眼。</h3>
+              <b>PREVIEW</b>
+              <p>图片、PDF、文本和音视频可在应用内预览。Office 文档与压缩包仍可下载后打开。</p>
+            </article>
+            <article class="spec-row">
+              <h3>同名文件不覆盖。</h3>
+              <b>SAFE</b>
+              <p>新文件自动顺延名称，下载支持 Range 断点续传（开启访问令牌后也能从断点继续）。共享文件抽屉可以搜索、分页和批量管理，超过 5000 个文件会明确提示。</p>
+            </article>
+          </div>
+        </div>
+
+        <div class="bottom-strip" aria-label="传输功能摘要">
+          <div><b>MESSAGES</b><span>Markdown、多行输入、回复与未读。</span></div>
+          <div><b>CLIPBOARD</b><span>可选共享文本，默认关闭自动同步。</span></div>
+          <div><b>DEVICES</b><span>同一 Wi-Fi 下发现附近 CC Flash 节点。</span></div>
+          <div><b>HISTORY</b><span>刷新或重启后仍保留最近文件事件。</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page content-page" id="page030" aria-labelledby="page030-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page030-title">三步开始，<br><span>接收端不用装。</span></h2>
+          <div class="page-number">030</div>
+        </header>
+
+        <div class="tele-grid steps-layout">
+          <article class="step-block">
+            <div class="step-index"><span>STEP 01</span><span>DESKTOP</span></div>
+            <h3>电脑启动服务</h3>
+            <p>打开 CC Flash，本地服务自动运行。窗口可以收起，托盘与悬浮二维码继续工作。</p>
+            <small>默认端口 1688 / 被占用自动顺延</small>
+          </article>
+          <article class="step-block">
+            <div class="step-index"><span>STEP 02</span><span>SCAN</span></div>
+            <h3>手机扫码打开</h3>
+            <p>同一 Wi-Fi 下用相机扫码，或直接输入窗口里的地址。接收端打开浏览器即可。</p>
+            <small>iOS 使用 Safari / 无需安装 App</small>
+          </article>
+          <article class="step-block">
+            <div class="step-index"><span>STEP 03</span><span>TRANSFER</span></div>
+            <h3>拖进来就发送</h3>
+            <p>文件、文件夹、文本或剪贴板内容都可以投递。进度、完成状态和失败重试留在时间线。</p>
+            <small>上传期间自动保持屏幕唤醒</small>
+          </article>
+        </div>
+
+        <div class="tele-grid proof-grid">
+          <figure class="shot-frame service-shot">
+            <div class="window-bar">
+              <span>SERVICE CENTER / LOCAL ADDRESS</span>
+              <b>RUNNING</b>
+            </div>
+            <img src="../assets/screenshot-service.webp" alt="CC Flash 桌面服务中心展示本地服务状态和访问地址" width="1440" height="900" loading="lazy" decoding="async">
+            <figcaption class="frame-caption">
+              <span>服务状态、端口、磁盘空间与二维码在同一个屏幕里。</span>
+              <span>DESKTOP</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame mobile-shot">
+            <div class="window-bar">
+              <span>MOBILE / FILES</span>
+              <b>BROWSER</b>
+            </div>
+            <img src="../assets/screenshot-mobile-files.webp" alt="CC Flash 手机端文件页" width="780" height="1688" loading="lazy" decoding="async">
+            <figcaption class="frame-caption">
+              <span>手机端可直接管理共享文件。</span>
+              <span>NO APP</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="page security-page" id="page040" aria-labelledby="page040-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page040-title">数据只在你的<br>路由器里流动。</h2>
+          <div class="page-number">040</div>
+        </header>
+
+        <div class="tele-grid security-layout">
+          <div class="security-copy">
+            <p>
+              没有账号体系，没有云端中转，没有统计埋点。即使拔掉外网，
+              同一局域网内的文件与消息仍然照常传输。
+            </p>
+            <div class="security-facts">
+              <div class="security-fact">
+                <span>01</span>
+                <div>
+                  <b>可选访问令牌</b>
+                  <p>六位配对码保护读写。连续失败会按来源 IP 指数退避，局域网还叠加主机级延迟（1/2/5s），轮换源地址也无法全速试码；移动端可为本机自动生成令牌。</p>
+                </div>
+                <strong>READY</strong>
+              </div>
+              <div class="security-fact">
+                <span>02</span>
+                <div>
+                  <b>一次性分享票据</b>
+                  <p>下载链接只对单个文件生效，10 分钟自动作废，下载即焚。</p>
+                </div>
+                <strong>10 MIN</strong>
+              </div>
+              <div class="security-fact">
+                <span>03</span>
+                <div>
+                  <b>路径与内容防线</b>
+                  <p>路径穿越校验、上传完整性检查、聊天转义、来源并发配额和完整脚本级 CSP。</p>
+                </div>
+                <strong>LOCAL</strong>
+              </div>
+              <div class="security-fact">
+                <span>04</span>
+                <div>
+                  <b>诊断先脱敏</b>
+                  <p>导出的诊断包隐去 IP、共享路径与文件名，不包含聊天记录和访问令牌。</p>
+                </div>
+                <strong>SAFE</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="security-console">
+            <div class="console-box">
+              <div class="window-bar">
+                <span>DEMO / LOCAL SECURITY MONITOR</span>
+                <b>ILLUSTRATIVE DATA</b>
+              </div>
+              <div class="console-screen">
+                <div class="console-table">
+                  <div class="console-row"><span>NETWORK</span><span>PRIVATE LAN</span><span>CONNECTED</span></div>
+                  <div class="console-row"><span>CLOUD SYNC</span><span>DISABLED</span><span>LOCAL ONLY</span></div>
+                  <div class="console-row"><span>ACCESS TOKEN</span><span>OPTIONAL</span><span>READY</span></div>
+                  <div class="console-row"><span>SHARE TICKET</span><span>10 MIN</span><span>ONE-TIME</span></div>
+                </div>
+                <div class="network-map" aria-label="局域网设备直连示意">
+                  <div class="node mac"><b>MAC-7804</b>192.168.31.86<br>DESKTOP NODE</div>
+                  <svg class="signal-path" viewBox="0 0 420 210" preserveAspectRatio="none" aria-hidden="true">
+                    <path d="M4 48 C85 48 72 25 156 25 S262 165 416 164"/>
+                  </svg>
+                  <span class="signal-packet" aria-hidden="true"></span>
+                  <div class="node phone"><b>PIXEL 8</b>SAME WI-FI<br>BROWSER CLIENT</div>
+                </div>
+                <div class="console-log">
+                  <p><span>12:47:01</span><b>UPLOAD</b><span class="log-message">需求评审纪要.pdf · 2.4 MB · OK</span></p>
+                  <p><span>12:47:02</span><b>MESSAGE</b><span class="log-message">已向 Pixel 8 发送回执</span></p>
+                  <p><span>12:47:03</span><b>SECURITY</b><span class="log-message">局域网来源校验通过</span></p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page content-page" id="page050" aria-labelledby="page050-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page050-title">在你的设备上，<br><span>长成你的样子。</span></h2>
+          <div class="page-number">050</div>
+        </header>
+
+        <div class="tele-grid theme-layout">
+          <div class="theme-copy">
+            <p>
+              默认信号台，另有石墨玫瑰、森林薄荷、深空蓝、暗夜紫与墨色琥珀。
+              亮色、暗色或跟随系统，六套配色切换后保持全端一致。
+            </p>
+            <div class="swatches" aria-label="六套主题配色">
+              <div class="swatch"><i style="--swatch:#f2b441"></i>信号台</div>
+              <div class="swatch"><i style="--swatch:#d96386"></i>石墨玫瑰</div>
+              <div class="swatch"><i style="--swatch:#35c299"></i>森林薄荷</div>
+              <div class="swatch"><i style="--swatch:#4f8af7"></i>深空蓝</div>
+              <div class="swatch"><i style="--swatch:#a78bfa"></i>暗夜紫</div>
+              <div class="swatch"><i style="--swatch:#e59a2e"></i>墨色琥珀</div>
+            </div>
+          </div>
+
+          <figure class="theme-image">
+            <div class="shot-frame">
+              <div class="window-bar">
+                <span>LIGHT THEME / FULL INTERFACE</span>
+                <b>6 COLORWAYS</b>
+              </div>
+              <img src="../assets/screenshot-light.webp" alt="CC Flash 亮色主题界面" width="1440" height="900" loading="lazy" decoding="async">
+              <figcaption class="frame-caption">
+                <span>亮色 / 暗色 / 跟随系统</span>
+                <span>THEME 01—06</span>
+              </figcaption>
+            </div>
+          </figure>
+        </div>
+
+        <div class="platform-table" aria-label="支持平台">
+          <div class="platform-row">
+            <span>MACOS</span>
+            <p>Apple Silicon 与 Intel 双架构 dmg。托盘常驻、开机自启、悬浮二维码与菜单栏能力完整。</p>
+            <em>macOS 11+</em>
+            <a href="#page168">DOWNLOAD ↓</a>
+          </div>
+          <div class="platform-row">
+            <span>WINDOWS</span>
+            <p>NSIS x64 安装包，Windows 10/11 通常自带 WebView2。首次监听端口时允许专用网络。</p>
+            <em>Windows 10/11</em>
+            <a href="#page168">DOWNLOAD ↓</a>
+          </div>
+          <div class="platform-row">
+            <span>ANDROID</span>
+            <p>独立本机节点，可被同网段设备发现。前台服务与 Wi-Fi 锁保持在线，仅发 arm64-v8a 单包。</p>
+            <em>Android 7+</em>
+            <a href="#page168">DOWNLOAD ↓</a>
+          </div>
+          <div class="platform-row">
+            <span>BROWSER</span>
+            <p>电脑和手机浏览器输入地址即可使用。iOS 使用 Safari，接收端不必安装 CC Flash。</p>
+            <em>免安装</em>
+            <a href="#page030">HOW TO ↗</a>
+          </div>
+          <div class="platform-row">
+            <span>LINUX</span>
+            <p>当前不发布预构建安装包，可从源码运行 <code>npm install &amp;&amp; npm run tauri build</code>。</p>
+            <em>SOURCE</em>
+            <a href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">GITHUB ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page content-page faq-page" id="page060" aria-labelledby="page060-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page060-title">开始之前，<br><span>你可能想知道。</span></h2>
+          <div class="page-number">060</div>
+        </header>
+
+        <div class="tele-grid faq-layout">
+          <div class="faq-intro">
+            <p>更完整的图文步骤、平台差异和常见故障，在使用说明里继续。</p>
+            <a href="软件使用说明.html">打开完整说明 ↗</a>
+          </div>
+
+          <div class="faq-list">
+            <details>
+              <summary>需要连接互联网吗？</summary>
+              <p>不需要。CC Flash 在你自己的电脑或手机上运行本地服务，只要两台设备连接同一个 Wi-Fi 或局域网，就可以传文件和发消息。</p>
+            </details>
+            <details>
+              <summary>接收端需要安装 App 吗？</summary>
+              <p>不需要。手机、平板或另一台电脑可以直接用浏览器扫码打开。发送端可以安装桌面 App，也可以直接运行电脑浏览器版。</p>
+            </details>
+            <details>
+              <summary>文件会经过云端吗？</summary>
+              <p>不会。文件写入你自己的共享目录，数据只在局域网内传输，不经过 CC Flash 或第三方服务器。</p>
+            </details>
+            <details>
+              <summary>iOS 为什么没有安装包？</summary>
+              <p>当前 iOS 端使用 Safari 打开电脑地址即可收发文件。原生 iOS 安装包需要额外的开发者签名与系统适配，暂时没有交付。</p>
+            </details>
+            <details>
+              <summary>在公共 Wi-Fi 下安全吗？</summary>
+              <p>建议只在家用或可信办公网络使用。半可信网络中请开启访问令牌；首次连接会要求输入六位配对码，分享链接也会使用一次性票据。</p>
+            </details>
+            <details>
+              <summary>安装包为什么可能被系统拦截？</summary>
+              <p>当前 macOS 与 Windows 发布包未签名、未公证，系统可能显示安全提示。请确认下载来源为 GitHub Releases，并按系统提示使用右键打开或允许运行。</p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="page download-page" id="page168" aria-labelledby="page168-title">
+      <div class="page-inner">
+        <header class="page-heading">
+          <h2 id="page168-title">选对平台，<br>现在就能传。</h2>
+          <div class="page-number">168</div>
+        </header>
+
+        <div class="tele-grid download-layout">
+          <div class="download-lead">
+            <div class="download-number">168</div>
+            <h3>CC FLASH v1.3.0</h3>
+            <p>
+              开源免费。macOS 与 Windows 当前为未签名包，首次打开如被系统拦截，请右键打开。
+              iOS 使用 Safari，Linux 从源码构建。
+            </p>
+            <a class="action" href="https://github.com/bdpqlhk/CC-Flash/releases" target="_blank" rel="noopener">
+              查看全部版本
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <div class="download-list">
+            <div class="download-row">
+              <span class="os">MAC / ARM</span>
+              <div>
+                <strong>CC-Flash_1.3.0_aarch64.dmg</strong>
+                <small>Apple Silicon · 约 2.7 MiB</small>
+              </div>
+              <span>macOS 11+</span>
+              <a href="https://github.com/bdpqlhk/CC-Flash/releases/download/v1.3.0/CC-Flash_1.3.0_aarch64.dmg" target="_blank" rel="noopener">DOWNLOAD ↓</a>
+            </div>
+            <div class="download-row">
+              <span class="os">MAC / X64</span>
+              <div>
+                <strong>CC-Flash_1.3.0_x64.dmg</strong>
+                <small>Intel · 约 2.7 MiB</small>
+              </div>
+              <span>macOS 11+</span>
+              <a href="https://github.com/bdpqlhk/CC-Flash/releases/download/v1.3.0/CC-Flash_1.3.0_x64.dmg" target="_blank" rel="noopener">DOWNLOAD ↓</a>
+            </div>
+            <div class="download-row">
+              <span class="os">WINDOWS</span>
+              <div>
+                <strong>CC-Flash_1.3.0_x64-setup.exe</strong>
+                <small>NSIS 安装包</small>
+              </div>
+              <span>Windows 10/11</span>
+              <a href="https://github.com/bdpqlhk/CC-Flash/releases/download/v1.3.0/CC-Flash_1.3.0_x64-setup.exe" target="_blank" rel="noopener">DOWNLOAD ↓</a>
+            </div>
+            <div class="download-row">
+              <span class="os">ANDROID</span>
+              <div>
+                <strong>CC-Flash-v1.3.0-android-arm64-v8a.apk</strong>
+                <small>arm64-v8a 单包</small>
+              </div>
+              <span>Android 7+</span>
+              <a href="https://github.com/bdpqlhk/CC-Flash/releases/download/v1.3.0/CC-Flash-v1.3.0-android-arm64-v8a.apk" target="_blank" rel="noopener">DOWNLOAD ↓</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="download-footnote">
+          <span>当前版本 v1.3.0 · 2026-11-27 发布 · SHA 与完整 Release 说明见 GitHub。</span>
+          <a href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">VIEW SOURCE CODE ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing" aria-labelledby="closing-title">
+      <div class="page-inner">
+        <h2 id="closing-title">同一 Wi-Fi，<br><span>现在就能传。</span></h2>
+        <div class="closing-actions">
+          <a class="action" href="#page168">下载 CC FLASH</a>
+          <a class="action secondary" href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">GITHUB ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#page010">
+          <img src="../../public/logo-v20261130.png" alt="" width="128" height="128">
+          <span class="brand-name">CC FLASH</span>
+        </a>
+        <p>开源免费的局域网文件互传工具。基于 Tauri 2、Rust、Vue 3 与 Vite 构建。</p>
+      </div>
+      <div class="footer-column">
+        <b>PRODUCT</b>
+        <a href="#page020">传输时间线</a>
+        <a href="#page030">三步上手</a>
+        <a href="#page040">本地安全</a>
+        <a href="#page168">下载</a>
+      </div>
+      <div class="footer-column">
+        <b>RESOURCES</b>
+        <a href="软件使用说明.html">使用说明</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/blob/main/docs/guides/%E4%BF%9D%E5%A7%86%E7%BA%A7%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.html" target="_blank" rel="noopener">图文教程</a>
+        <a href="game/">摸鱼小游戏</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/releases" target="_blank" rel="noopener">更新日志</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/issues" target="_blank" rel="noopener">问题反馈</a>
+      </div>
+      <div class="footer-column">
+        <b>COMMUNITY</b>
+        <a href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">参与贡献</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/blob/main/SECURITY.md" target="_blank" rel="noopener">安全策略</a>
+        <a href="https://github.com/bdpqlhk/CC-Flash/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>Copyright © 2026-Present 李航坤. Licensed under the MIT License.</span>
+      <span>LOCAL ONLY · OPEN SOURCE · CCFLASH.IO</span>
+    </div>
+  </footer>
+
+  <div class="copy-toast" id="copy-toast" role="status" aria-live="polite"></div>
+  <script src="ccflash-site.js" defer></script>
+</body>
+</html>

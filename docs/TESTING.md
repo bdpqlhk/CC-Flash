@@ -1,0 +1,70 @@
+# 测试 · Testing
+
+> 当前测试套件：Rust 单测 56 项（1 ignored）、桌面浏览器 22 项、手机/iPad 视口 13 项、API 24 项、八档 UX 19 项。实际数量随版本增长，以脚本输出为准。
+
+## 1. 快速命令
+
+```bash
+npm ci
+npm run check                         # cargo check
+npm test                              # Rust 单测，串行（见下方原因）
+npm run build                         # 前端生产构建
+bash .selftest/run-selftest.sh         # 三轮 p1/p2/p3（需要 1688 服务）
+python3 .selftest/cc-selftest-p4-ux.py # 八档视口截图/溢出检查
+npm run slim                          # 三遍产物瘦身 + UX（会重建 aarch64 DMG）
+```
+
+`npm run selftest` 是总控：三轮功能自测 → 三遍瘦身 → 八档 UX；日志在 `/tmp/ccflash-selftest/ALL.log`。
+
+## 2. 单测为什么串行
+
+`npm test` 固定 `--test-threads=1`。56 个测试并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
+
+## 3. 三轮功能自测（浏览器/API）
+
+`.selftest/run-selftest.sh` 会确保本机 `1688` 服务可用（必要时启动 `npm run tauri dev`），然后循环 3 轮：
+
+- **p1 桌面浏览器**（1280×840）：上传、聊天/Markdown、引用/删除级联、同名顺延、文件抽屉/下载/分享、html 不内联预览、WS 实时、清空水位、无 JS 错误。
+- **p2 手机/iPad 视口**：触屏标记、16px 输入、上传、发送、文件 sheet、40px 热区、无横向溢出、visualViewport。
+- **p3 API 边界**：整文件直传、同名顺延、谎报大小、Range/If-Range/416、路径穿越、聊天幂等/20 万上限、剪贴板、停服不可达。
+
+注意：
+
+- 文件上传测试必须走真实「＋ → 文件」入口（`openPinnedChooser` 先绑定目标），不要直接 `set_input_files("#fileInput")`。
+- 测试会在共享目录写入唯一名文件；测试结束后清理自己的文件，不要删用户文件。
+- p1 的“清空消息”是客户端水位，不是服务端删除；测试消息可能仍留在服务端。
+- 需要 Playwright（Chromium）；`npm ci` 不安装浏览器时执行 `python3 -m playwright install chromium`。
+
+## 4. 八档 UX
+
+`cc-selftest-p4-ux.py` 覆盖：1280/1180/1000/900/768/560/393/320；检查无横向溢出、输入栏在视口内、触屏输入 16px；截图在 `/tmp/ccflash-selftest/ux-*.png`。默认深色主题；主题切换与浅色可另行截图。
+
+## 5. 三遍瘦身 / 安装窗
+
+`npm run slim` 执行：
+
+1. `slim-pass1.sh`：aarch64 release 构建 + 自定义 DMG 基线。
+2. `slim-pass2.sh`：卷图标限色/RGBA 回转候选；只有严格更小才替换。
+3. `slim-pass3.sh`：UDBZ vs UDZO 对比（保留更小者）、终验、release 冒烟。
+
+安装窗验收：`scripts/verify-dmg.sh` 会检查文件齐全、版本一致，以及**卷根与 doc 的自定义图标位（C）**；`rebuild-dmg.sh` 必须在挂载后的卷根上 `SetFile -a C`，只在 staging 上设置不会继承。手工截图核对 560×380 窗口背景/箭头/文字/图标。
+
+## 6. 手工/六端矩阵
+
+自动化覆盖 macOS 壳服务 + Chromium 桌面/iPhone/iPad 视口 + API。提交前建议按影响面手工补：
+
+- macOS 桌面壳：托盘、悬浮码、原生目录框、单实例、关窗收托盘。
+- Windows：WebView2、混合 DPI、NSIS 安装/卸载、SmartScreen。
+- Android：真机安装、前台服务保活、局域网权限、返回键。
+- iOS Safari：16px 输入、下载手势、添加到主屏幕、软键盘。
+- 浏览器：Chrome/Edge/Firefox/Safari 各自的文件选择/剪贴板差异。
+- 大文件（>1GB）、断网/停服/重试、同名并发、PIN 爆破退避。
+
+本仓库 CI 没有 Windows/Android/iOS 真机；这些端需要维护者在对应设备上补测。
+
+## 7. 新增测试
+
+- Rust 逻辑优先加 `#[test]` 到 `server.rs`/模块内；涉及全局并发闸的测试避免并行互相打满，必要时用串行/独立 fixture。
+- 前端交互加 Playwright 步骤到 `.selftest`，使用真实 UI 入口；不要只断言 DOM 存在而跳过网络结果。
+- 测试不得依赖真实用户目录、真实 IP、密钥或外部网络；用临时目录/唯一名。
+- 修 bug 时先写能复现的测试，再改代码；PR 写明验证命令与结果。

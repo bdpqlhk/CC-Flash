@@ -1,4 +1,4 @@
-# CC-Flash Android release 混淆规则。
+# CC Flash Android release 混淆规则。
 # release 已开启 R8: 没有生效规则时, Tauri 由 Rust 侧按类名反射调用的
 # MainActivity/WryActivity 会被重命名或裁掉 → 启动即崩; 且崩溃栈没有行号。
 # 保留行号信息, 便于线上问题定位(同时隐藏原始源文件名)。

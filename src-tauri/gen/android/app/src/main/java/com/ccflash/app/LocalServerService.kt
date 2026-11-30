@@ -3,6 +3,7 @@ package com.ccflash.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -41,10 +42,19 @@ class LocalServerService : Service() {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
     }
+    // 文案保持中性: 用户可在设置页停止本机 HTTP 服务，但前台保活服务
+    // 仍负责进程优先级/锁；旧文案"文件服务已就绪"在停止后会造成误导。
+    val openApp = PendingIntent.getActivity(
+      this,
+      0,
+      Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
     val notif = builder
-      .setContentTitle("CC-Flash 正在运行")
-      .setContentText("本机文件服务与附近设备发现已就绪")
+      .setContentTitle("CC Flash 后台保活中")
+      .setContentText("本机服务状态以应用内「设置」页为准")
       .setSmallIcon(R.drawable.ic_stat_ccflash)
+      .setContentIntent(openApp)
       .setOngoing(true)
       .build()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

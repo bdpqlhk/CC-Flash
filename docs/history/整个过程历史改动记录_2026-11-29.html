@@ -1,0 +1,113 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-11-29 二次三遍复审 + 三次全量审查 + 收尾复查</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #4f8af7;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#eef4ff;border-left:4px solid #4f8af7;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<p style="margin:0 0 4px">本文保留 2026-11-29 的实现快照，不作为当前交互说明；应用版本仍为 v1.3.0，工作树未提交、未发新 tag。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-29</b> 二次三遍复审，修复上一轮修复引入的回归；四端验证与文档同步。</li><li><b>2026-11-28</b> 安装窗还原、品牌统一与首轮三遍全量深查。</li></ul><a href="整个过程历史改动记录_2026-11-28.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-28 完整改动记录 →</a>
+
+<h1>CC Flash · 2026-11-29 二次三遍复审 + 三次全量审查 + 收尾复查</h1>
+<div class="meta">版本：基于 v1.3.0 工作树 · 范围：全部功能点 × 六端，不只本轮 diff · 不发版、不改版本号。</div>
+<div class="callout"><b>结论</b>四条独立审查线（后端 / 前端六端 / 平台发版 / 功能矩阵）+ 实机 API/浏览器/WebKit 验证，发现 <b>P0 1 条、P1 10 条、P2 约 20 条</b>；P0 与可安全落地的 P1/P2 已修复。单测 <b>42/42</b>；最终 DMG <b>2,545,512 B</b>，<code>hdiutil verify</code> VALID。</div>
+
+<h2>一、P0（上一轮修复引入的回归，已修）</h2>
+<table>
+<tr><th>问题</th><th>根因</th><th>修复</th></tr>
+<tr><td>所有 IPv4 客户端共用同一个连接配额，多设备/多标签随机连不上</td><td>双栈监听下源地址是 <code>::ffff:a.b.c.d</code>，<code>rate_key</code> 取 /64 前 8 字节得到 <code>::</code>，“每来源 32”退化成全局 32</td><td><code>rate_key</code> 先 <code>normalize_peer</code> 再聚合；新增 v4-mapped / IPv6 /64 单测</td></tr>
+</table>
+
+<h2>二、P1（已修）</h2>
+<table>
+<tr><th>问题</th><th>修复</th></tr>
+<tr><td>20 万字符消息气泡高 40 万像素，页面不可用</td><td><code>.tx-bubble</code> 限高 <code>60vh</code> + 内部滚动；320/1280 实测 384/480px</td></tr>
+<tr><td>跨设备直发引用按对端 id 查历史，id 碰撞引用错消息</td><td>直发 <code>id=0</code> + <code>directQuote</code> 走快照，服务端标记 <code>external</code> 并显示“外部引用”</td></tr>
+<tr><td>引用快照复制整条 20 万字；删除原消息后引用仍保留全文</td><td>服务端/前端统一截断 200 字 + …；删除消息时级联清空对它的引用</td></tr>
+<tr><td>浏览器版更新检查被自身 CSP 拦截（3/6 端）</td><td>静态 CSP <code>connect-src</code> 加入 <code>https://api.github.com</code></td></tr>
+<tr><td>iPad/横屏 &gt;760 发送面板被软键盘盖住</td><td>用 <code>maxTouchPoints</code> 标记 <code>is-touch</code>，面板跟随 visualViewport 并底对齐</td></tr>
+<tr><td>断网恢复后新消息被静默标已读</td><td>恢复标志在 <code>firstLoad</code> 之前消费，只消费一次</td></tr>
+<tr><td>sender_id 只存 localStorage，清存储后自己的历史消息翻到左侧</td><td>Rust pref <code>sender-id</code> 权威读写；浏览器保留 localStorage 兜底</td></tr>
+<tr><td>DMG 内应用目录改名导致老用户双应用/旧自启继续运行</td><td>应用目录恢复 <code>CC-Flash.app</code>；显示名仍由 <code>CFBundleDisplayName=CC Flash</code> 控制</td></tr>
+<tr><td>api-push 用 argv 传 base64，大文件超 ARG_MAX</td><td>临时 JSON + <code>gh api --input</code></td></tr>
+<tr><td>已消费票据可分段拼回整包</td><td>票据复用预算 = min(4MB, 文件大小/4)，逐次扣减；开放式/整包 Range 直接拒绝</td></tr>
+</table>
+
+<h2>三、P2（本轮已修）</h2>
+<table>
+<tr><th>类别</th><th>修复</th></tr>
+<tr><td>文件归属</td><td>上传新增 <code>X-Sender-Id</code>，<code>FileEvent</code> 持久化 sender_id；文件卡片与文本消息同一套归属判断</td></tr>
+<tr><td>文件搜索</td><td><code>/api/files</code> 用持久化 file-history 补上传者，重启后仍可按上传者搜索</td></tr>
+<tr><td>历史写入</td><td>传输历史 300ms 合并写 + 脏标记，启动回读不覆盖新记录；损坏文件 try/catch</td></tr>
+<tr><td>引用/删除</td><td>直发快照显示“外部引用”；房间内未命中 id 丢弃；删除消息级联清引用</td></tr>
+<tr><td>移动端</td><td>设置页新增“本机服务”停止/启动/重启；触屏输入 16px、文件行/主题等热区提升到 40px</td></tr>
+<tr><td>分享/下载</td><td>下载优先使用预取票据（iOS 手势内不 await 网络）；pageFiles 变化时补预取</td></tr>
+<tr><td>安装窗</td><td>补 <code>.VolumeIcon.icns</code>（44,659B）并设置卷自定义图标；应用目录保持 <code>CC-Flash.app</code></td></tr>
+<tr><td>Windows/CI</td><td>偏好/传输历史原子写改为 .bak 回滚；Android 构建前清旧产物；CI aapt 输出落盘避免 pipefail；api-push 先建 tag object 再 PATCH ref；android 增加 test 门禁</td></tr>
+</table>
+
+<h2>四、验证与产物</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>Rust</td><td><code>cargo test --lib</code> <b>42/42</b>（新增 rate_key/引用截断单测）</td></tr>
+<tr><td>API</td><td>20 万中文字符 200、200001 拒绝；文件 sender_id 回读；直发引用 external=true；房间伪造 id=0 被丢弃；票据预算单测通过</td></tr>
+<tr><td>UI</td><td>200k 气泡 320/1280 高 384/480px；桌面 1180 输入 14px；触屏 390/320/WebKit iPad 16px；无横向溢出</td></tr>
+<tr><td>DMG</td><td><b>2,545,512 B</b>；<code>hdiutil verify</code> VALID；卷名 CC Flash；<code>CC-Flash.app</code>；卷图标/doc 图标正常</td></tr>
+<tr><td>文档</td><td>README / README.en / 需求 / 技术 / 保姆级（含变体）/ 软件内介绍页同步到 2026-11-29；v1.3.0 tag 仍是 11-27 代码，本轮未发版</td></tr>
+</table>
+
+<h2>五、仍未修 / 需真机或拍板</h2>
+<ul>
+<li>iPhone + 访问令牌：预取命中时不 await 网络，但未预取的首击仍需真机验证。</li>
+<li>Windows 高 DPI/触屏、Android OEM 省电、iOS 软键盘：本机无法完全覆盖。</li>
+<li>Windows 产品名/开始菜单仍为 CC-Flash（与 macOS/Android 显示名不一致），改名需同步升级迁移与 CI 资产白名单。</li>
+<li>sender_id 可由同网段客户端冒用（无令牌受信任局域网下与伪造昵称同级）。</li>
+<li>DMG 重建后未重新签名/公证（需 Apple 证书环境）；CI 只校验 .app。</li>
+<li>release.sh 失败自恢复、api-push 私钥守卫弱于 release.sh、CI find 未按 triple 固定：已记录，未在本轮改动。</li>
+</ul>
+
+<h2>六、三次全量审查（同日追加）</h2>
+<div class="callout"><b>结论</b>全量 6 份独立审查 + 逐条复核，未发现 P0；修复 <b>5 条 P1、17 条 P2</b>，并同步 README / README.en / 需求 / 技术 / 四份保姆级 / 软件内介绍页。<code>cargo test --lib</code> <b>43/43</b>，前端构建通过。</div>
+<table>
+<tr><th>级别</th><th>问题与修复</th></tr>
+<tr><td>P1</td><td>访问令牌可被源地址轮换爆破 → 新增局域网主机级焦油坑（累计失败 60/200/600 次后 1/2/5s 延迟，成功清零）；IPv4/link-local 不再有“每地址 8 次免费且无全局成本”</td></tr>
+<tr><td>P1</td><td>聊天/文件/剪贴板“快照+保存序号”不同临界区，旧快照后落盘 → 同锁取号；<code>stop()</code>/<code>ExitRequested</code> 同步 flush</td></tr>
+<tr><td>P1</td><td>删除消息后引用原文仍显示 → <code>chatHtml</code> 缓存键含引用摘要，<code>chat:changed</code> 清缓存，<code>loadChat</code> 签名含引用状态</td></tr>
+<tr><td>P1</td><td>PIN 开启时整页票据预取撞 60/min → 改为打开面板/翻页/排序 5s 节流、上传期间暂停、操作面板单文件预取</td></tr>
+<tr><td>P1</td><td>Android <code>am</code> 外链高概率被 SELinux 拒绝 → 引入官方 <code>tauri-plugin-opener</code> 走 ACTION_VIEW Intent</td></tr>
+<tr><td>P2</td><td>切换访问令牌中止在途上传 → 上传只在 STOPPING 时回滚；上传长文件名预检提前、早退剪空目录、标记创建合并为单阻塞任务（无 0 字节无标记成品）</td></tr>
+<tr><td>P2</td><td>下载许可 watchdog 5s 延迟、2h 总时长过短 → 先查存活；总时长 24h；开 PIN 分享链接支持 <code>bytes=N-</code> 断点续传（预算=文件大小，拒绝从 0 重放）</td></tr>
+<tr><td>P2</td><td>票据/媒体表可被填满 → 每来源 256/16 配额、全局满额回收最早过期；文件列表 >5000 顶部提示</td></tr>
+<tr><td>P2</td><td>Windows 导出日志 rename 失败先删旧文件 → .bak 回滚；上传幂等账本原子写 + 按时间淘汰；MAX_PATH 计入 .ccup 标记</td></tr>
+<tr><td>P2</td><td>Android 前台服务划掉任务不停止、停止服务后通知误导 → <code>stopWithTask=true</code>，通知改中性文案并可点回 App</td></tr>
+<tr><td>P2</td><td>手动发送文本无幂等键 / 取消后仍发首个文件 → 文本复用 clientId；XHR send 前检查 aborted</td></tr>
+<tr><td>P2</td><td>移动壳介绍页“去启动服务”进入空白 → mobileShell 映射到设置页；文件卡丢 sender_id → 后端 FileEntry/FileEvent 下发并在时间线保留；SVG/ICO 缩略图在 PIN 下 401 重试 → 前端不做缩略图</td></tr>
+<tr><td>P2</td><td>剪贴板关闭与初始化竞态 → generation 校验；状态轮询 invoke 无超时 → <code>invokeWithTimeout</code>；TOFU 迁移 600s→90s；Windows IPv6 用接口索引；bind_dualstack 用 accept 校验；IPv4 公网接口不广播</td></tr>
+</table>
+<h3>仍未改 / 需拍板</h3>
+<ul>
+<li>桌面端回环来源仍豁免 PIN（产品“电脑前的人拥有完全控制权”模型）；同机其他系统用户/沙盒 App 的隔离需产品决定是否改为壳私有令牌。</li>
+<li>Android/iOS 真机行为（opener、stopWithTask、通知）需真机复核；本机无 NDK/设备，只做了代码级检查。</li>
+<li>Windows IPv6 网卡索引修复需 Windows 真机/CI 复核。</li>
+</ul>
+
+<h2>七、收尾复查（同日第 6 次全量三遍法）</h2>
+<div class="callout"><b>结论</b>全文通读约 2.4 万行（server.rs 11,442 行全文 / lib.rs / config.rs / Android 壳 / App.vue 7,878 行全文 / Intro / PWA / release.yml / 6 个发版脚本 / 全部构建配置）+ 逐条按行号亲验 + 功能点×六端对抗裁决：<b>未发现新的 P0/P1</b>；此前两轮 20 项修复逐条回归核验全部通过。修复 <b>P2 1 条、P3 4 条</b>，并同步 README / README.en / CHANGELOG / docs / 软件内介绍页。<code>cargo test --lib</code> <b>43/43</b>，<code>cargo check</code> 与前端构建通过。</div>
+<table>
+<tr><th>级别</th><th>问题与修复</th></tr>
+<tr><td>P2</td><td>聊天 id 高水位落盘窄竞态（<code>schedule_chat_next_id_save</code> 在 fsync 拖 &gt;500ms 时旧值可后写覆盖新值，重启后 id 复用 → 跨端误删新消息）→ PENDING 改为“磁盘值 ≥ 最新 id 确认”后才放行，写失败即放行并告警（下一条消息重新调度 + 停服 flush 兜底），不再空转</td></tr>
+<tr><td>P3</td><td>浏览器静态 CSP <code>connect-src</code> 放行 <code>ws:/wss:</code> 任意主机 → 收紧为 <code>'self'</code>（同源 WebSocket 按 CSP3 http→ws 升级规则匹配；<code>gate.js</code> 已拦掉不支持 CSP3 的老内核）；壳内 CSP 需连任意局域网节点，维持不变</td></tr>
+<tr><td>P3</td><td><code>upload_progress</code> / <code>upload_status</code> / <code>upload_cancel</code> 只有全局 8 许可、无单来源限额 → 新增 <code>PeerSlotKind::Meta</code>，全局 8 之外按来源限 2（单设备不再挤占全局闸把其他设备打成 429）</td></tr>
+<tr><td>P3</td><td>已消费票据表满额按 HashMap 任意序驱逐 → 改为回收<b>最早过期</b>记录（与开票表同策略，续传会话不再被误逐）</td></tr>
+<tr><td>P3</td><td>前端 <code>isExecutableFile</code> 黑名单缺后端 11-27 扩充的 21 类扩展名（宏文档/镜像/CHM/RTF 等）→ 对齐后端清单，命中改走「定位到文件夹」而非被后端拦下报笼统错误</td></tr>
+</table>
+<h3>复核中排除的疑点（对抗裁决记录）</h3>
+<ul>
+<li>CorsLayer::permissive 层序：Origin 拒绝发生在其内层，攻击页面只能读到 403 错误体，无信息泄露。</li>
+<li>Windows 默认 IPV6_V6ONLY=1：<code>bind_dualstack</code> 的 accept 探针自动回落 0.0.0.0，行为正确。</li>
+<li>iOS + PIN + 冷点击下载丢激活：已知取舍，票据预取覆盖绝大多数路径。</li>
+<li>Android ACCESS_LOCAL_NETWORK 请求带 SDK_INT≥36 守卫，低版本不弹误导 Toast；ticket_admit 滚动窗语义下“锁定不延长”成立。</li>
+</ul>
+<h3>验证与产物</h3>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>Rust</td><td><code>cargo check</code> 通过（无警告）；<code>cargo test --lib</code> <b>43/43</b>（1 ignored 为需弹 Finder 的手动用例）</td></tr>
+<tr><td>前端</td><td><code>npm run build</code> 通过；主包 313.15 kB、介绍页 17.09 kB（新增黑名单/FAQ 文本微涨）</td></tr>
+<tr><td>文档</td><td>README / README.en / CHANGELOG / docs/README / 需求设计 / 技术实现 / 历史记录（本节）/ 软件内介绍页同步；保姆级与官网表述仍准确、无需改动</td></tr>
+</table>
+<p class="small">CC Flash · 2026-11-29 复审快照 · 不发版 · 与《需求设计文档》《技术实现文档》《保姆级使用说明》配套阅读</p>
+</body></html>

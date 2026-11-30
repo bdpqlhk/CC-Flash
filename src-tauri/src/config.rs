@@ -36,9 +36,10 @@ pub const CHAT_MAX: usize = 200;
 pub const NICK_MAX_CHARS: usize = 20;
 /// 单条消息长度上限 [同步: config.js MSG_MAX] —— 随 /api/info 下发, 前端运行时以服务端为准。
 /// 超过上限直接 400, 不再静默截断(用户必须知道尾部没有发送出去)。
-pub const MSG_MAX_CHARS: usize = 20_000;
+pub const MSG_MAX_CHARS: usize = 200_000;
 /// 聊天历史总字符预算: 保留 200 条的条数上限之外再限总量, 防止 200 条 × 20 万字
 /// (≈数千万字符)把内存、历史落盘和全量拉取撑爆; 超限从最旧的开始淘汰。
+/// 注意: 单条 20 万字时, 200 万预算实际只保留约 10 条满长消息(按最旧淘汰)。
 pub const CHAT_TOTAL_MAX_CHARS: usize = 2_000_000;
 /// 服务日志中聊天内容预览截断长度
 pub const CHAT_PREVIEW_CHARS: usize = 40;
@@ -102,6 +103,7 @@ pub const UPLOAD_PART_TTL_SECS: u64 = 7 * 24 * 3600;
 
 // ---- 共享目录 ---- //
 /// 默认共享目录名(家目录下)
+// 共享目录是数据路径(兼容既有用户的 ~/CC-Flash 文件), 品牌改名不动它
 pub const SHARE_DIR_NAME: &str = "CC-Flash";
 /// 品牌更名前的旧目录名(启动时自动迁移)
 pub const SHARE_DIR_NAME_LEGACY: &str = "Wlan-Flash-Transfer";

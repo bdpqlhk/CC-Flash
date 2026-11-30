@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CC Flash · 软件使用说明</title>
+<meta name="description" content="CC Flash 图文使用说明：三步上手、界面导览、功能详解与常见问题。">
+<style>
+:root{
+  --black:#000; --white:#fff; --gray:#f5f5f7; --ink:#1d1d1f; --sub:#6e6e73;
+  --dsub:#a1a1a6; --blue:#0071e3; --blue-hover:#0077ed; --line:#d2d2d7; --radius:28px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{font-family:var(--font);background:var(--white);color:var(--ink);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+img{max-width:100%;display:block}
+a{color:inherit;text-decoration:none}
+code{background:#e8e8ed;border-radius:6px;padding:1px 7px;font-size:13px;font-family:"SF Mono",Menlo,monospace}
+
+.gnav{position:sticky;top:0;z-index:999;height:48px;background:rgba(0,0,0,.82);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px)}
+.gnav-in{max-width:1024px;margin:0 auto;height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 22px}
+.gnav-brand{display:flex;align-items:center;gap:9px;color:#f5f5f7;font-size:14.5px;font-weight:600}
+.gnav-brand img{width:20px;height:20px;border-radius:5px}
+.gnav-links{display:flex;gap:24px}
+.gnav-links a{color:#d6d6d7;font-size:12.5px;transition:color .2s}
+.gnav-links a:hover{color:#fff}
+.gnav-cta{color:#2997ff !important;font-weight:500}
+
+section{padding:100px 24px}
+.wrap{max-width:1024px;margin:0 auto}
+.wide{max-width:1180px;margin:0 auto}
+.dark{background:var(--black);color:#f5f5f7}
+.dark .sub{color:var(--dsub)}
+.lightgray{background:var(--gray)}
+.eyebrow{font-size:17px;font-weight:600;color:#bf4800;margin-bottom:10px}
+h1{font-size:clamp(40px,6.5vw,76px);font-weight:700;letter-spacing:-.035em;line-height:1.06}
+h2{font-size:clamp(32px,4.6vw,52px);font-weight:700;letter-spacing:-.03em;line-height:1.1}
+h3{font-size:clamp(20px,2.2vw,26px);font-weight:600;letter-spacing:-.02em}
+.sub{font-size:clamp(16.5px,1.9vw,20px);color:var(--sub);line-height:1.55}
+.center{text-align:center}
+.mt-m{margin-top:24px}.mt-l{margin-top:48px}
+
+.ctas{display:flex;gap:18px;justify-content:center;flex-wrap:wrap;margin-top:32px}
+.btn{display:inline-flex;align-items:center;background:var(--blue);color:#fff;border-radius:980px;padding:13px 27px;font-size:16.5px;font-weight:500;transition:background .2s}
+.btn:hover{background:var(--blue-hover)}
+.btn.ghost{background:transparent;color:#2997ff;border:1.5px solid rgba(41,151,255,.55)}
+.arrowlink{display:inline-flex;align-items:center;gap:5px;color:var(--blue);font-size:17px}
+.arrowlink:hover{text-decoration:underline}
+.dark .arrowlink{color:#2997ff}
+
+.shot{border-radius:16px;overflow:hidden;box-shadow:0 30px 70px rgba(0,0,0,.28),0 0 0 1px rgba(255,255,255,.08);background:#111}
+.shot.plain{box-shadow:0 24px 60px rgba(0,0,0,.15);border:1px solid var(--line)}
+.shot img{width:100%;height:auto}
+.shot .cap{font-size:13px;color:var(--sub);text-align:center;padding:12px 16px;background:#fff;border-top:1px solid var(--line)}
+.dark .shot .cap{background:#161617;color:var(--dsub);border-top-color:#2c2c2e}
+
+/* 三步大卡 */
+.bigstep{display:grid;grid-template-columns:1fr 1.25fr;gap:44px;align-items:center;margin-top:64px}
+.bigstep:nth-child(even) .bs-txt{order:2}
+.bs-no{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:var(--blue);color:#fff;font-weight:700;font-size:17px;margin-bottom:18px}
+.bigstep p{font-size:15.5px;color:var(--sub);line-height:1.7;margin-top:12px}
+.bigstep ul{margin-top:16px;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:9px}
+.bigstep li{font-size:14.5px;color:var(--sub);display:flex;gap:9px;line-height:1.6}
+.bigstep li::before{content:"✓";color:var(--blue);font-weight:700;flex:0 0 auto}
+
+/* 标注导览 */
+.annot{position:relative;border-radius:18px;overflow:hidden;box-shadow:0 34px 80px rgba(0,0,0,.3);border:1px solid rgba(0,0,0,.12)}
+.annot img{width:100%;height:auto;display:block}
+.pin{position:absolute;width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%);box-shadow:0 0 0 4px rgba(0,113,227,.32),0 4px 12px rgba(0,0,0,.35);z-index:2}
+.pin::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid rgba(255,255,255,.65);opacity:.0;animation:ping 2.4s ease-out infinite}
+@keyframes ping{0%{transform:scale(.85);opacity:.9}70%{transform:scale(1.5);opacity:0}100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.pin::after{animation:none}}
+.legend{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:30px}
+.lg{display:flex;gap:13px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;align-items:flex-start}
+.lg .n{flex:0 0 26px;height:26px;border-radius:50%;background:var(--blue);color:#fff;font-size:13.5px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.lg h4{font-size:15px;font-weight:600;margin-bottom:4px}
+.lg p{font-size:13px;color:var(--sub);line-height:1.6}
+
+/* 功能网格 */
+.fgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:22px}
+.fcard{background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;transition:transform .25s,box-shadow .25s}
+.fcard:hover{transform:translateY(-4px);box-shadow:0 20px 44px rgba(0,0,0,.1)}
+.fcard .media{background:var(--gray);padding:22px 22px 0;display:flex;justify-content:center;overflow:hidden}
+.fcard .media img{border-radius:12px 12px 0 0;box-shadow:0 14px 32px rgba(0,0,0,.18)}
+.fcard .body{padding:22px 24px 26px}
+.fcard h3{font-size:19px;margin-bottom:8px}
+.fcard p{font-size:14px;color:var(--sub);line-height:1.65}
+
+/* FAQ */
+.faq{max-width:820px;margin:40px auto 0;text-align:left}
+details{background:#fff;border:1px solid var(--line);border-radius:16px;margin-bottom:12px;overflow:hidden}
+summary{cursor:pointer;list-style:none;padding:19px 22px;font-size:15.5px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:12px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:22px;color:var(--blue);font-weight:400;transition:transform .2s}
+details[open] summary::after{transform:rotate(45deg)}
+details .ans{padding:0 22px 20px;font-size:14.5px;color:var(--sub);line-height:1.75}
+details .ans a{color:var(--blue)}
+
+footer{background:var(--gray);color:var(--sub);font-size:12.5px;padding:36px 24px 46px}
+.foot-in{max-width:1024px;margin:0 auto}
+.foot-links{display:flex;gap:24px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.foot-links a{color:var(--ink);font-size:13px}
+.foot-links a:hover{color:var(--blue)}
+.foot-legal{padding-top:16px;line-height:1.7}
+
+.rv{opacity:0;transform:translateY(24px);transition:opacity .75s cubic-bezier(.22,.61,.36,1),transform .75s cubic-bezier(.22,.61,.36,1)}
+.rv.in{opacity:1;transform:none}
+@media (prefers-reduced-motion: reduce){.rv{opacity:1;transform:none;transition:none}html{scroll-behavior:auto}}
+@media (max-width:900px){
+  section{padding:64px 18px}
+  .bigstep{grid-template-columns:1fr;gap:26px}
+  .bigstep:nth-child(even) .bs-txt{order:0}
+  .legend,.fgrid{grid-template-columns:1fr}
+  .gnav-links a:not(.gnav-cta){display:none}
+}
+</style>
+</head>
+<body>
+
+<nav class="gnav">
+  <div class="gnav-in">
+    <a class="gnav-brand" href="官网页面.html"><img src="../../public/logo-v20261130.png" alt="">CC Flash</a>
+    <div class="gnav-links">
+      <a href="官网页面.html">官网首页</a>
+      <a href="#steps">三步上手</a>
+      <a href="#guide">界面导览</a>
+      <a href="#features">功能详解</a>
+      <a href="#faq">常见问题</a>
+      <a class="gnav-cta" href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </div>
+</nav>
+
+<!-- HERO -->
+<section class="dark" style="padding-top:84px;padding-bottom:84px">
+  <div class="wrap center">
+    <p class="eyebrow">软件使用说明</p>
+    <h1>三步，把内容<br>交给对方。</h1>
+    <p class="sub mt-m" style="max-width:600px;margin:24px auto 0">从启动服务到文件落到对方手里，通常不超过 30 秒。这一页用真实界面截图，带你走完全部常用功能。</p>
+    <div class="ctas">
+      <a class="btn" href="#steps">开始上手</a>
+      <a class="btn ghost" href="#faq">先看常见问题</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 三步上手 ============ -->
+<section id="steps">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow" style="color:var(--blue)">第一步</p>
+      <h2>电脑上，把服务跑起来。</h2>
+    </div>
+    <div class="bigstep">
+      <div class="bs-txt rv">
+        <div class="bs-no">1</div>
+        <h3>打开 CC Flash → 服务中心</h3>
+        <p>侧栏点进「服务中心」，确认共享目录后点绿色的<b>「启动服务」</b>。顶部状态变成绿色「运行中」，地址栏出现 <code>http://ip:1688</code>。</p>
+        <ul>
+          <li>端口被占用会自动顺延，地址栏显示实际端口</li>
+          <li>关掉窗口服务不停——收进托盘继续运行</li>
+          <li>「打开共享目录」可直接在访达 / 资源管理器中查看文件</li>
+        </ul>
+      </div>
+      <div class="shot plain rv">
+        <img src="../assets/screenshot-service.png" alt="服务中心：端口、共享目录与启动服务按钮" width="1440" height="900">
+        <div class="cap">服务中心 —— 启动 / 停止服务、切换共享目录、查看运行日志</div>
+      </div>
+    </div>
+
+    <div class="center" style="margin-top:88px">
+      <p class="eyebrow" style="color:var(--blue)">第二步</p>
+      <h2>手机上，扫码或输地址。</h2>
+    </div>
+    <div class="bigstep">
+      <div class="bs-txt rv">
+        <div class="bs-no">2</div>
+        <h3>同一 Wi-Fi，零安装接入</h3>
+        <p>用手机相机扫电脑上的二维码，或在手机浏览器输入地址栏里的 <code>ip:1688</code>。接收端<b>不需要安装任何 App</b>。</p>
+        <ul>
+          <li>Android 也可安装 APK，作为独立节点参与互传</li>
+          <li>iPhone / iPad 用 Safari 打开即可</li>
+          <li>微信里打开会提示「用系统浏览器打开」，按提示走</li>
+        </ul>
+      </div>
+      <div class="shot plain rv">
+        <img src="../assets/screenshot-mobile.png" alt="手机浏览器打开的发送页" width="390" height="844" style="max-width:320px;margin:0 auto">
+        <div class="cap">手机浏览器：扫码即达的发送页（演示数据）</div>
+      </div>
+    </div>
+
+    <div class="center" style="margin-top:88px">
+      <p class="eyebrow" style="color:var(--blue)">第三步</p>
+      <h2>拖进来，就发出去。</h2>
+    </div>
+    <div class="bigstep">
+      <div class="bs-txt rv">
+        <div class="bs-no">3</div>
+        <h3>文件、文本、剪贴板都走一条时间线</h3>
+        <p>把文件拖进聊天区、在输入框粘贴文本，或在「周边设备」勾选目标直发。每一步都有进度、回执和可回看的记录。</p>
+        <ul>
+          <li>同名文件自动改名 <code>(1)</code>，绝不覆盖</li>
+          <li>多选设备依次投递，单台失败不影响其余</li>
+          <li>失败/取消保留草稿，重发只补失败的目标</li>
+        </ul>
+      </div>
+      <div class="shot rv">
+        <img src="../assets/screenshot-timeline.png" alt="时间线：消息与文件卡片" width="1064" height="729">
+        <div class="cap">时间线：消息、文件卡片与直发回执（演示数据）</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 界面导览 ============ -->
+<section class="lightgray" id="guide">
+  <div class="wrap center">
+    <p class="eyebrow" style="color:var(--blue)">界面导览</p>
+    <h2>桌面端，一图看懂。</h2>
+    <p class="sub mt-m" style="max-width:600px;margin:24px auto 0">五个常用区域，对应下面的编号说明。</p>
+
+    <div class="annot rv" style="margin-top:44px">
+      <img src="../assets/screenshot-desktop.png" alt="CC Flash 桌面端界面标注图" width="1440" height="900">
+      <span class="pin" style="left:6.1%;top:16%">1</span>
+      <span class="pin" style="left:56%;top:4%">2</span>
+      <span class="pin" style="left:19.2%;top:13%">3</span>
+      <span class="pin" style="left:63%;top:45%">4</span>
+      <span class="pin" style="left:63%;top:95%">5</span>
+    </div>
+
+    <div class="legend rv">
+      <div class="lg"><span class="n">1</span><div><h4>侧边导航</h4><p>「传输」主页面、「服务中心」启停服务、「CC设置」改主题/令牌/剪贴板，以及「介绍」页。</p></div></div>
+      <div class="lg"><span class="n">2</span><div><h4>顶栏</h4><p>运行状态、访问地址、复制地址、二维码与「在浏览器打开」——对方接入的入口都在这一行。</p></div></div>
+      <div class="lg"><span class="n">3</span><div><h4>周边设备栏</h4><p>同网段自动发现的设备；点选即直发目标，「多选」可同时勾选多台，支持手动 IP 探测。</p></div></div>
+      <div class="lg"><span class="n">4</span><div><h4>时间线</h4><p>消息、文件卡片、直发回执混排；图片点开即预览，右键/长按可复制、定位、删除。</p></div></div>
+      <div class="lg"><span class="n">5</span><div><h4>输入栏</h4><p>回车发送、拖入即传；「＋」面板提供文件 / 文件夹 / 文本 / 剪贴板四种投递方式。</p></div></div>
+      <div class="lg"><span class="n">＋</span><div><h4>文件抽屉</h4><p>顶栏文件夹图标打开共享文件列表：搜索、排序、多选批量删除，右键打开 / 分享 / 在文件夹中显示。</p></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 功能详解 ============ -->
+<section id="features">
+  <div class="wrap">
+    <div class="center">
+      <p class="eyebrow" style="color:var(--blue)">功能详解</p>
+      <h2>每个页面，都配得上一张图。</h2>
+    </div>
+    <div class="fgrid mt-l">
+      <div class="fcard rv">
+        <div class="media"><img src="../assets/screenshot-mobile-files.png" alt="手机文件页" width="390" height="844" style="max-width:250px"></div>
+        <div class="body"><h3>手机 · 文件页</h3><p>共享目录全量列表：搜索、多选、上传；平板横屏同样可点开单文件操作菜单。</p></div>
+      </div>
+      <div class="fcard rv">
+        <div class="media"><img src="../assets/screenshot-mobile-config.png" alt="手机设置页" width="390" height="844" style="max-width:250px"></div>
+        <div class="body"><h3>手机 · 设置页</h3><p>本机访问令牌（可开关、点按复制）、系统剪贴板同步、主题皮肤与关于/检查更新。</p></div>
+      </div>
+      <div class="fcard rv">
+        <div class="media"><img src="../assets/screenshot-settings.png" alt="桌面 CC设置" width="1440" height="900" style="max-width:520px"></div>
+        <div class="body"><h3>桌面 · CC设置</h3><p>开机自启、访问令牌、剪贴板同步、悬浮球开关、六套皮肤与亮暗模式，改完即刻生效。</p></div>
+      </div>
+      <div class="fcard rv">
+        <div class="media"><img src="../assets/screenshot-tour.png" alt="软件介绍页" width="1440" height="900" style="max-width:520px"></div>
+        <div class="body"><h3>介绍页</h3><p>侧栏「ⓘ 介绍」打开：功能卡片、三步上手、可靠性说明与常见问题，新人先看这页。</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section class="lightgray" id="faq">
+  <div class="wrap center">
+    <p class="eyebrow" style="color:var(--blue)">常见问题</p>
+    <h2>卡住了？先看这里。</h2>
+    <div class="faq rv">
+      <details open>
+        <summary>手机扫描码打不开，或页面一直转圈？</summary>
+        <div class="ans">依次检查：① 两台设备在<b>同一个 Wi-Fi</b>（访客网络常有 AP 隔离，设备互不可见）；② 电脑防火墙放行了 UDP 53318-53321 与 TCP 端口（默认 1688）；③ 地址栏里的 IP 是否为当前网络的（换过 Wi-Fi 后会变，重新扫码即可）。仍不行可在「附近设备」用<b>手动发送</b>直接输入 IP。</div>
+      </details>
+      <details>
+        <summary>在微信里点链接没反应 / 下载不了？</summary>
+        <div class="ans">微信内置浏览器限制下载与部分交互。页面顶部会提示「在浏览器打开」：点右上角 <b>···</b> →「在浏览器中打开」，或复制地址到 Safari / Chrome。建议把电脑地址存成书签。</div>
+      </details>
+      <details>
+        <summary>需要配对码（访问令牌）时，码在哪里？</summary>
+        <div class="ans">电脑端在「CC设置 → 访问令牌」查看/复制；手机 App 在「设置」页大号显示，点按即复制。开启后同网段所有设备首次访问都要输入一次，输错会按来源 IP 指数退避。公共 Wi-Fi 强烈建议开启。</div>
+      </details>
+      <details>
+        <summary>手机熄屏后就发现不了设备了？</summary>
+        <div class="ans">Android 请在系统设置里允许 CC Flash <b>忽略电池优化</b>，并保持前台服务通知存在（应用内首次启动会引导）。iOS 用 Safari 打开网页版时，切后台较久会被系统回收，回到页面会自动重连。</div>
+      </details>
+      <details>
+        <summary>共享剪贴板怎么用？会上传到网上吗？</summary>
+        <div class="ans">默认关闭。在「CC设置 / 手机设置」开启后，复制的文本会同步给<b>连接本机服务</b>的页面与设备——全程只在局域网内，不经过云。关闭时粘贴只填充输入框，不会写入共享槽；关闭瞬间还会自动清空已共享的内容。</div>
+      </details>
+      <details>
+        <summary>文件会一直留在共享目录里吗？</summary>
+        <div class="ans">共享目录就是你在「服务中心」指定的本地文件夹，文件归你所有、随时可删。删除会同步从各端列表消失；上传中断留下的半截文件会被自动清理，不会以完整文件名出现。</div>
+      </details>
+    </div>
+    <div class="ctas" style="margin-top:44px">
+      <a class="btn" href="https://github.com/bdpqlhk/CC-Flash/issues" target="_blank" rel="noopener">还有问题？提 Issue</a>
+      <a class="btn ghost" style="color:var(--blue);border-color:rgba(0,113,227,.4)" href="官网页面.html">返回官网首页</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="foot-in">
+    <div class="foot-links">
+      <a href="官网页面.html">官网首页</a>
+      <a href="#steps">三步上手</a>
+      <a href="#guide">界面导览</a>
+      <a href="https://github.com/bdpqlhk/CC-Flash" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/bdpqlhk/CC-Flash/releases" target="_blank" rel="noopener">下载</a>
+    </div>
+    <p class="foot-legal">CC Flash · 局域网高速文件互传工具 · 开源免费，基于 Tauri 2 + Rust + Vue 3 构建<br>
+      Copyright © 2026-Present 李航坤. Licensed under the MIT License. 本页截图中的数据均为演示内容。</p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var els = document.querySelectorAll('.rv');
+  if (!('IntersectionObserver' in window) || matchMedia('(prefers-reduced-motion: reduce)').matches){
+    els.forEach(function(e){ e.classList.add('in'); }); return;
+  }
+  var io = new IntersectionObserver(function(entries){
+    entries.forEach(function(en){ if(en.isIntersecting){ en.target.classList.add('in'); io.unobserve(en.target); } });
+  }, {threshold:.12, rootMargin:'0px 0px -6% 0px'});
+  els.forEach(function(e){ io.observe(e); });
+})();
+</script>
+</body>
+</html>

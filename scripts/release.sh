@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =====================================================================
-# CC-Flash · 一键发版脚本
+# CC Flash · 一键发版脚本
 #
 # 用法:
 #   ./scripts/release.sh <版本号> [提交信息]
@@ -10,7 +10,8 @@
 #
 # 流程:
 #   升版本(Cargo.toml 唯一来源, 自动刷新 Cargo.lock)
-#   → 提交全部改动 → 打 v* 标签 → 推送
+#   → 提交已暂存的内容和六个版本文件 → 打 v* 标签 → 推送
+#   其他文件仅取暂存版本；未暂存和未跟踪的内容不随发版提交。
 #   → 触发 GitHub Actions 自动构建 macOS/Windows/Android 并挂 Release
 #
 # 网络兜底: git 推送标签失败时自动改走 GitHub API 建 tag 引用(等效触发);
@@ -49,22 +50,18 @@ if [ -n "$remote_tag" ]; then
   # 重发必须重建 tag 才能重新触发 Actions: 已公开的 Release 绝不允许移动 tag。
   # fail-closed: 网络/权限/API 错误不能等同于"未公开"；只有明确读到 draft=true
   # 或确认 Release 不存在时才允许移动 tag。
-  draft_err="$(mktemp)"
-  if draft_state=$(gh release view "v$TAG_VERSION" --json isDraft -q .isDraft 2>"$draft_err"); then
-    if [ "$draft_state" = "false" ]; then
-      echo "✘ Release v$TAG_VERSION 已公开，拒绝删除/移动 tag（资产会与代码错位）"
-      rm -f "$draft_err"
+  if draft_state=$(gh release view "v$TAG_VERSION" --json isDraft -q .isDraft 2>&1); then
+    if [ "$draft_state" != "true" ]; then
+      echo "✘ Release v$TAG_VERSION 不是已确认的草稿，拒绝删除/移动 tag"
       exit 1
     fi
   else
-    if ! grep -qiE 'not found|404' "$draft_err"; then
+    if ! grep -qiE 'not found|404' <<< "$draft_state"; then
       echo "✘ 无法确认 Release v$TAG_VERSION 状态（网络/API/权限错误），拒绝移动 tag"
-      cat "$draft_err"
-      rm -f "$draft_err"
+      printf '%s\n' "$draft_state"
       exit 1
     fi
   fi
-  rm -f "$draft_err"
   FORCE_TAG=1
   echo "⚠ FORCE_REPUBLISH=1: 允许重发 v${TAG_VERSION}（稍后删除远端旧 tag）"
 fi
@@ -78,66 +75,54 @@ REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)
 [ -z "$REPO" ] && REPO=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
 echo "仓库: $REPO"
 
+version_files=(src-tauri/Cargo.toml src-tauri/Cargo.lock src/config.js
+               package.json package-lock.json src-tauri/tauri.conf.json)
+index=$(git rev-parse --git-path index)
+index="$(cd "$(dirname "$index")" && pwd)/$(basename "$index")"
+candidate="$index.lock"
+# 和 Git 使用同一把锁。提交成功前，用户的 index 始终不动。
+(set -C; : > "$candidate") || { echo "✘ 无法锁定 index，请检查其他 Git 操作"; exit 1; }
+VERSION_CHANGED=0
+COMMITTED=0
+restore_on_fail() {
+  local rc=$?
+  if [ "$COMMITTED" = 0 ]; then
+    if [ "$VERSION_CHANGED" = 1 ]; then
+      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" || rc=1
+    fi
+    rm -f -- "$candidate"
+  fi
+  return "$rc"
+}
+trap restore_on_fail EXIT
+cp -p -- "$index" "$candidate"
+export GIT_INDEX_FILE="$candidate"
+for f in "${version_files[@]}"; do
+  if [[ -L "${f%/*}" || ! -f "$f" || -L "$f" || "$(git ls-files -v -- "$f")" != "H $f" ]] ||
+     ! git diff-files --quiet -- "$f"; then
+    echo "✘ $f 必须是已跟踪且没有未暂存修改的普通文件；请先处理该文件"
+    exit 1
+  fi
+done
+
+# ---------- 1) 升版本 ----------
 CUR=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/[^0-9.]//g' || true)
 [ -n "$CUR" ] || { echo "✘ 无法从 Cargo.toml 读取版本号"; exit 1; }
-# 只拦"连 tag 都没变"的三段写法; 四段 tag(如 1.2.1.1)可以复用当前应用版本,
-# 但此时必须有代码改动可供提交(下面 staged 为空会中止), 避免打空标签。
 if [ "$TAG_VERSION" = "$CUR" ] && [ "${FORCE_REPUBLISH:-0}" != "1" ]; then
   echo "✘ 版本号未变化(仍是 $CUR), 请传新版本号；重发同一版本请设置 FORCE_REPUBLISH=1"
   exit 1
 fi
 echo "应用版本: $CUR → ${APP_VERSION}, tag: v$TAG_VERSION"
-
-# 失败回滚: 版本文件改完但尚未提交时出错(缺 cargo/hook 拒绝/网络中断), 恢复原版本,
-# 否则工作区停在"已改版未提交", 重跑会因"版本号未变化"直接退出, 发版流程卡死
-ORIG_VERSION="$CUR"
-VERSION_CHANGED=0
-COMMITTED=0
-STAGED=0
-LOCK_BAK_DIR="$(mktemp -d)"
-cp package-lock.json "$LOCK_BAK_DIR/package-lock.json" 2>/dev/null || true
-cp src-tauri/Cargo.lock "$LOCK_BAK_DIR/Cargo.lock" 2>/dev/null || true
-restore_on_fail() {
-  local rc=$?
-  if [ "$rc" -ne 0 ] && [ "$VERSION_CHANGED" = "1" ] && [ "$COMMITTED" = "0" ]; then
-    echo "↩ 发版中断, 回滚版本文件到 $ORIG_VERSION"
-    sed -i.bak "s/^version = \".*\"/version = \"$ORIG_VERSION\"/" src-tauri/Cargo.toml && rm -f src-tauri/Cargo.toml.bak
-    sed -i.bak "s/APP_VERSION_FALLBACK = \".*\"/APP_VERSION_FALLBACK = \"$ORIG_VERSION\"/" src/config.js && rm -f src/config.js.bak
-    sed -i.bak "s/\"version\": \".*\"/\"version\": \"$ORIG_VERSION\"/" package.json && rm -f package.json.bak
-    if [ -f "$LOCK_BAK_DIR/package-lock.json" ]; then cp "$LOCK_BAK_DIR/package-lock.json" package-lock.json; fi
-    if [ -f "$LOCK_BAK_DIR/Cargo.lock" ]; then cp "$LOCK_BAK_DIR/Cargo.lock" src-tauri/Cargo.lock; fi
-    if [ -n "${OLD_VCODE:-}" ]; then
-      node -e "const fs=require('fs');const f='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(f,'utf8'));j.bundle=j.bundle||{};j.bundle.android=Object.assign({},j.bundle.android,{versionCode:Number(process.argv[1])});fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$OLD_VCODE" || true
-    fi
-    if [ -n "${OLD_BVER:-}" ]; then
-      node -e "const fs=require('fs');const f='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(f,'utf8'));j.bundle=j.bundle||{};j.bundle.macOS=Object.assign({},j.bundle.macOS,{bundleVersion:process.argv[1]});fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$OLD_BVER" || true
-    fi
-  fi
-  # 版本文件已回写原值但 index 还是 add -A 后的暂存态: 撤暂存, 防止后续
-  # 手动 git commit 把半套版本改动(或守卫漏网文件)提交进 Public 仓库
-  if [ "$STAGED" = "1" ] && [ "$COMMITTED" = "0" ]; then
-    git reset -q HEAD 2>/dev/null || true
-  fi
-  rm -rf "$LOCK_BAK_DIR" 2>/dev/null || true
-  return $rc
-}
-trap restore_on_fail EXIT
-
-# ---------- 1) 升版本 ----------
-OLD_VCODE=$(node -e "try{const j=require('./src-tauri/tauri.conf.json');console.log(j.bundle&&j.bundle.android&&j.bundle.android.versionCode||'')}catch(e){}" 2>/dev/null || true)
-OLD_BVER=$(node -e "try{const j=require('./src-tauri/tauri.conf.json');console.log(j.bundle&&j.bundle.macOS&&j.bundle.macOS.bundleVersion||'')}catch(e){}" 2>/dev/null || true)
 # 一旦开始改版本文件, 后续任何失败(缺 cargo/hook 拒绝/网络中断)都由 trap 回滚
 VERSION_CHANGED=1
-# -i.bak 双平台兼容(macOS BSD sed 需后缀参数, GNU sed 同样接受)
-sed -i.bak "s/^version = \".*\"/version = \"$APP_VERSION\"/" src-tauri/Cargo.toml
-rm -f src-tauri/Cargo.toml.bak
+# 只改 [package] 段: 未来出现 [workspace.package].version 或多行依赖版本时,
+# 行首全局替换会把依赖版本一起改成应用版本。
+perl -pi -e 'if (/^\[package\]/ .. /^\[(?!package\])/){s/^version = ".*"/version = "'"$APP_VERSION"'"/}' src-tauri/Cargo.toml
 # 同步前端兜底版本与 package.json —— APP_VERSION_FALLBACK 与 Cargo.toml 脱同步会
 # 让更新检查在 invoke 未返回时拿 1.0.0 参与比较, 误弹"发现新版本"
-sed -i.bak "s/APP_VERSION_FALLBACK = \".*\"/APP_VERSION_FALLBACK = \"$APP_VERSION\"/" src/config.js
-rm -f src/config.js.bak
-# package.json 仅一处 "version"(无 dependencies 内嵌同名字段), 全局替换安全且 BSD/GNU sed 通用
-sed -i.bak "s/\"version\": \".*\"/\"version\": \"$APP_VERSION\"/" package.json
-rm -f package.json.bak
+perl -pi -e "s/APP_VERSION_FALLBACK = \".*\"/APP_VERSION_FALLBACK = \"$APP_VERSION\"/" src/config.js
+# 只同步根版本，不改用户暂存的其他字段。
+node -e "const fs=require('fs'),f='package.json',j=JSON.parse(fs.readFileSync(f));j.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$APP_VERSION"
 # Android versionCode: 四段迭代(z 段)必须递增, 否则系统/市场把新包当同版本拒绝覆盖。
 # 映射 major*1e7 + minor*1e5 + patch*1e2 + build, 上限 2.1e9。
 IFS=. read -r vM vN vP vB <<< "$VERSION"
@@ -159,34 +144,26 @@ NEW_VCODE=$((10#$vM * 10000000 + 10#$vN * 100000 + 10#$vP * 100 + 10#$vB))
 BUNDLE_VER="$vM.$vN.$((10#$vP * 100 + 10#$vB))"
 node -e "const fs=require('fs');const f='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(f,'utf8'));j.bundle=j.bundle||{};j.bundle.android=Object.assign({},j.bundle.android,{versionCode:Number(process.argv[1])});j.bundle.macOS=Object.assign({},j.bundle.macOS,{bundleVersion:process.argv[2]});fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$NEW_VCODE" "$BUNDLE_VER"
 # 同步 package-lock 根 version(两处): 勿用全局 sed(lock 里有几千行依赖 version 字段)
-npm install --package-lock-only >/dev/null 2>&1 || echo "⚠ package-lock 同步失败(不阻断发版, CI 用 npm ci 严格校验 lock, 不同步会整链报红)"
+node -e "const fs=require('fs'),f='package-lock.json',j=JSON.parse(fs.readFileSync(f));j.version=j.packages[''].version=process.argv[1];fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')" "$APP_VERSION"
 cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 >/dev/null  # 刷新 Cargo.lock
 echo "Cargo.toml → $(grep -m1 '^version' src-tauri/Cargo.toml)"
 echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 
 # ---------- 2) 提交 ----------
 [ -z "$MSG" ] && MSG="release: v$VERSION"
-# 未跟踪清单必须在 git add -A 之前取: add 之后 ls-files --others 必为空
-untracked=$(git ls-files --others --exclude-standard)
-if [ -n "$untracked" ]; then
-  echo "⚠ 以下未跟踪文件将一并提交:"
-  echo "$untracked" | sed 's/^/    /'
-fi
-git add -A
-STAGED=1
-# 私钥守卫: 仓库为 Public, keystore 入库即泄露(任何人可签冒名更新包)。
-# 先把清单落到变量再 grep(不带 -q): grep -q 命中大列表开头即关管道,
-# git diff 吃 SIGPIPE 以 141 退出, pipefail 下整条 if 为假 —— 守卫恰好在
-# "发版夹带大量改动+私钥"这种该触发的场景被绕过(已实测复现)
-staged_files=$(git diff --cached --name-only)
+git add -- "${version_files[@]}"
+# 按 NUL 分隔扫描目标路径，不把删除或改名前的旧路径当作待发布文件。
 KEY_NAME_RE='\.(keystore|jks|p12|mobileprovision|b64|p8|key|cer|der|pfx|pem|ppk|gpg|jceks|bks|p7b|p7c)$|(^|/)\.env($|\.)|(^|/)key\.properties$|(^|/)keystore\.properties$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.netrc$|(^|/)\.npmrc$|(^|/)credentials$'
-if echo "$staged_files" | grep -iE "$KEY_NAME_RE" >/dev/null; then
-  echo "✘ 暂存区含签名私钥/环境密钥文件, 已中止(请移出仓库目录后重试)"
-  echo "$staged_files" | grep -iE "$KEY_NAME_RE"
-  # 命中即撤暂存: 否则文件仍在 index, 后续误执行 git commit 会把私钥提交进 Public 仓库
-  git reset -q HEAD 2>/dev/null || true
-  exit 1
-fi
+staged_paths() { git diff --cached --no-renames --diff-filter=d --name-only -z; }
+staged_paths | (
+  shopt -s nocasematch
+  while IFS= read -r -d '' f; do
+    if [[ "$f" =~ $KEY_NAME_RE ]]; then
+      printf '✘ 暂存区含敏感文件 %q，请检查暂存内容\n' "$f" >&2
+      exit 1
+    fi
+  done
+)
 # 私钥内容守卫: 改扩展名(如把 keystore 命名成 .txt)可绕过上面的文件名检查。
 # 在暂存区内容里直接扫 PEM 私钥头(仓库为 Public, 一旦推上去即泄露)
 # 模式写成字符类而非 ".*": 本文件自身就含这行守卫文本, 用 .* 会把 release.sh
@@ -194,32 +171,30 @@ fi
 # ENCRYPTED 等全部标准 PEM 头, 且不会匹配到本行字面量。
 # LS0tLS1CRUdJ[T]i 是 base64("-----BEGIN") 的字面量(类括号防本文件自匹配):
 # base64 包裹的 PEM 私钥不会出现明文头, 但其编码必然包含这段前缀
-if git grep --cached -IlE 'BEGIN [A-Z ]*PRIVATE KEY|LS0tLS1CRUdJ[T]i' >/dev/null 2>&1; then
-  echo "✘ 暂存文件内容含私钥(PEM/base64 PEM), 已中止:"
-  git grep --cached -IlE 'BEGIN [A-Z ]*PRIVATE KEY|LS0tLS1CRUdJ[T]i' || true
-  git reset -q HEAD 2>/dev/null || true
+if git grep --cached -IlE 'BEGIN [A-Z ]*PRIVATE KEY|LS0tLS1CRUdJ[T]i'; then
+  echo "✘ 暂存文件内容含私钥(PEM/base64 PEM), 已中止"
   exit 1
+else
+  rc=$?
+  [ "$rc" = 1 ] || exit "$rc"
 fi
 # 二进制 keystore 守卫: JKS 魔数 FE ED FE ED / PKCS12 DER 30 82 / base64 证书 MII
 # (git grep -I 会跳过二进制, 旧守卫对改名 keystore / base64 .b64 完全无效)
 # 读取前几个字节必然让 git show 收到 SIGPIPE; pipefail 下会把整个发版误判为失败,
 # 这里临时关闭 pipefail, 循环结束再恢复。
-set +o pipefail
-while IFS= read -r f; do
-  [ -z "$f" ] && continue
-  magic=$(git show ":$f" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
+staged_paths | while IFS= read -r -d '' f; do
+  set +o pipefail
+  magic=$(git show ":0:$f" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
   case "$magic" in
     feedfeed|3082*)
       echo "✘ 暂存文件 $f 是二进制 keystore/证书(PKCS12/JKS 魔数), 已中止"
-      git reset -q HEAD 2>/dev/null || true
       exit 1
       ;;
   esac
-  first=$(git show ":$f" 2>/dev/null | head -c 8)
+  first=$(git show ":0:$f" 2>/dev/null | head -c 8)
   case "$first" in
     MII*)
       echo "✘ 暂存文件 $f 以 MII 开头, 疑似 base64 证书/keystore, 已中止"
-      git reset -q HEAD 2>/dev/null || true
       exit 1
       ;;
   esac
@@ -227,7 +202,7 @@ while IFS= read -r f; do
   # 都匹配不到。取前 8 个 base64 字符解码, 检查 FEEDFEED 魔数。
   # 暂存区含 PNG/ICO 等二进制文件: 必须用 C locale 逐字节处理, 否则 macOS 的
   # tr 会在非 UTF-8 字节上报 "Illegal byte sequence" 并中止整个发版(已实测触发)。
-  head_b64=$(git show ":$f" 2>/dev/null | sed '/^[[:space:]]*#/d' | head -c 8192 | LC_ALL=C tr -d ' \t\r\n')
+  head_b64=$(git show ":0:$f" 2>/dev/null | LC_ALL=C sed '/^[[:space:]]*#/d' | head -c 8192 | LC_ALL=C tr -d ' \t\r\n')
   if [ "${#head_b64}" -ge 512 ]; then
     case "$head_b64" in
       *[!A-Za-z0-9+/=]*) ;;
@@ -236,17 +211,13 @@ while IFS= read -r f; do
         case "$b64magic" in
           feedfeed)
             echo "✘ 暂存文件 $f 是 base64 编码的 JKS keystore, 已中止"
-            git reset -q HEAD 2>/dev/null || true
             exit 1
             ;;
         esac
         ;;
     esac
   fi
-done <<< "$staged_files"
-set -o pipefail
-# 发版提交会带走全部改动(git add -A): 明示数量, 避免"一锅端"夹带
-echo "暂存文件: $(echo "$staged_files" | grep -c . || true) 个"
+done
 # 注意: workflow 改动必须经由本脚本提交进 tag —— 手打 tag 会用旧版工作流构建
 if git diff --cached --quiet; then
   echo "⚠ 暂无改动可提交(版本号与当前一致且工作树干净, FORCE 也无法凭空造 commit)"
@@ -264,6 +235,9 @@ if ! git commit -m "$MSG"; then
   exit 1
 fi
 COMMITTED=1   # 已提交: 后续失败不再回滚版本文件(否则工作区与 HEAD 不一致)
+mv -f -- "$candidate" "$index" || { echo "✘ 提交已创建，无法安装 index；已保留 $candidate"; exit 1; }
+export GIT_INDEX_FILE="$index"
+trap - EXIT
 
 # ---------- 3) 打标签 ----------
 git tag -d "v$TAG_VERSION" >/dev/null 2>&1 || true   # 清理同名本地标签(重发场景; 不存在属正常)

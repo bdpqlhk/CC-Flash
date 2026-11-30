@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 常见问题 FAQ
+    url: https://github.com/bdpqlhk/CC-Flash/blob/main/docs/FAQ.md
+    about: 安装、连接、构建、平台差异等常见问题
+  - name: 使用说明 / 图文教程
+    url: https://github.com/bdpqlhk/CC-Flash/blob/main/docs/site/软件使用说明.html
+    about: 提问前先看图文使用说明，多数连接问题能在这里解决
+  - name: 安全漏洞私下报告
+    url: https://github.com/bdpqlhk/CC-Flash/security/advisories/new
+    about: 请勿公开开 Issue 报告安全漏洞

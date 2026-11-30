@@ -22,7 +22,7 @@ import noSignalImg from "./assets/no-signal.webp";
 // 可调参数集中管理(轮询/阈值/路径/文案等)
 import {
   API, APP_VERSION_FALLBACK, AVATAR_POOL, BLOB_REVOKE_MS, COPIED_RESET_MS, CONTROL_RETRY_MS,
-  CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
+  CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FEEDBACK_URL, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
   NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, PAGE_SIZE, POLL_CHAT_MS,
   PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS, RELEASES_PAGE,
   THEME_MIGRATE, TIP_COPY_URL, TIP_QR, TIP_SHARE, TOAST_MS, UPDATE_CHECK_DELAY_MS,
@@ -30,6 +30,12 @@ import {
 } from "./config";
 import { fetchLatestRelease, isNewer } from "./update";
 import { createPetActivityTracker } from "./pet-activity";
+import { checkedCommand, optIntoLan } from "./service-control.js";
+import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute } from "./acquisition.js";
+import { downloadBlob } from "./browser-download.js";
+import { createShareTicketCache } from "./share-ticket-cache.js";
+import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
+import { checkCancellation, interruptUpload } from "./cancellation.js";
 import { readText as readClipboardText, readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
@@ -143,17 +149,23 @@ const apiBase = computed(() => {
 });
 /* 移动 App: 本机服务启动后自动连回环地址 */
 const mobileBootFailed = ref(false);
+const mobileStopped = ref(false);
+const mobileControlBusy = ref(false);
+let bootGeneration = 0;
 function isLocalAddr(addr) { return /^127\.0\.0\.1:\d+$/.test(String(addr || "")); }
 async function initMobileLocal() {
-  if (!mobileShell) return;
+  if (!mobileShell || mobileStopped.value) return false;
+  const probe = ++bootGeneration;
   mobileBootFailed.value = false;
   serverAddr.value = "";
   // 旧版本可能存过"连接电脑"地址; 现在移动壳只跑本机节点, 启动时清掉遗留值。
   try { localStorage.removeItem("wft-server-addr"); } catch (e) {}
   saveTextPref("server-addr", "");
   for (let i = 0; i < 30; i++) {
+    if (probe !== bootGeneration) return false;
     try {
-      const d = await tauriInvoke("control_status_cmd");
+      const d = await invokeWithTimeout("control_status_cmd", {}, 2500);
+      if (probe !== bootGeneration) return false;
       if (d && d.running && d.port) {
         const addr = `127.0.0.1:${d.port}`;
         serverAddr.value = addr;
@@ -161,36 +173,52 @@ async function initMobileLocal() {
         // 同机其他 App 没有这条通道(拿不到码)。
         if (typeof d.pin === "string" && d.pin) accessPin.value = d.pin;
         mobileBootFailed.value = false;
+        running.value = true;
         refreshStatus(); loadFiles(); loadChat(); connectWs();
-        return;
+        return true;
       }
     } catch (e) {}
     await new Promise((r) => setTimeout(r, 500));
   }
+  if (probe !== bootGeneration) return false;
   mobileBootFailed.value = true;
   showToast("本地服务启动失败，请点「重新启动本机服务」", "error");
-}
-/* 启动门重试: 先显式拉起本机服务(移动端命令已放开), 再轮询就绪状态 */
-async function retryMobileBoot() {
-  if (!mobileShell) return;
-  mobileBootFailed.value = false;
-  try { await tauriInvoke("control_start_cmd"); } catch (e) {}
-  await initMobileLocal();
+  return false;
 }
 function retryMobileLocal() {
-  if (!mobileShell) return;
+  if (!mobileShell || mobileControlBusy.value) return;
   resetSessionState();
-  serverAddr.value = "";
-  retryMobileBoot();
+  startMobileService();
 }
-/* 重启本机服务(局域网开关/端口变更后需要重绑监听) */
-async function restartMobileService() {
-  if (!mobileShell) return;
-  showToast("正在重启本机服务…");
-  try { await tauriInvoke("control_stop_cmd"); } catch (e) {}
-  try { await tauriInvoke("control_start_cmd"); } catch (e) {}
-  await initMobileLocal();
+async function controlMobile(action) {
+  if (!mobileShell || mobileControlBusy.value) return false;
+  mobileControlBusy.value = true;
+  ++bootGeneration;
+  try {
+    if (action !== "start") {
+      await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止本机服务失败");
+      running.value = false;
+    }
+    serverAddr.value = "";
+    offline.value = false;
+    mobileBootFailed.value = false;
+    mobileStopped.value = action === "stop";
+    if (mobileStopped.value) return true;
+    await checkedCommand(tauriInvoke, "control_start_cmd", {}, "启动本机服务失败");
+    if (!await initMobileLocal()) return false;
+    showToast(action === "restart" ? "本机服务已重启" : "本机服务已启动");
+    return true;
+  } catch (e) {
+    if (!serverAddr.value) mobileBootFailed.value = true;
+    showToast(e?.message || String(e), "error");
+    return false;
+  } finally {
+    mobileControlBusy.value = false;
+  }
 }
+const stopMobileService = () => controlMobile("stop");
+const startMobileService = () => controlMobile("start");
+const restartMobileService = () => controlMobile("restart");
 /* 会话级缓存全部重置: 本机服务重启/断线重连后不得把旧会话数据带进新连接 */
 let sessionEpoch = 0;   // 每次会话重置/断线重连自增: 旧请求的迟到响应直接丢弃
 function resetSessionState() {
@@ -202,17 +230,19 @@ function resetSessionState() {
   // 屏幕常亮/保活也不会释放。必须明确告知用户 —— 静默清空会被误认为"已传完"。
   const abortedUploads = uploads.value.filter(u => u.status === "uploading" || u.status === "waiting").length;
   for (const u of uploads.value) {
-    try { u.xhr?.abort?.(); } catch (e) {}
+    if (u.xhr) interruptUpload(u);
     u.file = null; u.xhr = null;
   }
-  if (abortedUploads) showToast(`连接已切换，${abortedUploads} 个未完成的上传已取消`, "error");
+  if (abortedUploads) showToast("连接已切换，上传已停止；已开始的上传请核对回执", "error");
   closePreview();
-  uploads.value = [];
+  uploads.value = uploads.value.filter(u => u.status === "unknown");
   updateWakeLock().catch(() => {});   // 清空上传后释放屏幕常亮/静音保活
   remoteFiles.value = [];
   fileEvents.value = [];
+  filesTruncated.value = false;
   peers.value = [];
-  sendTarget.value = null;
+  // Keep the intended recipient of any retained draft; rediscovery must
+  // verify it again. Resetting to [] here would redirect Retry to the room.
   directReceipts.value = [];
   selected.value = new Set();
   knownFileNames = null;
@@ -239,6 +269,23 @@ function resetSessionState() {
   saveTextPref("access-pin", "");
 }
 function tauriInvoke(cmd, args) { return invoke(cmd, args || {}); }
+/* 带超时的 IPC: control_status_cmd 内部会 statvfs 共享目录，休眠外接盘/SMB
+   挂死时 invoke 永不返回，refreshStatus 的 statusRefreshing 会永久卡住
+   (之后每 2.5s 轮询都首行 return)。所有"状态类"invoke 统一走这里。 */
+function invokeWithTimeout(cmd, args, ms = 5000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("IPC_TIMEOUT"));
+    }, ms);
+    tauriInvoke(cmd, args).then(
+      (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); },
+      (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); },
+    );
+  });
+}
 
 /* ---------- 访问码(可选; 电脑端 CC设置 开启后, 局域网网页端需输入一次) ---------- */
 const accessPin = ref((() => { try { return localStorage.getItem(LS.pin) || ""; } catch (e) { return ""; } })());
@@ -545,6 +592,7 @@ function setMobileTab(tab) {
   deviceInlineOpen.value = tab === "devices";
   fileSheetOpen.value = tab === "files";
   setView("transfer");
+  if (tab === "files") nextTick(() => prefetchPageTickets());
 }
 const nickOpen = ref(false);          // 昵称设置弹框
 const nickDraft = ref("");            // 弹框草稿: 取消时丢弃, 不污染全局昵称
@@ -556,10 +604,16 @@ const atBottom = ref(true);           // 时间线是否贴底
 const jumpCount = ref(0);             // 上翻期间的新消息数
 /* ---------- 消息工作台: 目标设备(本机共享 / 直发) ---------- */
 const sendTargets = ref([]);          // [] = 本机共享; 单选或多选设备(直发)
+const routeRevision = ref(0);
+// Discovery reconciles sendTargets directly; only a new routing decision invalidates a batch.
+function setSendTargets(targets) {
+  routeRevision.value++;
+  sendTargets.value = targets;
+}
 const multiSelectMode = ref(false);   // 附近设备多选模式: 点卡片只切换选中, 不弹发送面板
 const sendTarget = computed({         // 兼容既有单目标逻辑: 返回第一个选中设备
   get: () => sendTargets.value[0] || null,
-  set: (p) => { sendTargets.value = p ? [p] : []; },
+  set: (p) => { setSendTargets(p ? [p] : []); },
 });
 function isPeerSelected(p) { return !!p && sendTargets.value.some((t) => t.id === p.id); }
 function pickPeer(p) {
@@ -570,13 +624,13 @@ function pickPeer(p) {
   const next = exists
     ? sendTargets.value.filter((t) => t.id !== p.id)
     : [...sendTargets.value, p];
-  sendTargets.value = next;
+  setSendTargets(next);
 }
 function toggleMultiSelect() {
   if (multiSelectMode.value) {
     // 取消多选: 退出选择态并清空已勾选目标, 避免"完成"语义下静默丢选择
     multiSelectMode.value = false;
-    sendTargets.value = [];
+    setSendTargets([]);
     showToast("已取消多选");
     return;
   }
@@ -586,15 +640,74 @@ const historyOpen = ref(false);        // 传输历史弹框(入口在本机身�
 // 窄屏设备面板: 复用宽屏设备栏的同一套内容, 竖屏整页展开(不是弹框)
 const deviceInlineOpen = ref(false);
 const directReceipts = ref([]);       // 直发回执只留本机时间线
+const pendingPeerOutcomes = ref([]);
 const TRANSFER_HISTORY_KEY = "wft-transfer-history";
+/* 本机稳定发送方 id: 仅用于判断消息归属(同昵称多设备/改昵称不再错位)。
+   非安全上下文(局域网 http)没有 crypto.randomUUID, 用时间戳+随机数兜底。 */
+const SENDER_ID_KEY = "wft-sender-id";
+const mySenderId = ref((() => {
+  try {
+    let v = localStorage.getItem(SENDER_ID_KEY);
+    if (!v) {
+      v = "s-" + (crypto.randomUUID
+        ? crypto.randomUUID()
+        : Date.now().toString(36) + Math.random().toString(36).slice(2));
+      localStorage.setItem(SENDER_ID_KEY, v);
+    }
+    return v;
+  } catch (e) {
+    return "s-session-" + Math.random().toString(36).slice(2);
+  }
+})());
+// WKWebView 的 localStorage 可能不落盘: 桌面/移动壳以 Rust pref 为准,
+// 两窗首启也不会各自生成不同 id 并导致自己的历史消息翻到左侧。
+if (isDesktop) {
+  tauriInvoke("load_text_pref_cmd", { key: "sender-id" })
+    .then((d) => {
+      const v = d && d.ok ? d.value : null;
+      if (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v)) {
+        mySenderId.value = v;
+        try { localStorage.setItem(SENDER_ID_KEY, v); } catch (e) {}
+      } else {
+        tauriInvoke("save_text_pref_cmd", { key: "sender-id", value: mySenderId.value }).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
 const transferHistory = ref((() => {
   try {
     const saved = JSON.parse(localStorage.getItem(TRANSFER_HISTORY_KEY) || "[]");
     return Array.isArray(saved) ? saved.slice(0, 120) : [];
   } catch (e) { return []; }
 })());
+let transferHistorySaveTimer = null;
+let transferHistoryDirty = false;
 function saveTransferHistory() {
-  try { localStorage.setItem(TRANSFER_HISTORY_KEY, JSON.stringify(transferHistory.value)); } catch (e) {}
+  transferHistoryDirty = true;
+  const json = JSON.stringify(transferHistory.value);
+  try { localStorage.setItem(TRANSFER_HISTORY_KEY, json); } catch (e) {}
+  // WKWebView localStorage 可能不落盘: 桌面/移动壳额外写 Rust 文件。
+  // 批量直发会逐文件触发, 300ms 合并写避免 N 次主线程 fsync。
+  if (isDesktop) {
+    clearTimeout(transferHistorySaveTimer);
+    transferHistorySaveTimer = setTimeout(() => {
+      tauriInvoke("save_transfer_history_cmd", { json }).catch(() => {});
+    }, 300);
+  }
+}
+// 启动回读 Rust 侧历史(桌面/移动壳); 浏览器端继续用 localStorage
+if (isDesktop) {
+  tauriInvoke("load_transfer_history_cmd")
+    .then((d) => {
+      if (!d || !d.ok || !d.value) return;
+      if (transferHistoryDirty) return;   // 启动后已产生新记录/清空, 迟到的旧文件不覆盖
+      let arr;
+      try { arr = JSON.parse(d.value); } catch (e) { return; }
+      if (Array.isArray(arr) && arr.length && arr.length >= transferHistory.value.length) {
+        transferHistory.value = arr.slice(0, 120);
+      }
+    })
+    .catch(() => {});
 }
 const historyQuery = ref("");
 const historyPeer = ref(null);   // 从某台设备的身份卡进入时, 只看与它的记录
@@ -628,18 +741,21 @@ async function clearTransferHistory() {
   historyQuery.value = "";
   historyPeer.value = null;
   saveTransferHistory();
+  // 清空完成即收起历史弹框: 留着一个空列表会让用户以为"点了没反应"
+  historyOpen.value = false;
   showToast("传输历史已清空");
 }
 // 关闭弹框时清掉搜索词: 下次打开默认看全量, 避免"只看到几条"的错觉
 watch(historyOpen, (v) => { if (!v) { historyQuery.value = ""; historyPeer.value = null; } });
-function recordTransfer(p, kind, name) {
+function recordTransfer(p, kind, name, size) {
   if (!p) return;
   transferHistory.value = [{
     id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
     targetId: p.id || p.ip || "",
     targetName: p.nickname || p.ip || "设备",
     kind,
-    name: clampChars(String(name || ""), 80),
+    name: kind === "file" ? name : clampChars(String(name || ""), 80),
+    ...(kind === "file" ? { size } : {}),
     at: Date.now() / 1000,
   }, ...transferHistory.value].slice(0, 120);
   saveTransferHistory();
@@ -666,12 +782,12 @@ const showDeviceRail = computed(() => {
 const targetLabel = computed(() => {
   const ts = sendTargets.value;
   if (!ts.length) return "本机共享";
-  if (ts.length === 1) return ts[0].nickname || "设备";
+  if (ts.length === 1) return (ts[0].nickname || "设备") + (peerAvailable(ts[0]) ? "" : "（不可用）");
   return `${ts[0].nickname || "设备"} 等 ${ts.length} 台`;
 });
 function selectSendTarget(p) {
   if (!p) {
-    sendTargets.value = [];
+    setSendTargets([]);
     deviceInlineOpen.value = false;
     return;
   }
@@ -679,12 +795,12 @@ function selectSendTarget(p) {
     showToast("设备地址不可用，请刷新设备列表", "error");
     return;
   }
-  sendTargets.value = [p];
+  setSendTargets([p]);
   deviceInlineOpen.value = false;   // 选完收起面板
   // 选中即生效: 输入栏/拖文件直接直发, 不再自动弹出「发送到设备」面板;
   // 面板只保留给顶部/更多菜单里的「手动发送」入口。
 }
-function clearSendTarget() { sendTargets.value = []; }
+function clearSendTarget() { setSendTargets([]); }
 function addReceipt(text, ok = true) {
   directReceipts.value.push({ id: ++directReceiptSeq, ts: Date.now() / 1000, text, ok });
   if (directReceipts.value.length > 40) directReceipts.value.splice(0, directReceipts.value.length - 40);
@@ -733,7 +849,11 @@ function toggleFilePanel() {
     fileSheetOpen.value = next;
     if (next) deviceInlineOpen.value = false;
   } else drawerCollapsed.value = !drawerCollapsed.value;
-  if (filePanelVisible()) { fileDot.value = false; blurMobileKeyboard(); }
+  if (filePanelVisible()) {
+    fileDot.value = false;
+    blurMobileKeyboard();
+    nextTick(() => prefetchPageTickets());
+  }
 }
 function openFilePanel() {
   markFileHintSeen();
@@ -745,6 +865,7 @@ function openFilePanel() {
   } else drawerCollapsed.value = false;
   fileDot.value = false;
   blurMobileKeyboard();
+  nextTick(() => prefetchPageTickets());
 }
 /* 设备入口/文件页互斥: 两个都是整页覆盖时不能同时展开 */
 function toggleDeviceInline() {
@@ -975,7 +1096,7 @@ const lanActive = ref(true);
 const port = ref(0);
 const lanIp = ref("--");
 const logs = ref([]);
-const portInput = ref(DEFAULT_PORT);
+const portInput = ref(String(DEFAULT_PORT));
 const portDirty = ref(false);   // 用户手动改过端口: 停止状态下轮询不再回写, 防"打完字点开处被旧值冲掉"
 const shareInput = ref("");
 const shareDirty = ref(false);   // 用户手动改过目录: 状态轮询不得回写旧值
@@ -987,7 +1108,7 @@ async function refreshControl() {
       // 只有真实桌面走本机 invoke; 移动壳与浏览器都经 HTTP 拉电脑的状态
       // (壳内 invoke 拿到的是手机本机状态, 恒"已停止"——客户端模式的关键修正)
       const d = isRealDesktop
-        ? await tauriInvoke("control_status_cmd")
+        ? await invokeWithTimeout("control_status_cmd", {}, 5000)
         : await (await apiFetch(apiBase.value + API.info)).json();
       running.value = d.running;
       port.value = d.port;
@@ -1057,7 +1178,7 @@ async function applyShareDir(path) {
     });
     if (!yes) return { ok: false, cancelled: true };
     try {
-      await tauriInvoke("control_stop_cmd");
+      await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止服务失败");
     } catch (e) {
       return { ok: false, error: "停止服务失败，共享目录未修改" };
     }
@@ -1154,7 +1275,7 @@ async function pickShareDir() {
       shareInput.value = sel;
       shareDirty.value = false;
       // 运行中切换已由 applyShareDir 重启并提示, 这里只补静默停服场景的文案
-      if (!d.restarted) showToast("共享目录已更新，下次启动服务生效");
+      if (d.restarted === undefined) showToast("共享目录已更新，下次启动服务生效");
     } else if (!d.cancelled) {
       showToast(d.error || "设置失败", "error");
     }
@@ -1187,7 +1308,9 @@ function markFileViewed(name) {
 function isFileViewed(name) { return !!name && viewedFiles.value.has(name); }
 function isExecutableFile(name) {
   const ext = String(name || "").split(".").pop().toLowerCase();
-  return ["exe","com","bat","cmd","msi","scr","cpl","msc","ps1","vbs","vbe","js","jse","wsf","wsh","hta","lnk","url","reg","command","app","workflow","scpt","osascript","terminal","sh","bash","zsh","fish","py","pyw","pl","rb","jar","pkg","mpkg","dmg","appx","msix","deb","rpm","desktop","appimage","run","bin","html","htm","shtml","svg","xml","webloc","mhtml","mht"].includes(ext);
+  // 与服务端 is_executable_name 同清单 [同步: server.rs is_executable_name]:
+  // 含宏文档/镜像/CHM/RTF 等双击即有风险的类型, 命中后改走「定位到文件夹」
+  return ["exe","com","bat","cmd","msi","scr","cpl","msc","ps1","vbs","vbe","js","jse","wsf","wsh","hta","lnk","url","reg","command","app","workflow","scpt","osascript","terminal","sh","bash","zsh","fish","py","pyw","pl","rb","jar","pkg","mpkg","dmg","appx","msix","deb","rpm","desktop","appimage","run","bin","html","htm","shtml","svg","xml","webloc","mhtml","mht","docm","dotm","xlsm","xltm","xlam","pptm","potm","ppam","sldm","iso","vhd","vhdx","img","chm","rtf","settingcontent-ms","appref-ms","diagcab","inf","scf","jnlp"].includes(ext);
 }
 function openFile(name) {
   if (!isRealDesktop) return;   // Android/iOS 无系统程序打开能力, 走下载路径
@@ -1217,7 +1340,7 @@ function copyFileToClipboard(name) {
 async function stopServer() {
   if (!isRealDesktop) return;
   try {
-    await tauriInvoke("control_stop_cmd");
+    await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止服务失败");
     running.value = false;
     showToast("服务已停止");
   } catch (e) {
@@ -1231,6 +1354,8 @@ function rowDblClick(e, f) {
   if (e.target.closest("button, label, .tx-thumb")) return;
   if (isRealDesktop) openFile(f.name);
 }
+/* 问题反馈: 跳第三方收集表单(地址集中配置在 config.js FEEDBACK_URL, 桌面走系统浏览器) */
+function openFeedback() { openExternal(FEEDBACK_URL); }
 function openBrowser() {
   if (!running.value) { showToast("服务未启动", "error"); return; }
   // 安全模式只监听回环: 用局域网 IP 打开自己的网页会连不上
@@ -1957,6 +2082,7 @@ function copyUrl() {
 
 /* ---------- 文件列表 ---------- */
 const allFiles = ref([]);
+const filesTruncated = ref(false);   // 服务端只返回前 5000 个: UI 必须明确告知
 const fileQuery = ref("");
 const sortBy = ref("time");
 const currentPage = ref(1);
@@ -1964,6 +2090,9 @@ const refreshing = ref(false);
 
 function extFor(n) { const p = n.lastIndexOf("."); return p >= 0 ? n.slice(p + 1).toLowerCase() : ""; }
 function isImage(n) { return IMG_EXTS.includes(extFor(n)); }
+// svg/ico 不进缩略图: 服务端媒体会话只放行 is_inline_safe，而 svg 会执行脚本、
+// ico 不在白名单；旧实现会让这两个类型在开 PIN 时永远 401 并反复重试。
+function isThumbable(n) { const e = extFor(n); return isImage(n) && e !== "svg" && e !== "ico"; }
 /* 浏览器可内联预览的类型(与服务端 is_inline_safe 对齐; 不含 svg/html/xml 防同源脚本) */
 const PREVIEW_EXTS = ["jpg","jpeg","png","gif","webp","bmp","avif","pdf","txt","md","log","csv","mp3","mp4","webm","mov","m4a","ogg","wav"];
 function isPreviewable(n) { return PREVIEW_EXTS.includes(extFor(n)); }
@@ -2022,8 +2151,14 @@ const pageItems = computed(() => {
 function goPage(p) {
   if (p !== currentPage.value) selected.value = new Set();
   currentPage.value = p;
+  nextTick(() => prefetchPageTickets());
 }
-function setSort(s) { sortBy.value = s; currentPage.value = 1; selected.value = new Set(); }
+function setSort(s) {
+  sortBy.value = s;
+  currentPage.value = 1;
+  selected.value = new Set();
+  nextTick(() => prefetchPageTickets());
+}
 watch(fileQuery, () => {
   currentPage.value = 1;
   // 搜索缩小列表时清空选择: 避免把当前看不见的文件一起硬删除
@@ -2099,12 +2234,14 @@ async function loadFiles(manual = false) {
     // 打断输入框光标的绘制 —— 静默期应零重绘
     const nextFiles = d.files || [];
     const truncated = !!d.truncated;   // 服务端只返回前 FILES_LIST_MAX 条: 不能据此判定"已删除"
-    const filesSig = nextFiles.map(f => `${f.name}:${f.size}:${f.modified}`).join("|");
+    filesTruncated.value = truncated;
+    const filesSig = JSON.stringify(nextFiles.map(f => [f.name, f.size, f.modified]));
     if (filesSig !== loadFiles._sig) {
+      shareTicketCache.reconcile(allFiles.value, nextFiles);
       loadFiles._sig = filesSig;
       allFiles.value = nextFiles;
-      // 当前页票据预取(仅开 PIN 时有意义): 解决触屏/冷路径 await 丢点击激活
-      nextTick(prefetchPageTickets);
+      // 不在列表签名变化时批量预取票据: 批量上传会每次换页签 10 张，
+      // 60 张/分钟额度很快耗尽，分享/下载反而失败。预取改为用户意图触发。
     }
     // 远端文件 → 时间线(文件即消息): 只认上一次快照里没有、且不是本机上传的新文件;
     // 首次拉取只建基线, 否则打开页面时全部历史文件会刷成一串"新消息"
@@ -2125,7 +2262,7 @@ async function loadFiles(manual = false) {
           if (!fresh.length) return;
           const ts = Date.now() / 1000;
           remoteFiles.value = remoteFiles.value
-            .concat(fresh.map(f => ({ key: "rf-" + f.name, name: f.name, size: f.size, modified: f.modified, uploader: f.uploader || "", ts })))
+            .concat(fresh.map(f => ({ key: "rf-" + f.name, name: f.name, size: f.size, modified: f.modified, uploader: f.uploader || "", sender_id: f.sender_id, ts })))
             .slice(-REMOTE_CARDS_MAX);
           // 文件消息也进"新消息"胶囊: 用户上翻时新文件不该被静默塞进列表
           if (!atBottom.value) jumpCount.value += fresh.length;
@@ -2199,27 +2336,13 @@ async function shareFile(name) {
   // 开 pin → 优先吃 pointerover 预取的缓存(同样同步); 冷点才 await 兜底
   // (激活可能过期导致复制失败, 但预取通常已在悬停期间完成, 实际很少走到)。
   let ticket = null;
-  const epoch = shareTicketEpoch;   // 本次分享代际: 期间清过缓存就不再把旧票写回
+  const epoch = shareTicketEpoch;
   const pinOn = !!(accessPin.value || pinCode.value || pinEnabled.value);
   if (pinOn) {
-    const c = shareTicketCache.get(name);
-    if (c && Date.now() - c.at < SHARE_TICKET_UI_TTL_MS) {
-      ticket = c.ticket;
-      // 票据一次性: 取用即从缓存移除。连点两次时第二次必须走冷路径重新开票,
-      // 否则两次分享拿到同一张票, 第一个收件人下载后第二个就是死链
-      shareTicketCache.delete(name);
-    } else {
-      const t = await createShareTicket(name);
-      if (t) {
-        ticket = t;
-        if (epoch === shareTicketEpoch) shareTicketCache.set(name, { ticket: t, at: Date.now() });
-      }
-    }
-    if (!ticket) { showToast("生成分享链接失败", "error"); return; }
+    ticket = shareTicketCache.take(name) || await shareTicketCache.issueCurrent(name);
+    if (!ticket || epoch !== shareTicketEpoch) { showToast("生成分享链接失败", "error"); return; }
     // 用掉缓存的同时后台换新票: 收件人下载会销票, 下次分享不能拿到死链
-    createShareTicket(name).then((t) => {
-      if (t && epoch === shareTicketEpoch) shareTicketCache.set(name, { ticket: t, at: Date.now() });
-    }).catch(() => {});
+    prefetchShareTicket(name);
   }
   const url = ticket
     ? `${base}${API.download(name)}?ticket=${encodeURIComponent(ticket)}`
@@ -2233,8 +2356,7 @@ async function shareFile(name) {
    同步完成 —— 排到 await 之后会丢掉用户激活, WKWebView 里剪贴板/execCommand 双双被拒
    (v1.1.9 分享"复制失败"的根因)。缓存 TTL 对齐服务端 10min(留 1min 余量);
    每次分享后后台换新票, 防收件人下载销票后再次分享拿到死链。 */
-const shareTicketCache = new Map();   // name -> { ticket, at }
-const SHARE_TICKET_UI_TTL_MS = 9 * 60 * 1000;
+const shareTicketCache = createShareTicketCache(createShareTicket);
 let shareTicketEpoch = 0;   // 清缓存代际: 在途开票的迟到响应不得写回已作废的缓存
 /* 缩略图/预览 URL: 开 PIN 时用短时媒体会话令牌, 绝不把长期 PIN 拼进 <img>/<iframe> URL。
    ticket 被消费/过期后靠 @error 重新开票。 */
@@ -2295,7 +2417,7 @@ async function mediaUrl(name, inline = true) {
   return `${apiBase.value}${API.download(name)}?${inline ? "inline=1&" : ""}media=${encodeURIComponent(t)}`;
 }
 async function loadThumb(name) {
-  if (!name || !isImage(name) || thumbSrcs.value[name]) return;
+  if (!name || !isThumbable(name) || thumbSrcs.value[name]) return;
   // 移动壳本机服务尚未就绪时 apiBase 为空, 此时生成的相对 URL 必然 404
   if (isDesktop && !apiBase.value) return;
   const url = await mediaUrl(name, true);
@@ -2318,11 +2440,7 @@ function retryThumb(name) {
 }
 function prefetchShareTicket(name) {
   if (!(accessPin.value || pinCode.value || pinEnabled.value)) return;   // 未开 pin 不需要票据
-  if (shareTicketCache.has(name)) return;
-  const epoch = shareTicketEpoch;
-  createShareTicket(name).then((t) => {
-    if (t && epoch === shareTicketEpoch) shareTicketCache.set(name, { ticket: t, at: Date.now() });
-  }).catch(() => {});
+  shareTicketCache.prefetch(name).catch(() => {});
 }
 function onDocShareHover(e) {
   // 合并页 DOM: 分享按钮/文件名在 .tx-frow[data-file] 内; 旧 .fb-share/.file-row 已不存在
@@ -2334,10 +2452,18 @@ function onDocShareHover(e) {
 }
 /* 当前页票据批量预取: 触屏没有 hover, 冷路径 await 会丢点击激活; 面板/列表加载时
    预先开好前 8 张票, 分享点击才能同步复制 */
-function prefetchPageTickets() {
+let lastPagePrefetchAt = 0;
+function prefetchPageTickets(force = false) {
   if (isQrPetWindow) return;   // 悬浮球窗不展示文件列表, 不做票据预取(F3-10)
   if (!(accessPin.value || pinCode.value || pinEnabled.value)) return;
-  for (const f of pageFiles.value.slice(0, 8)) prefetchShareTicket(f.name);
+  // 上传/批量直发期间不预取: 每个新文件名都会触发列表变化，旧实现会在
+  // 1 分钟内撞满 60 张/分钟的开票限流，导致真正的分享/下载拿到 429。
+  if (!force && uploadCount.value > 0) return;
+  const now = Date.now();
+  if (!force && now - lastPagePrefetchAt < 5000) return;
+  lastPagePrefetchAt = now;
+  // 每页只预取可见的 10 个；每个名字 prefetchShareTicket 内部还会去重
+  for (const f of pageFiles.value.slice(0, 10)) prefetchShareTicket(f.name);
 }
 
 /* 浏览器旧页面/图片预览仍使用 PIN；壳内走回环豁免。 */
@@ -2362,7 +2488,13 @@ function nativeDownload(url, filename) {
    凭据写进系统浏览器历史和下载记录, 与分享路径的安全承诺矛盾。 */
 async function authedDownloadUrl(name) {
   if (!(accessPin.value || pinCode.value || pinEnabled.value)) return downloadUrl(name);
-  const t = await createShareTicket(name);
+  // 优先吃预取缓存: iOS 点击手势内无需 await 网络, 不会丢失用户激活
+  const cached = shareTicketCache.take(name);
+  if (cached) {
+    prefetchShareTicket(name);   // 后台换新票, 下次下载/分享不能拿死链
+    return `${apiBase.value}${API.download(name)}?ticket=${encodeURIComponent(cached)}`;
+  }
+  const t = await shareTicketCache.issueCurrent(name);
   return t
     ? `${apiBase.value}${API.download(name)}?ticket=${encodeURIComponent(t)}`
     : null;
@@ -2418,7 +2550,18 @@ async function previewFileWeb(name) {
   // 移动壳(Android/iOS WebView)没有 PDF 渲染器: 交系统浏览器; 桌面壳的
   // WKWebView/WebView2 有内建 PDF 查看器, 统一走应用内 iframe。
   if (mobileShell && kind === "pdf") {
-    const url = await authedPreviewUrl(name);
+    let url = null;
+    if (/Android/i.test(navigator.userAgent)) {
+      // 外部查看器只拿单文件票据；不能把应用内的媒体会话或配对码交出去。
+      const base = apiBase.value;
+      const epoch = shareTicketEpoch;
+      const ticket = base && await createShareTicket(name);
+      if (ticket && base === apiBase.value && epoch === shareTicketEpoch) {
+        url = `${base}${API.download(name)}?inline=1&ticket=${encodeURIComponent(ticket)}`;
+      }
+    } else {
+      url = await authedPreviewUrl(name);
+    }
     if (!url) {
       showToast("生成预览链接失败，请下载后查看", "error");
       return;
@@ -2525,6 +2668,15 @@ async function downloadFileWeb(name) {
       .catch(() => copyText(url, "已复制下载链接，请在浏览器中打开"));
     return;
   }
+  // iOS Safari: HEAD 预检与 GET+blob 都会把下载推到 await 之后, 丢失用户激活,
+  // 可能静默不下载却提示"已下载"。iOS 直接点锚点, 交给浏览器下载管理器流式落盘
+  // (ticket 仍是下载地址; 无令牌时 authedDownloadUrl 只经过微任务, 激活仍有效)。
+  if (isIOSFamily && !isDesktop) {
+    if (nativeDownload(url, base)) {
+      showToast("已开始下载，请在浏览器下载列表中查看");
+      return;
+    }
+  }
   if (isRealDesktop || (!isIOSFamily && !/Android/.test(navigator.userAgent))) {
     try {
       // 预检必须带超时: 服务失联时 fetch 会无限挂起, 表现恰恰是"点了没反应"
@@ -2547,11 +2699,10 @@ async function downloadFileWeb(name) {
   // 手机浏览器: 预检必须用 HEAD —— 一次性 ticket 只在真正的 GET 时消费。
   // 旧实现先 GET 预检, 服务端立刻销票; 大文件分支再拿同一张票原生下载必然 401。
   let len = 0;
+  const headCtl = new AbortController();
+  const headTimer = setTimeout(() => headCtl.abort(), 10000);
   try {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 10000);
-    const h = await fetch(url, { method: "HEAD", signal: ctl.signal });
-    clearTimeout(timer);
+    const h = await fetch(url, { method: "HEAD", signal: headCtl.signal });
     if (!h.ok) {
       showToast(`下载失败：HTTP ${h.status}`, "error");
       return;
@@ -2560,6 +2711,8 @@ async function downloadFileWeb(name) {
   } catch (e) {
     showToast("下载失败：连接超时，请确认电脑端服务已启动", "error");
     return;
+  } finally {
+    clearTimeout(headTimer);
   }
   // 手机浏览器/WebView 的 blob 内存配额远低于桌面(iOS Safari 数百 MB 即杀标签页且无报错),
   // 阈值 50MB, 超出一律走原生流式下载(这一次 GET 才消费 ticket)
@@ -2569,25 +2722,18 @@ async function downloadFileWeb(name) {
     return;
   }
   try {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 120000);   // 半开 Wi-Fi 下不得永久挂起
-    try {
-      const r = await fetch(url, { signal: ctl.signal });   // 唯一一次 GET, 消费 ticket
-      if (!r.ok) {
-        showToast(`下载失败：HTTP ${r.status}`, "error");
-        return;
-      }
-      const blob = await r.blob();
-      const objUrl = URL.createObjectURL(blob);
-      if (!nativeDownload(objUrl, base)) {
-        showToast("下载失败，请重试", "error");
-        return;
-      }
-      setTimeout(() => URL.revokeObjectURL(objUrl), BLOB_REVOKE_MS);
-      showToast(`已下载：${name}${len ? " (" + fmtSize(len) + ")" : ""}`);
-    } finally {
-      clearTimeout(timer);
+    const { status, blob } = await downloadBlob(url);
+    if (status < 200 || status >= 300) {
+      showToast(`下载失败：HTTP ${status}`, "error");
+      return;
     }
+    const objUrl = URL.createObjectURL(blob);
+    setTimeout(() => URL.revokeObjectURL(objUrl), BLOB_REVOKE_MS);
+    if (!nativeDownload(objUrl, base)) {
+      showToast("下载失败，请重试", "error");
+      return;
+    }
+    showToast(`已下载：${name}${len ? " (" + fmtSize(len) + ")" : ""}`);
   } catch (e) {
     // blob 阶段失败(内存/内核限制/超时): 原 ticket 已被上面的 GET 消费, 必须重新开票再交给浏览器
     const retryUrl = await authedDownloadUrl(name);
@@ -2637,7 +2783,7 @@ async function doDelete() {
   // 删除后聊天里的文件卡片同步消失: remote 卡片由 loadFiles 过滤, 本机已上传
   // 卡片是本地队列, 不主动清理会一直停在时间线里(用户以为没删掉)
   if (removed.size) {
-    uploads.value = uploads.value.filter(u => !removed.has(uploadName(u)));
+    uploads.value = uploads.value.filter(u => u.status !== "done" || !removed.has(uploadName(u)));
     remoteFiles.value = remoteFiles.value.filter(c => !removed.has(c.name));
   }
   if (fail) showToast(`删除完成：成功 ${ok} 个，失败 ${fail} 个`, "error");
@@ -2682,85 +2828,127 @@ function pumpUploadQueue() {
   }
 }
 const dragOver = ref(false);
-let pickLocalOnly = false;   // 文件页/共享文件抽屉的上传只进本机共享, 不沿用直发目标
+const chooserPins = new WeakMap();
+const dialogRevision = ref(0), roomRevision = ref(0), viewRevision = ref(0);
+function peerAvailable(p) {
+  const live = peers.value.find(peer => peer.id === p.id);
+  return !!live && endpointKey(live) === endpointKey(p) && live.online !== false && peerState(live) !== "away";
+}
+function routeState(kind) {
+  return {
+    kind, epoch: sessionEpoch, room: roomRevision.value, base: apiBase.value, available: !serviceDown(),
+    revision: kind === "dialog" ? dialogRevision.value : kind === "composer" ? routeRevision.value : null,
+  };
+}
+function pinDestination(kind = "composer") {
+  return {
+    ...routeState(kind),
+    viewRevision: viewRevision.value,
+    targets: kind === "composer" ? sendTargets.value.map(p => ({ ...p })) : [],
+  };
+}
+function routeCurrent(pin) {
+  return sameRoute(pin, routeState(pin?.kind));
+}
+function destinationCurrent(pin) {
+  return routeCurrent(pin) && acquisitionViewCurrent(pin, view.value, viewRevision.value) &&
+    (pin.kind !== "dialog" || (manualSendOpen.value && !manualSending.value &&
+      (!sendDialogTarget.value || peerAvailable(sendDialogTarget.value))));
+}
+function checkDestination(pin) {
+  if (destinationCurrent(pin)) return true;
+  showToast("目标已更改或离线，请重新选择", "error");
+  return false;
+}
+// Unlike files, a pasted draft has no per-peer delivery step. Don't put it into
+// a composer that discovery has already redirected to a different endpoint.
+function checkTextDestination(pin) {
+  if (!checkDestination(pin)) return false;
+  if (pin.targets.every(p => pinnedPeerAvailable(p, sendTargets.value, peerAvailable))) return true;
+  showToast("目标已更改或离线，请重新选择", "error");
+  return false;
+}
+function openPinnedChooser(id, kind) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  const pin = pinDestination(kind);
+  if (!checkDestination(pin)) return;
+  chooserPins.set(input, pin);
+  input.click();
+}
+function takeChooserPin(input) {
+  const pin = chooserPins.get(input);
+  chooserPins.delete(input);
+  return pin;
+}
 function pickFiles(localOnly = false) {
-  pickLocalOnly = !!localOnly;
-  document.getElementById("fileInput").click();
+  openPinnedChooser("fileInput", localOnly ? "local" : "composer");
 }
 // 移除上传条目(失败行不自动清理, 否则只能刷新页面才能清掉)
 function removeUpload(id) { uploads.value = uploads.value.filter(u => u.id !== id); }
 function pickDir() {
   // iOS Safari/WebView 不支持 webkitdirectory: 按钮保留可见(与其它端一致), 点击给出明确说明
   if (isIOS) { showToast("iOS 浏览器不支持选择文件夹，请用「文件」多选", "error"); return; }
-  document.getElementById("dirInput").click();
+  openPinnedChooser("dirInput", "composer");
 }
-function handleIncomingFiles(list) {
-  // 服务端 safe_rel_path 最多 8 段(相对路径), 更深的选择在此提前过滤并明确告知,
-  // 避免"部分文件静默没传"。
-  let tooDeep = 0;
-  const arr = Array.from(list || []).filter((f) => {
-    const rel = (f && (f.webkitRelativePath || f.name)) || "";
-    if (rel && rel.split("/").length > 8) { tooDeep++; return false; }
-    return true;
-  });
-  if (tooDeep) showToast(`已跳过 ${tooDeep} 个超出 8 层目录限制的文件`, "error");
+function filterUploadDepth(list) {
+  // 服务端 safe_rel_path 最多 8 段(相对路径), 更深的选择提前过滤并明确告知,
+  // 避免"部分文件静默没传"。拖拽与文件夹选择两个入口必须共用同一过滤。
+  const arr = Array.from(list || []);
+  if (arr.some(f => !f || uploadRelName(f).split("/").length > 8)) {
+    showToast("文件无法读取或目录超过 8 层，整批未添加", "error");
+    return [];
+  }
+  return arr;
+}
+function handleIncomingFiles(list, pin) {
+  if (!checkDestination(pin)) return;
+  const arr = filterUploadDepth(list);
   if (!arr.length) return;
-  if (sendTargets.value.length) {
-    // 多选: 依次发往每台设备; 认证/限流错误才停, 其余单台失败继续下一台,
-    // 避免"第一台磁盘满"把后面所有设备都静默跳过。
-    const targets = sendTargets.value.slice();
+  if (pin.targets.length) {
+    const targets = pin.targets;
     (async () => {
-      let okTargets = 0;
-      const failedTargets = [];
-      for (const p of targets) {
-        if (!sendTargets.value.some((t) => t.id === p.id)) break;
-        const r = await directSendFiles(p, arr);
-        if (r.allOk) okTargets++;
-        else failedTargets.push(p);
-        if (r.authAbort) break;
-      }
-      if (failedTargets.length) {
-        const rest = targets.length - okTargets - failedTargets.length;
+      const { sent, failed: failedTargets, skipped } = await deliverPeers(targets, async p => {
+        const current = () => destinationCurrent(pin) &&
+          pinnedPeerAvailable(p, sendTargets.value, peerAvailable);
+        if (!current()) return "skipped";
+        const ctrl = new AbortController();
+        const stop = watch(current, valid => { if (!valid) ctrl.abort(); }, { flush: "sync" });
+        let r;
+        try { r = await directSendFiles(p, arr, { signal: ctrl.signal }); }
+        finally { stop(); }
+        return r.allOk ? "sent" : r.attempted || r.sent.size ? "failed" : "skipped";
+      });
+      if (failedTargets.length || skipped.length) {
         showToast(
-          `已发送到 ${okTargets}/${targets.length} 台；${failedTargets.length} 台未完成` +
-          (rest > 0 ? `，${rest} 台未尝试` : "") +
-          "，请重新选择未完成设备后再发",
+          `全部文件已确认：${sent.length}/${targets.length} 台` +
+          (failedTargets.length ? `；未完成：${failedTargets.map(p => p.nickname || p.ip).join("、")}` : "") +
+          (skipped.length ? `；未尝试：${skipped.map(p => p.nickname || p.ip).join("、")}` : ""),
           "error",
         );
       }
     })();
     return;
   }
-  handleFiles(arr);
+  handleFiles(arr, pin);
 }
 function onPick(e) {
   const files = Array.from(e.target.files || []);
-  const localOnly = pickLocalOnly;
-  pickLocalOnly = false;
+  const pin = takeChooserPin(e.target);
   e.target.value = "";
-  if (files.length) {
-    if (localOnly) handleFiles(files); else handleIncomingFiles(files);
-    return;
-  }
-  // 长按/快捷键粘贴文本: 回传共享剪贴板, 电脑端自动写入系统剪贴板
-  const text = e.clipboardData && e.clipboardData.getData ? e.clipboardData.getData("text/plain") : "";
-  if (text && text.trim()) publishPastedText(text, e.target);
+  if (files.length) handleIncomingFiles(files, pin);
 }
 function onPickDir(e) {
   // 选空文件夹与拖入空文件夹一致给反馈(原静默 return 像软件坏了)
-  if (!e.target.files || !e.target.files.length) { showToast("文件夹为空或不含可上传文件", "error"); e.target.value = ""; return; }
-  const files = Array.from(e.target.files);
-  e.target.value = "";
-  if (filesPageActive()) handleFiles(files); else handleIncomingFiles(files);
+  if (!e.target.files?.length) showToast("文件夹为空或不含可上传文件", "error");
+  onPick(e);
 }
-function handleFiles(list) {
-  if (!list || !list.length) return;
+function handleFiles(arr, pin) {
   if (serviceDown()) {
     // 服务未启动时不要把整批文件入队逐个失败: 一个提示, 不产生 N 个 toast/请求
     showToast(running.value ? "服务正在重连，请稍后重试" : "服务未启动，无法上传", "error");
     return;
   }
-  const arr = Array.from(list);
   const now = Date.now();
   // 同一批选择 / 拖入 / 粘贴共享一个 batch；60s 内的连续上传继续归入同一批。
   // 总数 >3 时时间线合并成一张文件组卡，避免连续小批上传刷屏。
@@ -2778,104 +2966,70 @@ function handleFiles(list) {
   }
   openBatchAt = now;
   const t0 = now / 1000;
-  for (const f of arr) uploadFile(f, { batch, batchSize, t0 });
+  for (const f of arr) uploadFile(f, { batch, batchSize, t0, pin });
 }
 /* 全局粘贴上传(Ctrl+V/Cmd+V): mounted 挂载监听 —— 此函数曾在上传重构的
    块删除中被越界移除, 导致挂载钩子 ReferenceError 整页黑屏, 已恢复 */
 function onPaste(e) {
-  const items = e.clipboardData && e.clipboardData.items;
-  if (!items) return;
-  const files = [];
-  // getAsFile() 在富文本剪贴板场景可返回 null, 不过滤会在 uploadFile 里抛 TypeError
-  for (const item of items) {
-    if (item.kind === "file") {
-      const f = item.getAsFile();
-      if (f) files.push(f);
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const pin = pinDestination();
+  if (dt.files?.length || Array.from(dt.items || []).some(i => i.kind === "file")) {
+    e.preventDefault();
+    if (e.target?.closest?.(".send-dialog-body")) {
+      acquireDrop(dt, pinDestination("dialog"));
+      return;
     }
-  }
-  if (files.length) {
     const inComposer = !!(e.target && e.target.closest && e.target.closest(".tx-input"));
     if (!inComposer) {
       // 昵称/搜索/日志/配对码等输入框粘贴文件不能偷偷上传或直发
-      e.preventDefault();
       showToast("请在消息输入框粘贴文件", "error");
       return;
     }
-    if (filesPageActive()) handleFiles(files); else handleIncomingFiles(files);
+    acquireDrop(dt, pin);
     return;
   }
   // 长按/快捷键粘贴文本: 回传共享剪贴板, 电脑端自动写入系统剪贴板
   const text = e.clipboardData && e.clipboardData.getData ? e.clipboardData.getData("text/plain") : "";
-  if (text && text.trim()) publishPastedText(text, e.target);
-}
-/* 拖拽收集: 支持文件夹(webkitGetAsEntry 递归)与混合拖入, 目录结构经 webkitRelativePath 保留 */
-let collectSkipped = 0;   // 目录过深/条目读取失败被丢弃的数量: 收完必须提示用户
-async function collectDroppedFiles(dt) {
-  const out = [];
-  const entries = [];
-  collectSkipped = 0;
-  if (dt && dt.items) {
-    for (const it of dt.items) {
-      const en = it.webkitGetAsEntry && it.webkitGetAsEntry();
-      if (en) entries.push(en);
-      else { const f = it.getAsFile && it.getAsFile(); if (f) out.push(f); }
-    }
+  if (text && e.target?.closest?.(".tx-input")) {
+    if (!checkTextDestination(pin)) { e.preventDefault(); return; }
+    if (!pin.targets.length) publishPastedText(text, e.target);
   }
-  if (!entries.length) return dt && dt.files ? Array.from(dt.files) : out;
-  // 深度上限=8(对齐服务端 UPLOAD_MAX_DEPTH): 超深树收集了也会被服务端逐个 400;
-  // 同时是符号链接环的兜底 —— 环会让递归永不返回, collecting 卡死后所有拖入被静默丢弃
-  const walk = async (entry, prefix, depth) => {
-    // 深度上限与服务端 UPLOAD_MAX_DEPTH=8 对齐: 文件路径段数 = depth+1,
-    // depth>7 的文件(≥9段)服务端 safe_rel_path 必拒 —— 提前丢弃, 不进队列也不误报
-    if (depth > 7) { collectSkipped++; return; }
-    if (entry.isFile) {
-      const f = await new Promise((res) => entry.file(res, () => res(null)));
-      if (f) {
-        try { Object.defineProperty(f, "webkitRelativePath", { value: prefix + entry.name }); } catch (_) {}
-        out.push(f);
-      } else collectSkipped++;
-    } else if (entry.isDirectory) {
-      const rd = entry.createReader();
-      for (;;) {
-        const batch = await new Promise((res) => rd.readEntries(res, () => res([])));
-        if (!batch.length) break;
-        for (const en of batch) await walk(en, prefix + entry.name + "/", depth + 1);
-      }
-    }
-  };
-  for (const en of entries) await walk(en, "", 0);
-  return out;
 }
 const collecting = ref(false);   // 递归收集拖入条目期间置位: 超大目录树收集耗时秒级, 得让用户知道在干活
-async function onPageDragLeave(e) {
+async function onPageDragOver(e) {
+  const types = e.dataTransfer && e.dataTransfer.types;
+  if (types && Array.from(types).includes("Files")) dragOver.value = true;
+}
+function onPageDragLeave(e) {
   // 子元素之间移动也会冒泡 dragleave: 只有真正离开页面才收起投放层
   if (!e.currentTarget || !e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) {
     dragOver.value = false;
   }
 }
-async function onDrop(e) {
+function onDrop(e) {
   dragOver.value = false;
-  if (collecting.value) return;
+  const local = !!e.target?.closest?.(".tx-files") || (filePanelIsSheet() && fileSheetOpen.value);
+  return acquireDrop(e.dataTransfer, pinDestination(local ? "local" : "composer"));
+}
+async function acquireDrop(data, pin) {
+  if (collecting.value) { showToast("正在读取上一批文件，请稍后重试", "error"); return; }
   collecting.value = true;
   try {
-    const list = await collectDroppedFiles(e.dataTransfer);
-    if (collectSkipped) {
-      showToast(`已跳过 ${collectSkipped} 个文件（目录超过 8 层或无法读取）`, "error");
-    }
+    const list = await collectDroppedFiles(data);
     // 空文件夹拖入零反馈会让用户反复拖、以为软件坏了
     if (!list || !list.length) {
-      if (!collectSkipped) showToast("文件夹为空或不含可上传文件", "error");
+      showToast("文件夹为空或不含可上传文件", "error");
       return;
     }
-    if (filesPageActive()) handleFiles(list); else handleIncomingFiles(list);
+    if (pin.kind === "dialog") appendManualFiles(list, pin);
+    else handleIncomingFiles(list, pin);
+  } catch (e) {
+    showToast(`读取失败，整批未添加：${e?.message || "无法读取文件或目录"}`, "error");
   } finally { collecting.value = false; }
 }
 /* 上传名: 文件夹拖入/选择时为相对路径(如 目录/子目录/文件名), 普通文件为原名 */
 function uploadRelName(file) { return file.webkitRelativePath || file.name; }
-/* 文件页/文件抽屉: 上传应加入本机共享, 不能因为之前选过直发目标就发给别人。
-   宽屏抽屉用 drawerCollapsed、手机/窄屏用 fileSheetOpen，统一由 filePanelVisible 判断。 */
-function filesPageActive() { return filePanelVisible(); }
-
 /* 唤醒锁: 有上传进行中时申请屏幕常亮 —— iOS 锁屏/切后台会冻结上传连接(失败主因) */
 let wakeLock = null;
 /* iOS 屏幕保活(视频通路): Wake Lock API 在 HTTP 非安全上下文不存在(手机浏览器恰好是),
@@ -2949,8 +3103,9 @@ async function updateWakeLock() {
    失败"会一直保留 File 句柄与 XHR, 移动端 WebView 内存持续增长。 */
 function trimUploads() {
   if (uploads.value.length <= 200) return;
-  const live = uploads.value.filter(u => u.status === "uploading" || u.status === "waiting");
-  const history = uploads.value.filter(u => u.status !== "uploading" && u.status !== "waiting");
+  const finished = u => u.status === "done" || u.status === "error";
+  const live = uploads.value.filter(u => !finished(u));
+  const history = uploads.value.filter(finished);
   const keep = Math.max(0, 200 - live.length);
   const kept = keep > 0 ? history.slice(-keep) : [];
   history.slice(0, Math.max(0, history.length - keep))
@@ -2984,7 +3139,16 @@ function uploadFile(file, meta = {}) {
     uploadId: stableUploadId(file),
   });   // waiting = 真实排队
   const stat = () => uploads.value.find(u => u.id === id);
-  upQueue.push(() => startUpload(file, id, name, stat));
+  const pin = meta.pin;
+  upQueue.push(() => {
+    if (!routeCurrent(pin)) {
+      const row = stat();
+      if (row) row.status = "error";
+      return;
+    }
+    const row = stat();
+    if (row?.status === "waiting") return startUpload(row.file, id, name, stat);
+  });
   pumpUploadQueue();
 }
 
@@ -3006,6 +3170,7 @@ function startUpload(file, id, name, stat) {
       if (rowUid) xhr.setRequestHeader("X-Upload-Id", rowUid);
       // 上传者昵称: 其他端的时间线文件卡片据此显示头像(服务端内存态, 重启后回落通用头像)
       xhr.setRequestHeader("X-Nickname", encodeURIComponent(deviceNick()));
+      xhr.setRequestHeader("X-Sender-Id", mySenderId.value);
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
       const t0 = Date.now();
       let lastTick = Date.now();
@@ -3022,23 +3187,31 @@ function startUpload(file, id, name, stat) {
       stallTimer = setInterval(() => {
         if (Date.now() - lastTick <= 125000) return;
         const it = stat();
-        if (it) { it.status = "error"; showToast("上传超时：" + name, "error"); }
-        try { xhr.abort(); } catch (e) {}
+        if (it?.status === "uploading") cancelUpload(it);
         finish();
         updateWakeLock();   // abort 走 onabort 不会经过 onload/onerror 的释放
       }, 5000);
       xhr.upload.onprogress = (e) => {
         lastTick = Date.now();
-        const it = stat(); if (!it) return;
-        it.status = "uploading";
+        const it = stat(); if (it?.status !== "uploading") return;
         if (e.lengthComputable) {
-          it.pct = Math.round((e.loaded / e.total) * 100);
-          const sp = e.loaded / Math.max((Date.now() - t0) / 1000, 0.1);
+          const now = Date.now();
+          const pct = Math.round((e.loaded / e.total) * 100);
+          // 进度事件可达每秒数十次; 整个 App 是单组件, 每次都写响应式会拖慢输入/滚动
+          if (pct < 100 && now - (it.uiAt || 0) < 125 && Math.abs(pct - (it.uiPct || 0)) < 3) return;
+          it.uiAt = now; it.uiPct = pct;
+          it.pct = pct;
+          const sp = e.loaded / Math.max((now - t0) / 1000, 0.1);
           it.speed = fmtSize(sp) + "/s";
         }
       };
       xhr.onload = () => {
-        const it = stat(); if (!it) return finish();
+        const it = stat();
+        if (it?.status === "unknown" && it.base === apiBase.value && xhr.status === 200) {
+          try { confirmInterruptedUpload(it, fileReceipt(JSON.parse(xhr.responseText), it.size)); }
+          catch (_) {} // No valid receipt: keep the status lookup available.
+        }
+        if (it?.status !== "uploading") return finish();
         if (xhr.status === 200) {
           it.pct = 100; it.status = "done"; it.doneAt = Date.now();
           it.file = null; it.xhr = null;   // 完成卡片不再需要 Blob/句柄, 及时释放内存
@@ -3079,6 +3252,7 @@ function startUpload(file, id, name, stat) {
             needPin.value = true;
           }
           it.status = "error";
+          it.xhr = null;
           updateWakeLock();
           // 展示服务端真实原因(磁盘满/路径过长/文件名非法), 与直发路径一致(审查 X2-10)
           let serverMsg = "";
@@ -3090,20 +3264,30 @@ function startUpload(file, id, name, stat) {
         finish();
       };
       xhr.onerror = () => {
-        const it = stat(); if (!it) return finish();
+        const it = stat(); if (it?.status !== "uploading") return finish();
         it.status = "error";
         updateWakeLock();
         showToast("上传失败: " + name, "error");
         trimUploads();
         finish();
       };
-      xhr.onabort = finish;   // 取消✕ 走 abort → onabort(不触发 onerror/onload), 也要放槽
+      xhr.onabort = () => {
+        const it = stat();
+        if (it?.status === "uploading") {
+          it.xhr = null;
+          interruptUpload(it);
+          updateWakeLock();
+        }
+        finish();
+      };
       const row = stat();
       row.status = "uploading";
+      row.base = apiBase.value;
       row.xhr = xhr;          // 取消✕ 的中止句柄
       updateWakeLock();       // 上传开始 → 申请屏幕常亮/保活
       lastSelfUploadAt = Date.now();   // 服务端先广播后回响应: 开始即记, 抑制自己的绿点(F3-9)
-      xhr.send(file);
+      try { xhr.send(file); }
+      catch (err) { row.xhr = null; finish(); throw err; }
     } catch (e) {
       console.error("上传异常:", e);
       const it = stat(); if (it) it.status = "error";
@@ -3113,45 +3297,36 @@ function startUpload(file, id, name, stat) {
     }
   });
 }
-/* 取消上传: 中止在途 XHR —— 服务端连接断开走"上传中断,已清理半截文件"路径,
-   无需额外请求; 行立即移除 */
 function cancelUpload(u) {
-  const hadXhr = !!u.xhr;
-  if (u.xhr) { try { u.xhr.abort(); } catch (e) {} }
-  // abort 时服务端可能已写完落盘(200 响应在途): 立即查幂等账本, 已完成就转 done
-  // 而不是移除 —— 否则 UI 显示"已取消"但文件已在共享目录, 用户重发同名又触发改名。
-  // 无 xhr(排队中)或查不到结果时维持原行为: 移除卡片。
-  const uid = u.uploadId;
-  if (hadXhr && uid) {
-    apiFetch(apiBase.value + API.uploadStatus(uid), null, 4000)
-      .then((r) => (r && r.ok ? r.json() : null))
-      .then((d) => {
-        if (d && d.done) {
-          u.status = "done"; u.pct = 100; u.doneAt = Date.now();
-          // 回写服务端最终落盘名(同名改名时 d.name 为 x(1).ext): 不回写会让
-          // 卡片的打开/分享/删除指向目录里原有的同名旧文件(审查 X2-1, 有误删风险)
-          u.final = d.name || u.name;
-          u.file = null; u.xhr = null;
-          lastSelfUploadAt = Date.now();
-          const finalBase = String(u.final).split("/").pop();
-          const origBase = String(u.name).split("/").pop();
-          showToast(finalBase !== origBase
-            ? `该文件在取消前已传输完成，已改存为「${finalBase}」`
-            : "该文件在取消前已传输完成，已保留在列表中");
-          // 服务端广播可能已把 final 名加进远端卡: 去掉本机重复卡
-          remoteFiles.value = remoteFiles.value.filter((c) => c.name !== u.final);
-          loadFiles();
-          trimUploads();
-        } else {
-          removeUpload(u.id);
-        }
-        updateWakeLock();
-      })
-      .catch(() => { removeUpload(u.id); updateWakeLock(); });
+  if (u.status === "done" || u.status === "unknown") return;
+  if (u.xhr) {
+    interruptUpload(u);
+    recheckUpload(u);
+  } else removeUpload(u.id);
+  updateWakeLock();
+}
+function confirmInterruptedUpload(u, name) {
+  u.final = name;
+  u.status = "done"; u.pct = 100; u.doneAt = Date.now();
+  lastSelfUploadAt = u.doneAt;
+  remoteFiles.value = remoteFiles.value.filter(c => c.name !== name);
+  showToast(`接收端已确认收到「${name}」`);
+  loadFiles();
+  trimUploads();
+}
+function recheckUpload(u) {
+  const epoch = sessionEpoch;
+  if (u.base !== apiBase.value || serviceDown()) {
+    u.message = "请连接原接收端后核对回执";
     return;
   }
-  removeUpload(u.id);
-  updateWakeLock();
+  const current = () => epoch === sessionEpoch && u.base === apiBase.value && u.status === "unknown" && uploads.value.includes(u);
+  return checkCancellation(u, async () => {
+    const r = await apiFetch(u.base + API.uploadStatus(u.uploadId), { redirect: "error" }, 4000);
+    if (!r.ok) throw new Error(String(r.status));
+    const d = await r.json();
+    return d?.ok === true && d.done === false ? null : fileReceipt(d, u.size, true);
+  }, current, name => confirmInterruptedUpload(u, name));
 }
 /* ---------- 时间线：消息 + 文件卡片 + 文件组 ---------- */
 function uploadName(u) { return u.final || u.name; }
@@ -3159,10 +3334,10 @@ function uploadDisplayName(u) { return uploadName(u).split("/").pop(); }
 /* 当前可见的图片文件: 页面列表 + 时间线远端卡 + 本机上传完成卡 */
 const thumbNames = computed(() => {
   const names = new Set();
-  for (const f of pageFiles.value) if (isImage(f.name)) names.add(f.name);
-  for (const r of remoteFiles.value) if (isImage(r.name)) names.add(r.name);
+  for (const f of pageFiles.value) if (isThumbable(f.name)) names.add(f.name);
+  for (const r of remoteFiles.value) if (isThumbable(r.name)) names.add(r.name);
   for (const u of uploads.value) {
-    if (u.status === "done" && isImage(uploadName(u))) names.add(uploadName(u));
+    if (u.status === "done" && isThumbable(uploadName(u))) names.add(uploadName(u));
   }
   return [...names];
 });
@@ -3191,6 +3366,7 @@ watch([serverAddr, port], () => {
 });
 function uploadStatusText(u) {
   if (u.status === "waiting") return "等待中";
+  if (u.status === "unknown") return u.checking ? "正在核对接收结果…" : u.message;
   if (u.status === "uploading") return `${u.pct}%${u.speed ? " · " + u.speed : ""}`;
   if (u.status === "done") return u.final ? `已存为 ${uploadDisplayName(u)}` : "已上传";
   return "上传失败";
@@ -3210,7 +3386,9 @@ function fileTone(name) {
 }
 async function retryUpload(u) {
   const f = u.file;
-  if (!f) return;
+  const pin = pinDestination("local");
+  const current = () => u.status === "error" && uploads.value.includes(u) && u.file === f;
+  if (!f || !current() || !checkDestination(pin)) return;
   // 响应丢失但服务端其实已落盘: 先查幂等账本, 命中就直接恢复为完成,
   // 不再重传成 xxx(1)。查询失败则按普通重试处理。
   if (u.uploadId) {
@@ -3218,6 +3396,7 @@ async function retryUpload(u) {
       const r = await apiFetch(apiBase.value + API.uploadStatus(u.uploadId), null, 8000);
       if (r.ok) {
         const d = await r.json();
+        if (!current()) return;
         if (d && d.done) {
           u.status = "done";
           u.pct = 100;
@@ -3236,7 +3415,8 @@ async function retryUpload(u) {
       }
     } catch (_) {}
   }
-  const meta = { batch: u.batch, batchSize: u.batchSize, t0: Date.now() / 1000 };
+  if (!current() || !checkDestination(pin)) return;
+  const meta = { batch: u.batch, batchSize: u.batchSize, t0: Date.now() / 1000, pin };
   removeUpload(u.id);
   uploadFile(f, meta);
 }
@@ -3303,8 +3483,22 @@ async function locateFile(name) {
   setTimeout(() => { if (locatedName.value === name) locatedName.value = ""; }, 2600);
 }
 function locateUpload(u) { locateFile(uploadName(u)); }
-function openFileMenu(name) { blurMobileKeyboard(); fileMenuName.value = name; }
-function isMine(m) { return (m.nickname || "") === curNick.value; }
+function openFileMenu(name) {
+  blurMobileKeyboard();
+  fileMenuName.value = name;
+  // 操作面板一打开就为这个文件开票: 用户随后点分享/下载时缓存已就绪，
+  // 触屏冷路径不必在点击手势里 await 网络(也避免预取整页撞限流)。
+  prefetchShareTicket(name);
+}
+function isMine(m) {
+  if (m && m.sender_id && mySenderId.value) return m.sender_id === mySenderId.value;
+  // 旧消息没有 sender_id: 回退昵称比较(兼容历史数据)
+  return (m.nickname || "") === curNick.value;
+}
+function fileIsMine(r) {
+  if (r && r.sender_id && mySenderId.value) return r.sender_id === mySenderId.value;
+  return !!(r && r.uploader && r.uploader === curNick.value);
+}
 const uploadCount = computed(() => uploads.value.filter(u => u.status === "waiting" || u.status === "uploading").length);
 const uploadAvgPct = computed(() => {
   const active = uploads.value.filter(u => u.status === "waiting" || u.status === "uploading");
@@ -3316,6 +3510,8 @@ function groupDone(items) { return (items || []).filter(u => u.status === "done"
 function groupErr(items) { return (items || []).filter(u => u.status === "error").length; }
 function groupStatusText(items) {
   const err = groupErr(items), done = groupDone(items);
+  const unknown = items.filter(u => u.status === "unknown").length;
+  if (unknown) return `${done}/${items.length} 已上传，${unknown} 个待核对`;
   if (err) return `${err} 个失败`;
   if (done >= (items || []).length) return "已上传";
   return `上传中 ${done}/${(items || []).length}`;
@@ -3325,8 +3521,12 @@ function groupStatusText(items) {
    iOS 上会明显卡顿(尤其滚动时同时触发布局)。 */
 const chatHtmlCache = new Map();
 function chatHtml(m) {
-  // id + timestamp 双键: 服务端重启后即使 id 从头计数, 也不会命中上一代的旧 HTML
-  const key = `${m.id}:${m.timestamp}`;
+  // id + timestamp + 引用摘要: 原消息被删除后服务端会清空 quote，
+  // 只用 id:timestamp 会让被删正文继续显示在引用气泡里(删除语义被缓存绕过)。
+  const qk = m.quote
+    ? `${m.quote.id}:${m.quote.nickname.length}:${m.quote.message.length}:${m.quote.external ? 1 : 0}`
+    : "0";
+  const key = `${m.id}:${m.timestamp}:${qk}`;
   let h = chatHtmlCache.get(key);
   if (h === undefined) {
     h = renderQuote(m.quote) + mdChat(m.message);
@@ -3358,7 +3558,7 @@ const timelineItems = computed(() => {
     if (localUploadNames.has(f.name)) continue;
     items.push({
       kind: "remote", key: "fe-" + f.name, ts: f.timestamp || 0,
-      r: { name: f.name, size: f.size, modified: f.timestamp, uploader: f.uploader || "", ts: f.timestamp || 0 },
+      r: { name: f.name, size: f.size, modified: f.timestamp, uploader: f.uploader || "", sender_id: f.sender_id, ts: f.timestamp || 0 },
     });
   }
   for (const r of remoteFiles.value) {
@@ -3387,6 +3587,9 @@ const timelineItems = computed(() => {
   for (const g of groups.values()) {
     g.items.sort((a, b) => (a.t0 || 0) - (b.t0 || 0));
     items.push(g);
+  }
+  for (const outcome of pendingPeerOutcomes.value) {
+    items.push({ kind: "peerOutcome", key: "po" + outcome.id, ts: outcome.ts, outcome });
   }
   for (const r of directReceipts.value) {
     items.push({ kind: "receipt", key: "r" + r.id, ts: r.ts, r });
@@ -3499,15 +3702,11 @@ const PEER_FAVS_KEY = "wft-peer-favs";
 const peers = ref([]);
 watch(peers, (list) => {
   if (!sendTargets.value.length) return;
-  const byId = new Map((list || []).map((p) => [p.id, p]));
-  const fresh = sendTargets.value.map((t) => byId.get(t.id)).filter(Boolean);
-  const gone = sendTargets.value.length - fresh.length;
-  if (gone > 0) {
-    showToast(fresh.length ? `有 ${gone} 台目标设备已离线，已移除` : "目标设备已离线，已切回本机共享", "error");
-  }
-  const changed = fresh.length !== sendTargets.value.length
-    || fresh.some((p, i) => p !== sendTargets.value[i]);
-  if (changed) sendTargets.value = fresh;   // 刷新 IP/端口/忙碌状态
+  // Discovery updates metadata, never the chosen route. In particular do not
+  // turn a peer draft into a room draft when the last recipient disappears.
+  const live = new Map((list || []).map(p => [endpointKey(p), p]));
+  const fresh = sendTargets.value.map(t => live.get(endpointKey(t)) || t);
+  if (fresh.some((p, i) => p !== sendTargets.value[i])) sendTargets.value = fresh;
 });
 const peerFavs = ref((() => {
   try { return new Set(JSON.parse(localStorage.getItem(PEER_FAVS_KEY) || "[]")); } catch (e) { return new Set(); }
@@ -3520,12 +3719,10 @@ const peersSorted = computed(() => {
   );
   return arr;
 });
-// 只剩一台设备时多选没有意义: 自动退出, 清掉已不在列表里的目标
+// Selection survives discovery churn, including the last recipient going offline.
 watch(() => peersSorted.value.length, (n) => {
-  if (n > 1 || !multiSelectMode.value) return;
+  if (n > 1 || !multiSelectMode.value || sendTargets.value.length) return;
   multiSelectMode.value = false;
-  const alive = new Set(peersSorted.value.map((p) => p.id));
-  sendTargets.value = sendTargets.value.filter((t) => alive.has(t.id)).slice(0, n);
 });
 function isFavPeer(p) { return !!(p && peerFavs.value.has(p.id)); }
 /* Snapdrop 风格雷达: 最多 6 个点, 位置固定且稳定, 不随刷新乱跳 */
@@ -3665,9 +3862,10 @@ async function savePeerPinDialog() {
   pinChecking.value = false;
   if (res === "invalid") { showToast("配对码不正确，请重新输入", "error"); return; }
   if (res === "locked") { showToast("尝试过于频繁，请稍后再试", "error"); return; }
+  if (res !== "ok") { showToast("无法验证目标设备，未保存配对码", "error"); return; }
   savePeerPin(p, pin);
   pinDialogDevice.value = null;
-  showToast(res === "ok" ? "配对码已验证并保存" : "对方暂不可达，配对码已保存");
+  showToast("配对码已验证并保存");
 }
 function peerKey(p) { return p && p.id ? `id:${p.id}` : `${p?.ip}:${p?.port}`; }
 function savePeerPin(p, pin) {
@@ -3680,18 +3878,18 @@ function savePeerPin(p, pin) {
 }
 const pinChecking = ref(false);
 // 保存前先向对方验证配对码: 直达设备的 API 都走访问码中间件, /api/devices 最轻量。
-// 错误/限流都立即反馈且不落盘; 对方暂时不可达时仍保存(标注未验证), 不阻塞使用。
 async function verifyPeerPin(p, pin) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
+    await verifyDestination(p, ctl.signal);
     const r = await fetch(peerBase(p) + "/api/devices", {
-      headers: { "X-Access-Pin": pin },
+      ...peerPolicy, headers: { "X-Access-Pin": pin, "X-Receiver-Id": p.id },
       signal: ctl.signal,
     });
     if (r.status === 401) return "invalid";
     if (r.status === 429) return "locked";
-    return r.ok ? "ok" : "unreachable";
+    return r.ok && Array.isArray((await r.json()).devices) ? "ok" : "unreachable";
   } catch (e) {
     return "unreachable";
   } finally { clearTimeout(timer); }
@@ -3704,6 +3902,29 @@ function currentPlatform() {
 }
 /* ---------- 直发到目标设备(不弹窗, 时间线只留本机回执) ---------- */
 function peerPinOf(p) { return (peerPins.value[peerKey(p)] || "").trim(); }
+async function freshDestination(p, signal, byAddress = false) {
+  const epoch = sessionEpoch, base = apiBase.value;
+  if ((isDesktop && !base) || serviceDown() || !/^[0-9a-f:.]+$/i.test(p.ip) || !isLanHost(p.ip) ||
+      !Number.isInteger(p.port) || p.port < 1024 || p.port > 65535) throw new Error(identityError);
+  const r = await apiFetch(base + "/api/devices", { signal, redirect: "error", cache: "no-store" }, 8000);
+  const data = r.ok && await r.json();
+  if (epoch !== sessionEpoch || base !== apiBase.value || signal?.aborted || serviceDown()) throw new Error(identityError);
+  return discoveredPeer(data?.devices, p, byAddress);
+}
+async function verifyDestination(p, signal) {
+  const epoch = sessionEpoch, base = apiBase.value;
+  const ctl = new AbortController();
+  const abort = () => ctl.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, 8000);
+  try {
+    await freshDestination(p, ctl.signal);
+    await checkReceiver(peerBase(p), p.id, ctl.signal);
+    if (ctl.signal.aborted || epoch !== sessionEpoch || base !== apiBase.value || serviceDown()) throw new Error(identityError);
+  } catch (_) { throw new Error(identityError); }
+  finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
+}
 function receiptPreview(text) {
   const s = String(text || "");
   return clampChars(s, 32) + (Array.from(String(s ?? "")).length > 32 ? "…" : "");
@@ -3721,22 +3942,29 @@ async function directSendText(p, text, opts = {}) {
   }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30000);
+  const abort = () => ctl.abort();
   if (opts.signal) {
     if (opts.signal.aborted) ctl.abort();
-    else opts.signal.addEventListener("abort", () => ctl.abort(), { once: true });
+    else opts.signal.addEventListener("abort", abort, { once: true });
   }
   const pin = peerPinOf(p);
   try {
-    const headers = { "Content-Type": "application/json" };
+    await verifyDestination(p, ctl.signal);
+    if (opts.current && !opts.current()) throw new Error(identityError);
+    const headers = { "Content-Type": "application/json", "X-Receiver-Id": p.id };
     if (pin) headers["X-Access-Pin"] = pin;
+    opts.onAttempt?.();
     const r = await fetch(peerBase(p) + "/api/chat?nick=" + encodeURIComponent(curNick.value), {
+      ...peerPolicy,
       method: "POST",
       headers,
       body: JSON.stringify({
         nickname: curNick.value,
         message: text,
         clientId: opts.clientId || "",
-        ...(opts.quote ? { quote: opts.quote } : {}),
+        senderId: mySenderId.value,
+        // 直发不共享历史: id 置 0 让对端用快照, 避免与本机/对端 id 碰撞导致错引
+        ...(opts.quote ? { quote: { ...opts.quote, id: 0 }, directQuote: true } : {}),
       }),
       signal: ctl.signal,
     });
@@ -3760,6 +3988,8 @@ async function directSendText(p, text, opts = {}) {
       e.serverError = msg;
       throw e;
     }
+    const receipt = await r.json().catch(() => null);
+    if (receipt?.ok !== true || !Number.isSafeInteger(receipt.id) || receipt.id <= 0) throw new Error("消息回执无效");
     recordTransfer(p, "text", receiptPreview(text));
     addReceipt(`已向 ${p.nickname || "设备"} 发送消息：${receiptPreview(text)}`);
     return true;
@@ -3769,6 +3999,7 @@ async function directSendText(p, text, opts = {}) {
       // 主动取消不该再弹一个"发送超时"误导用户。
       if (!opts.signal?.aborted) showToast("发送超时：对方可能已离线", "error");
     }
+    else if (e?.message === identityError || e?.message === "消息回执无效") showToast(e.message, "error");
     else if (e?.message === "peer-pin") showToast("配对码不正确，请重新输入后发送", "error");
     else if (e?.message === "peer-pin-locked") showToast("配对码错误次数过多，已被对方临时限流，请稍后再试", "error");
     else if (e?.message === "peer-forbidden") showToast("浏览器端跨设备发送需对方开启访问令牌；可使用桌面/手机 App", "error");
@@ -3785,30 +4016,45 @@ async function directSendText(p, text, opts = {}) {
     }
     else showToast("发送失败：对方可能已离线或开启访问令牌", "error");
     return false;
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); opts.signal?.removeEventListener("abort", abort); }
 }
-async function peerUploadDone(p, uploadId) {
+async function peerUploadDone(p, uploadId, bytes, signal) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 8000);
+  const abort = () => ctl.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, 8000);
   try {
-    const headers = {};
+    await verifyDestination(p, ctl.signal);
+    const headers = { "X-Receiver-Id": p.id };
     const pin = peerPinOf(p);
     if (pin) headers["X-Access-Pin"] = pin;
-    const r = await fetch(peerBase(p) + API.uploadStatus(uploadId), { headers, signal: ctl.signal });
-    if (!r.ok) return null;
-    const d = await r.json().catch(() => null);
-    return d && d.done ? d : null;
-  } catch (_) {
-    return null;
+    const r = await fetch(peerBase(p) + API.uploadStatus(uploadId), { ...peerPolicy, headers, signal: ctl.signal });
+    if (!r.ok) throw new Error(String(r.status));
+    const d = await r.json();
+    return d?.ok === true && d.done === false ? null : fileReceipt(d, bytes, true);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
+}
+async function recheckPeerOutcome(outcome) {
+  const epoch = sessionEpoch;
+  const current = () => epoch === sessionEpoch && pendingPeerOutcomes.value.includes(outcome);
+  return checkCancellation(outcome, () => peerUploadDone(outcome.peer, outcome.uploadId, outcome.bytes), current, name => {
+    recordTransfer(outcome.peer, "file", name, outcome.bytes);
+    addReceipt(`${outcome.peer.nickname || outcome.peer.ip} 已确认收到「${name}」`);
+    pendingPeerOutcomes.value = pendingPeerOutcomes.value.filter(item => item !== outcome);
+  });
 }
 async function directSendFiles(p, files, opts = {}) {
   const list = Array.from(files || []);
   const sent = new Set();
-  let ok = 0, failed = 0, firstError = "", authAbort = false;
-  const fail = () => ({ allOk: false, sent, failed: failed || (list.length - ok), error: firstError, authAbort });
+  let uncertainIndex = -1;
+  let ok = 0, failed = 0, firstError = "", authAbort = false, attempted = false;
+  const fail = (failureCount = failed || (list.length - ok)) => ({
+    allOk: false, sent, attempted, uncertainIndex, failed: failureCount, error: firstError, authAbort,
+  });
   if (!p || !list.length) return fail();
   if (!isLanHost(p.ip) || !(Number(p.port) > 0 && Number(p.port) <= 65535)) {
     showToast("设备地址不可用，请刷新设备列表", "error");
@@ -3819,6 +4065,10 @@ async function directSendFiles(p, files, opts = {}) {
     showToast(`正在发送，已排队 ${list.length} 个文件`, "success");
     const waitStart = Date.now();
     while (directSending.value && Date.now() - waitStart < 15 * 60 * 1000) {
+      if (opts.signal && opts.signal.aborted) {
+        firstError = "已取消";
+        return fail(0);
+      }
       await new Promise((r) => setTimeout(r, 250));
     }
     if (directSending.value) {
@@ -3827,12 +4077,20 @@ async function directSendFiles(p, files, opts = {}) {
       return fail();
     }
   }
+  if (opts.signal && opts.signal.aborted) {
+    firstError = "已取消";
+    return fail(0);
+  }
   directSending.value = true;
   const pin = peerPinOf(p);
   let forbidden = 0, unauthorized = 0, rateLimited = 0;
   showToast(`正在发送 ${list.length} 个文件到 ${p.nickname || "设备"}…`);
   try {
     for (let i = 0; i < list.length; i++) {
+      if (opts.signal && opts.signal.aborted) {
+        firstError = firstError || "已取消";
+        break;
+      }
       const f = list[i];
       if (!opts.manual && !sendTargets.value.some((t) => t.id === p.id)) {
         // 目标已切走/取消选择: 不再向旧目标打剩余文件，但要把未发送数报给调用方。
@@ -3841,98 +4099,56 @@ async function directSendFiles(p, files, opts = {}) {
         break;
       }
       const rel = f.webkitRelativePath || f.name;
-      // 上次失败可能只是响应丢失: 重试前先问对端"这个幂等键完成了吗"。
-      if (f.__ccUploadAttempted && f.__ccUploadId) {
-        const done = await peerUploadDone(p, f.__ccUploadId);
-        if (done) {
-          ok++;
-          sent.add(f);
-          recordTransfer(p, "file", rel);
-          continue;
-        }
-      }
+      let uploadId, fileAttempted = false;
       try {
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open("POST", peerBase(p) + API.upload, true);
-          xhr.setRequestHeader("X-Filename", encodeURIComponent(rel));
-          xhr.setRequestHeader("X-File-Size", String(f.size));
-          const uid = stableUploadId(f);
-          if (uid) xhr.setRequestHeader("X-Upload-Id", uid);
-          xhr.setRequestHeader("X-Nickname", encodeURIComponent(curNick.value));
-          if (pin) xhr.setRequestHeader("X-Access-Pin", pin);
-          xhr.timeout = 10 * 60 * 1000;
-          // 半开连接时 XHR 既不 error 也不 timeout: 125s 无上传进展就中止,
-          // 否则 directSending 会锁死 10 分钟并阻塞后续直发。
-          let lastTick = Date.now();
-          let settled = false;
-          // resolve 携带服务端回执的 final 相对路径(同名改名时非空), 与本机上传一致
-          const done = (err, finalRel) => {
-            if (settled) return;
-            settled = true;
-            clearInterval(stall);
-            err ? reject(err) : resolve(finalRel || "");
+        uploadId = stableUploadId(f);
+        if (pendingPeerOutcomes.value.some(item => item.uploadId === uploadId && item.peer.id === p.id)) {
+          uncertainIndex = i;
+          attempted = true;
+          break; // The existing card owns this attempt; never start another POST for it.
+        }
+        let finalRel = null;
+        if (peerAttempts.get(f)?.has(p.id)) finalRel = await peerUploadDone(p, uploadId, f.size, opts.signal);
+        if (!finalRel) {
+          await verifyDestination(p, opts.signal);
+          if (opts.signal?.aborted || (!opts.manual && !sendTargets.value.some(t => endpointKey(t) === endpointKey(p)))) throw new Error("aborted");
+          const headers = {
+            "X-Receiver-Id": p.id, "X-Filename": encodeURIComponent(rel), "X-File-Size": String(f.size),
+            "X-Upload-Id": uploadId, "X-Nickname": encodeURIComponent(curNick.value), "X-Sender-Id": mySenderId.value,
           };
-          const stall = setInterval(() => {
-            if (Date.now() - lastTick <= 125000) return;
-            try { xhr.abort(); } catch (_) {}
-            done(new Error("timeout"));
-          }, 5000);
-          xhr.upload.onprogress = () => { lastTick = Date.now(); };
-          xhr.onload = () => {
-            if (xhr.status === 200) {
-              // 同名自动改名: 对端目录已有同名时服务端返回 {final}, 不解析会丢回执
-              let fin = "";
-              try {
-                const j = JSON.parse(xhr.responseText || "{}");
-                fin = typeof j.final === "string" ? j.final : "";
-              } catch (_) {}
-              done(null, fin);
-              return;
-            }
-            // 把服务端的 400/413/500/507 文案取出来: 只按状态码白名单判断会把
-            // "磁盘空间不足/路径过长"这类真实原因吞掉, 用户只看到"发送失败"。
-            let msg = "";
-            try {
-              const j = JSON.parse(xhr.responseText || "{}");
-              msg = j.error || j.message || "";
-            } catch (_) {}
-            const e = new Error(String(xhr.status));
-            e.serverError = msg;
-            done(e);
-          };
-          xhr.onerror = () => done(new Error("network"));
-          xhr.ontimeout = () => done(new Error("timeout"));
-          const abort = () => {
-            try { xhr.abort(); } catch (_) {}
-            done(new Error("aborted"));
-          };
-          if (opts.signal) {
-            if (opts.signal.aborted) abort();
-            else opts.signal.addEventListener("abort", abort, { once: true });
-          }
-          xhr.send(f);
-        }).then((finalRel) => {
-          // 与本机上传同款提示: 改名后发送方必须知道实际落盘名, 否则记录与对端不一致
-          const base = rel.split("/").pop();
-          const finalBase = String(finalRel || "").split("/").pop();
-          if (finalBase && finalBase !== base) {
-            showToast(`对方目录已有同名文件，已存为 「${finalBase}」`);
-          }
-        });
+          if (pin) headers["X-Access-Pin"] = pin;
+          finalRel = await uploadPeerFile(peerBase(p), API.upload, headers, f, opts.signal, () => {
+            attempted = true;
+            fileAttempted = true;
+            if (!peerAttempts.has(f)) peerAttempts.set(f, new Set());
+            peerAttempts.get(f).add(p.id);
+          });
+        }
+        if (rel !== finalRel) showToast(`对方已存为「${finalRel}」`);
         ok++;
         sent.add(f);
-        recordTransfer(p, "file", rel);
+        recordTransfer(p, "file", finalRel, f.size);
       } catch (err) {
-        failed++;
-        try { f.__ccUploadAttempted = true; } catch (_) {}
         const status = String(err?.message || "");
+        if (opts.signal?.aborted || status === "aborted" || status === "timeout") {
+          if (fileAttempted) {
+            uncertainIndex = i;
+            pendingPeerOutcomes.value.push({
+              id: ++directReceiptSeq, ts: Date.now() / 1000,
+              peer: { id: p.id, ip: p.ip, port: p.port, nickname: p.nickname },
+              uploadId, bytes: f.size, name: rel, checking: false, message: "发送已取消，接收结果待确认",
+            });
+          }
+          firstError = "已取消";
+          break;
+        }
+        failed++;
         const serverMsg = String(err?.serverError || "").trim();
         if (!firstError) {
           firstError = serverMsg || (status === "network" ? "网络中断"
             : status === "timeout" ? "传输超时"
             : status === "aborted" ? "已取消"
-            : `HTTP ${status}`);
+            : /^\d+$/.test(status) ? `HTTP ${status}` : status);
         }
         // 401/429/403 说明"继续用同一凭据重试只会把对方 IP 越锁越死": 必须立即
         // 中止整批, 让用户先更新配对码或等限流窗口结束, 而不是把剩余文件全打一遍。
@@ -3942,7 +4158,7 @@ async function directSendFiles(p, files, opts = {}) {
         }
         if (status === "429") { rateLimited++; authAbort = true; failed += list.length - i - 1; break; }
         if (status === "403") { forbidden++; authAbort = true; failed += list.length - i - 1; break; }
-        if (status === "aborted" || status === "timeout" || status === "network") {
+        if (!/^\d+$/.test(status) || status === "409" || status === "428") {
           failed += list.length - i - 1; break;
         }
         // 400/413/500/507 等逐文件失败: 继续下一份, 最终统一汇总。
@@ -3953,9 +4169,10 @@ async function directSendFiles(p, files, opts = {}) {
   if (ok) addReceipt(`已向 ${p.nickname || "设备"} 发送 ${ok} 个文件`);
   // 用户主动取消: 已发出去的文件照常记回执, 但不再弹"发送失败"吓人。
   const userAborted = !!(opts.signal && opts.signal.aborted);
-  if (userAborted) {
-    if (ok) showToast(`已取消，已发送 ${ok} 个文件`);
-    return fail();
+  if (userAborted || uncertainIndex >= 0) {
+    if (uncertainIndex >= 0) showToast("发送已取消，可在时间线核对文件回执");
+    else if (ok) showToast(`已取消，已发送 ${ok} 个文件`);
+    return fail(failed);
   }
   if (!ok) {
     showToast(unauthorized ? "配对码不正确，请重新输入后重试"
@@ -3971,6 +4188,7 @@ async function directSendFiles(p, files, opts = {}) {
   }
   return { allOk: true, sent, failed: 0, error: "", authAbort: false };
 }
+const peerAttempts = new WeakMap();
 const discoveryInfo = ref({ started: false, joined: false, error: "" });
 const peersRefreshing = ref(false);
 let peersSeq = 0;
@@ -4037,7 +4255,11 @@ function onContextMenu(e) {
   if (!isDesktop) return;   // 浏览器保留原生菜单
   const t = e.target;
   if (t && t.closest && t.closest("input,textarea,[contenteditable='true']")) return;
-  // 弹层打开时不叠加右键菜单
+  // 弹层打开时不叠加右键菜单(通用选择器兜底, 避免新增弹层后漏判)
+  if (t && t.closest && t.closest(".dialog-overlay, .send-dialog-overlay, .tx-action-overlay, .pv-overlay")) {
+    e.preventDefault();
+    return;
+  }
   if (diagnosticsOpen.value || manualSendOpen.value || qrShow.value || previewName.value || needPin.value || showDel.value || introShow.value) return;
   e.preventDefault();
   const sel = String(window.getSelection()?.toString() || "").trim();
@@ -4070,11 +4292,11 @@ function ctxDiagnose() {
 function ctxPasteInput() {
   closeContextMenu();
   if (view.value !== "transfer") { showToast("请先回到消息发送页", "error"); return; }
+  const pin = pinDestination();
   readLocalClipboardText().then((text) => {
-    if (text && text.trim()) {
-      _fillChatText(text, "已粘贴剪贴板文本");
-      publishSharedClip(text, true);
-    } else showToast("剪贴板为空或当前页面无法读取", "error");
+    if (!checkDestination(pin)) return;
+    if (text) fillLocalPaste(text, pin);
+    else showToast("剪贴板为空或当前页面无法读取", "error");
   });
 }
 function ctxManualSend() { closeContextMenu(); openManualSend(); }
@@ -4083,14 +4305,18 @@ function ctxFileOpen() { const n = contextMenu.value?.file; closeContextMenu(); 
 function ctxFileCopy() { const n = contextMenu.value?.file; closeContextMenu(); if (n) copyFileToClipboard(n); }
 function ctxFileShare() { const n = contextMenu.value?.file; closeContextMenu(); if (n) shareFile(n); }
 function ctxFileLocate() { const n = contextMenu.value?.file; closeContextMenu(); if (n) locateFile(n); }
-/* ---------- 手动发送（LocalSend 式：不依赖发现，直接填 IP:端口） ---------- */
+/* ---------- 手动发送：按 IP:端口匹配已发现的设备 ---------- */
 const manualSendOpen = ref(false);
 const manualAddr = ref("");
 const manualText = ref("");
 const manualFiles = ref([]);
 const manualSending = ref(false);
 let manualAbortCtrl = null;
-const sendDialogTarget = ref(null);   // null = 手动 IP:端口
+// 手动发送的文本幂等键: 响应丢失后重试沿用同一个 clientId，避免对方
+// 聊天里出现两条相同消息(聊天页的 sendChat 已有同款机制)。
+let manualDraftId = "";
+let manualDraftText = "";
+const sendDialogTarget = ref(null);   // 草稿绑定的接收设备；关闭面板不解除绑定
 const sendTab = ref("files");         // files | folder | text | clipboard
 const sendDialogName = computed(() => {
   const p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
@@ -4107,39 +4333,23 @@ const sendDialogReady = computed(() => {
   const p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
   return !!(p && (manualFiles.value.length || manualText.value.trim()));
 });
-function pickManualFiles() { document.getElementById("manualFileInput")?.click(); }
+function pickManualFiles() { openPinnedChooser("manualFileInput", "dialog"); }
 function pickManualFolder() {
   if (isIOS) { showToast("iOS 不支持选择文件夹，请改用「文件」多选", "error"); return; }
-  document.getElementById("manualDirInput")?.click();
+  openPinnedChooser("manualDirInput", "dialog");
 }
-function pickManualPhotos() { document.getElementById("manualPhotoInput")?.click(); }
-async function onSendDrop(e) {
-  if (collecting.value) return;
-  collecting.value = true;
-  try {
-    // 与主页面拖入共用同一套递归: dataTransfer.files 对目录通常只给一个
-    // size=0 的 File, 直接 concat 会把文件夹当成空文件发给对方。
-    const files = await collectDroppedFiles(e.dataTransfer);
-    if (collectSkipped) {
-      showToast(`已跳过 ${collectSkipped} 个文件（目录超过 8 层或无法读取）`, "error");
-    }
-    if (!files || !files.length) {
-      if (!collectSkipped) showToast("文件夹为空或不含可上传文件", "error");
-      return;
-    }
-    manualFiles.value = manualFiles.value.concat(files);
-  } finally {
-    collecting.value = false;
-  }
-}
+function pickManualPhotos() { openPinnedChooser("manualPhotoInput", "dialog"); }
+function onSendDrop(e) { return acquireDrop(e.dataTransfer, pinDestination("dialog")); }
 function setSendTab(t) {
   sendTab.value = t;
   if (t === "clipboard" && !manualText.value.trim()) loadClipboardForSend();
 }
 async function loadClipboardForSend() {
+  const pin = pinDestination("dialog");
   try {
     const text = await readLocalClipboardText();
-    if (text && text.trim()) manualText.value = text;
+    if (!checkDestination(pin)) return;
+    if (text) manualText.value = text;
     else showToast("剪贴板为空或当前页面无法读取", "error");
   } catch (e) {
     showToast("剪贴板为空或当前页面无法读取", "error");
@@ -4152,7 +4362,6 @@ function openManualSend() {
     showToast("浏览器端不支持跨设备直发，请使用桌面端或手机 App", "error");
     return;
   }
-  sendDialogTarget.value = null;
   sendTab.value = "files";
   manualSendOpen.value = true;
   // 保留上次取消/失败时的地址、文本与已选文件, 方便直接重试。
@@ -4162,9 +4371,15 @@ function closeManualSend() {
   // 发送中关闭/取消: 必须中止批次，不能把整个 App 锁在弹框里。
   if (manualSending.value && manualAbortCtrl) {
     try { manualAbortCtrl.abort(); } catch (_) {}
-    manualSending.value = false;
   }
   manualSendOpen.value = false;
+}
+function discardManualDraft() {
+  if (manualSending.value) return;
+  manualText.value = "";
+  manualFiles.value = [];
+  manualDraftId = "";
+  manualDraftText = "";
   sendDialogTarget.value = null;
 }
 function parseManualTarget(raw) {
@@ -4188,39 +4403,68 @@ function parseManualTarget(raw) {
   return { id: `manual-${host}:${port}`, nickname: `手动 ${host}`, ip: host, port, platform: "manual" };
 }
 function onManualFiles(e) {
-  const files = Array.from((e.target && e.target.files) || []);
-  if (e.target) e.target.value = "";
+  const files = Array.from(e.target.files || []);
+  const pin = takeChooserPin(e.target);
+  e.target.value = "";
+  if (files.length) appendManualFiles(files, pin);
+}
+function appendManualFiles(list, pin) {
+  if (!checkDestination(pin)) return;
+  const files = filterUploadDepth(list);
   if (files.length) manualFiles.value = manualFiles.value.concat(files);
 }
 function removeManualFile(i) { manualFiles.value.splice(i, 1); }
 async function submitManualSend() {
   if (manualSending.value) return;
-  const p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
+  let p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
   if (!p) { showToast("请输入 IP 或 IP:端口，例如 10.161.118.123", "error"); return; }
-  const text = manualText.value.trim();
+  const text = manualText.value.trim() ? manualText.value : "";
   const files = manualFiles.value.slice();
   if (!text && !files.length) { showToast("请输入文本或选择文件", "error"); return; }
   manualSending.value = true;
   const ctl = new AbortController();
   manualAbortCtrl = ctl;
   try {
+    // A typed address is not a receiver identity. Bind it once for this draft,
+    // including retries, instead of guessing an ID or trusting an old address PIN.
+    if (!sendDialogTarget.value) {
+      try {
+        const resolved = await freshDestination(p, ctl.signal, true);
+        if (ctl.signal.aborted || !manualSendOpen.value || endpointKey(p) !== endpointKey(parseManualTarget(manualAddr.value))) return;
+        sendDialogTarget.value = p = resolved;
+      } catch (_) { showToast(identityError, "error"); return; }
+    }
     let allOk = true;
     if (text) {
-      const tOk = await directSendText(p, text, { signal: ctl.signal });
-      if (tOk) manualText.value = "";   // 成功的部分先清掉, 失败的部分留作重试
+      if (manualDraftText !== text || !manualDraftId) {
+        manualDraftText = text;
+        manualDraftId = newClientMsgId();
+      }
+      const tOk = await directSendText(p, text, { signal: ctl.signal, clientId: manualDraftId });
+      if (tOk && manualText.value === text) {
+        // 只在用户没有继续编辑时清空; 发送期间新输入的内容不能被吞掉
+        manualText.value = "";
+        manualDraftId = "";
+        manualDraftText = "";
+      }
       allOk = tOk && allOk;
     }
     if (files.length && !ctl.signal.aborted) {
       const fRes = await directSendFiles(p, files, { manual: true, signal: ctl.signal });
-      // 部分成功时只保留失败项: 原实现把已成功文件也留下, 重试会重复发送
-      if (fRes.sent.size) {
-        manualFiles.value = manualFiles.value.filter(f => !fRes.sent.has(f));
+      // 待核对文件只留元数据；尚未开始的文件保留在草稿里。
+      if (fRes.sent.size || fRes.uncertainIndex >= 0) {
+        manualFiles.value = manualFiles.value.filter(f => !fRes.sent.has(f) && f !== files[fRes.uncertainIndex]);
       }
       allOk = fRes.allOk && allOk;
     }
     if (ctl.signal.aborted || !manualSendOpen.value) return;
     // 只有全部成功才关闭弹框；失败/超时保留未成功的文本与文件供重试。
-    if (allOk) { manualSendOpen.value = false; sendDialogTarget.value = null; }
+    if (allOk && !manualText.value && !manualFiles.value.length) {
+      manualDraftId = "";
+      manualDraftText = "";
+      sendDialogTarget.value = null;
+      manualSendOpen.value = false;
+    }
   } finally {
     manualSending.value = false;
     if (manualAbortCtrl === ctl) manualAbortCtrl = null;
@@ -4272,39 +4516,37 @@ const discoverLanHint = computed(() => {
 /* 偏好已开、等待重启服务生效 */
 const discoverLanPending = computed(() => discoverLanHint.value && openLanEnabled.value);
 async function restartServiceForLan() {
-  if (mobileShell) { await restartMobileService(); return; }
-  if (!isRealDesktop) return;
   try {
-    if (running.value) await tauriInvoke("control_stop_cmd");
-    running.value = false;
-    await _restartForDirSwitch();
-    refreshStatus();
-  } catch (e) {
-    showToast("重启服务失败，请到「服务中心」手动重启", "error");
-  }
-}
-async function enableLanFromDiscover() {
-  if (!(mobileShell || isRealDesktop)) return;
-  try {
-    const d = await tauriInvoke("set_open_lan_cmd", { open: true });
-    openLanEnabled.value = !!(d && d.openLan);
-    if (running.value) {
-      await restartServiceForLan();
-      showToast("已开启局域网访问，服务已重启");
-    } else {
-      showToast("已开启局域网访问，启动服务后生效");
+    if (mobileShell) {
+      if (!await restartMobileService()) return false;
+    } else if (isRealDesktop) {
+      await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止服务失败，请到服务中心重试");
+      running.value = false;
+      if (!await _restartForDirSwitch()) return false;
+    } else return false;
+    const status = await tauriInvoke("control_status_cmd");
+    if (status.running !== true || status.lanActive !== true) {
+      throw new Error("局域网监听未就绪，请检查服务状态");
     }
+    lanActive.value = true;
+    return true;
   } catch (e) {
-    showToast("开启失败，请到设置页重试", "error");
+    showToast(e?.message || "重启服务失败，请检查服务状态", "error");
+    return false;
   }
 }
+const lanBusy = ref(false);
 async function handleLanDiscoverAction() {
+  if (lanBusy.value || !(mobileShell || isRealDesktop)) return;
   if (discoverLanPending.value) {
-    await restartServiceForLan();
-    showToast("服务已重启，局域网访问已生效");
+    lanBusy.value = true;
+    try {
+      if (await restartServiceForLan()) showToast("服务已重启，局域网访问已生效");
+    } finally { lanBusy.value = false; }
     return;
   }
-  await enableLanFromDiscover();
+  lanAskPin.value = true;
+  lanAskOpen.value = true;
 }
 /* 手机 App 首次运行: 安全模式(仅回环)下桌面端永远发现不了手机。
    用一次性弹框让用户明确选择, 而不是把"设备列表为空"留给用户自己猜。 */
@@ -4321,34 +4563,39 @@ function maybeAskLan() {
   lanAskOpen.value = true;
 }
 function markLanAsked() {
+  if (!mobileShell) return;
   lanAskSeen = true;
   try { localStorage.setItem(LAN_ASK_KEY, "1"); } catch (e) {}
   // WKWebView localStorage 可能不落盘: 同步一份 Rust pref, 重启不再重复首装询问
   saveTextPref("lan-asked", "1");
 }
 async function acceptLanAsk() {
-  markLanAsked();
+  if (!lanAskOpen.value || lanBusy.value) return;
+  lanBusy.value = true;
   lanAskOpen.value = false;
   try {
-    const d = await tauriInvoke("set_open_lan_cmd", { open: true });
-    openLanEnabled.value = !!(d && d.openLan);
-    // 先落令牌再重启服务: 重启后本机请求(WS/轮询)立即带上新码, 不会先吃一轮 401
-    if (lanAskPin.value && !pinEnabled.value) {
-      const p = await tauriInvoke("set_access_pin_cmd", { enable: true });
-      if (p && p.ok) {
-        pinEnabled.value = true;
-        pinCode.value = p.pin || "";
-        accessPin.value = p.pin || "";
-        try { localStorage.setItem(LS.pin, accessPin.value); } catch (e) {}
-        saveTextPref("access-pin", accessPin.value);
+    await optIntoLan(tauriInvoke, lanAskPin.value && !pinEnabled.value, pin => {
+      syncPinState({ pinEnabled: true, pin });
+      if (mobileShell) {
+        accessPin.value = pin;
+        try { localStorage.setItem(LS.pin, pin); } catch (e) {}
+        saveTextPref("access-pin", pin);
       }
+    });
+    openLanEnabled.value = true;
+    markLanAsked();
+    if (!running.value) {
+      showToast("局域网设置已保存，下次启动服务时生效");
+      return;
     }
-    await restartMobileService();
+    if (!await restartServiceForLan()) return;
     showToast(pinEnabled.value
       ? `已开启局域网访问，配对码 ${pinCode.value}`
       : "已开启局域网访问，其他设备可以发现本机了");
   } catch (e) {
-    showToast("开启失败，请到设置页重试", "error");
+    showToast(e?.message || "开启失败，请到设置页重试", "error");
+  } finally {
+    lanBusy.value = false;
   }
 }
 function dismissLanAsk() {
@@ -4417,6 +4664,7 @@ async function loadSharedClip() {
       updatedAt,
       from: typeof d.from === "string" ? d.from : "",
     };
+    return sharedClip.value;
   } catch (e) {
   } finally {
     if (seq === sharedClipLoadSeq) sharedClipLoading.value = false;
@@ -4428,8 +4676,12 @@ async function publishSharedClip(text, silent = false) {
   // 所有发布入口的统一闸门: 自动同步关闭时, 右键粘贴/＋粘贴/内联粘贴都只能
   // 填输入框, 不能把用户未发送的剪贴板内容写进局域网共享槽。
   if (!clipSyncEnabled.value) return false;
-  const val = clampChars(String(typeof text === "string" ? text : ""), 20000).trim();
-  if (!val) { if (!silent) showToast("剪贴板为空", "error"); return false; }
+  const val = typeof text === "string" ? text : "";
+  if (!val.trim()) { if (!silent) showToast("剪贴板为空", "error"); return false; }
+  if (Array.from(val).length > 20000 || /[\u0000\u0001]/.test(val)) {
+    if (!silent) showToast("无法完整同步此剪贴板文本", "error");
+    return false;
+  }
   if (sharedClipSaving.value) return false;
   sharedClipSaving.value = true;
   try {
@@ -4454,8 +4706,8 @@ async function publishSharedClip(text, silent = false) {
 function publishPastedText(text, target) {
   // 自动同步关闭时, 粘贴只填充输入框, 不把用户未发送的内容写进局域网共享槽
   if (!clipSyncEnabled.value) return;
-  const t = clampChars(String(text || ""), 20000).trim();
-  if (!t || !running.value || isQrPetWindow) return;
+  const t = text;
+  if (!t.trim() || !running.value || isQrPetWindow) return;
   // 只回传"在聊天输入框里粘贴"的文本 —— 全局 paste 监听会把配对码、昵称、
   // 日志搜索等输入框的粘贴也外发, 属于越权收集敏感输入。
   if (!target || !target.closest || !target.closest(".tx-input")) return;
@@ -4466,10 +4718,10 @@ function publishPastedText(text, target) {
    HTTP 局域网页面读不到时返回空串, 由调用方引导长按粘贴。 */
 async function readLocalClipboardText() {
   if (isDesktop) {
-    try { const t = await readClipboardText(); if (t && t.trim()) return t; } catch (_) {}
+    try { const t = await readClipboardText(); if (t) return t; } catch (_) {}
   }
   if (navigator.clipboard && window.isSecureContext) {
-    try { const t = await navigator.clipboard.readText(); if (t && t.trim()) return t; } catch (_) {}
+    try { const t = await navigator.clipboard.readText(); if (t) return t; } catch (_) {}
   }
   return "";
 }
@@ -4481,12 +4733,14 @@ async function readLocalClipboardText() {
 let clipSyncTimer = null;
 let clipSyncReady = false;
 let clipSyncBusy = false;
+let clipSyncGen = 0;        // 每次 stop 自增: 迟到的 init await 不得复活同步
 let lastSentClip = "";
 let lastAppliedClip = "";
 let clipRemoteTick = 0;
 let pendingRemoteApply = false;
 
 function stopClipboardSync() {
+  clipSyncGen++;   // 让在途 init 的 await 返回后作废
   if (clipSyncTimer) clearInterval(clipSyncTimer);
   clipSyncTimer = null;
   clipSyncReady = false;
@@ -4496,11 +4750,14 @@ function stopClipboardSync() {
 }
 async function initClipboardSync() {
   if (!isDesktop || isQrPetWindow || clipSyncTimer || !clipSyncEnabled.value) return;
+  const gen = clipSyncGen;
   await loadSharedClip();
-  const local = (await readLocalClipboardText()).trim();
+  if (gen !== clipSyncGen || !clipSyncEnabled.value) return;
+  const local = await readLocalClipboardText();
   // 首次连接只记基线: 不把服务端旧内容覆盖到本机, 也不把本机旧内容强行发布
+  if (gen !== clipSyncGen || !clipSyncEnabled.value || clipSyncTimer) return;
   lastSentClip = local;
-  lastAppliedClip = (sharedClip.value.text || "").trim();
+  lastAppliedClip = sharedClip.value.text || "";
   clipSyncReady = true;
   clipSyncTimer = setInterval(syncClipboardTick, 1500);
 }
@@ -4511,7 +4768,7 @@ async function restartClipboardSync() {
   if (clipSyncEnabled.value) await initClipboardSync();
 }
 async function applyRemoteClipboard() {
-  if (!isDesktop || !clipSyncReady) return;
+  if (!isDesktop || !clipSyncReady || !clipSyncEnabled.value) return;
   // 本地发布在途时不要套用远端快照: 否则刚发出去的新内容可能被旧响应覆盖。
   if (sharedClipSaving.value) return;
   // 页面隐藏(收进托盘/最小化/切后台)时不写系统剪贴板: 防止后台被远端静默注入。
@@ -4520,7 +4777,7 @@ async function applyRemoteClipboard() {
   // 正在读/写本机剪贴板: 记住这次远端变化, 等当前操作结束后补写 ——
   // 直接 return 会丢掉 WS 事件, 表现为"手机发了但电脑剪贴板没变"。
   if (clipSyncBusy) { pendingRemoteApply = true; return; }
-  const remote = (sharedClip.value.text || "").trim();
+  const remote = sharedClip.value.text || "";
   if (!remote || remote === lastAppliedClip || remote === lastSentClip) return;
   clipSyncBusy = true;
   try {
@@ -4539,7 +4796,7 @@ async function applyRemoteClipboard() {
   }
 }
 async function syncClipboardTick() {
-  if (!isDesktop || !clipSyncReady || clipSyncBusy) return;
+  if (!isDesktop || !clipSyncReady || clipSyncBusy || !clipSyncEnabled.value) return;
   // 页面不可见时不读取/发布本机剪贴板: 避免托盘/最小化期间复制的敏感内容被自动共享
   if (document.visibilityState !== "visible") return;
   // 每 ~4.5s 兜底拉一次服务端: WS 断线时仍能收到另一端的变化
@@ -4548,8 +4805,8 @@ async function syncClipboardTick() {
     await loadSharedClip();
     await applyRemoteClipboard();
   }
-  const local = (await readLocalClipboardText()).trim();
-  if (!local || local === lastSentClip || local === lastAppliedClip || local === (sharedClip.value.text || "").trim()) return;
+  const local = await readLocalClipboardText();
+  if (!local.trim() || local === lastSentClip || local === lastAppliedClip || local === sharedClip.value.text) return;
   const prev = lastSentClip;
   lastSentClip = local;   // 先置位: 自己的 POST 回声不能被当成远端变化
   clipSyncBusy = true;
@@ -4790,7 +5047,8 @@ function renderQuote(q) {
   if (!q || !q.message) return "";
   const nick = escHtml(String(q.nickname || ""));
   const text = escHtml(String(q.message)).replace(/\s*\n\s*/g, " ");
-  return `<div class="tx-quote"><b>${nick}</b><span>${text}</span></div>`;
+  const ext = q.external ? '<em class="tx-quote-ext">外部引用</em>' : "";
+  return `<div class="tx-quote"><b>${nick}</b>${ext}<span>${text}</span></div>`;
 }
 /* 聊天内链接点击: 注册在组件生命周期内(挂载/卸载成对), 避免热重载时重复监听 */
 function onDocChatClick(e) {
@@ -4856,7 +5114,11 @@ async function loadChat() {
     // 新消息复用同一 id, "删除+新增"在一次拉取内完成会被误判为没变化。
     let prevLastId = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].id : 0;
     const visible = msgs.filter((m) => m.timestamp > clearedTs.value);
-    const sig = visible.map((m) => m.id).join(",") + "|" + clearedTs.value;
+    // 签名包含引用状态: 服务端删除原消息后会清空引用，只比 id 会让本地
+    // 消息对象保持旧 quote，引用原文永远不消失。
+    const sig = visible
+      .map((m) => `${m.id}${m.quote ? "q" + m.quote.id : "-"}`)
+      .join(",") + "|" + clearedTs.value;
     if (sig !== loadChat._sig) {
       loadChat._sig = sig;
       chatMsgs.value = visible;
@@ -4879,13 +5141,14 @@ async function loadChat() {
     }
     if (isQrPetWindow && petActivity.observeMessages(msgs)) markPetNotify();
     // 首次拉取把已有历史视为已读: 后台自启/刚打开页面时不应顶着 99+ 未读
-    if (firstLoad) {
-      markChatSeen();   // 被设备/文件页或弹层遮住时不算已读
-    // 断网恢复: 失联期间离线清空了本地计数, 恢复首拉若按全量算未读会瞬间冲到 99+ ——
-    // 把恢复瞬间的历史视为已读, 之后的新消息照常计数(仍受遮罩判断约束)
-    } else if (chatRecoveredOffline) {
+    // 断网恢复必须在 firstLoad 之前消费: 恢复首拉的 _init=false 同时满足 firstLoad,
+    // 旧顺序会先走 markChatSeen 并把恢复标志留到下一次, 下一次无条件 setSeenToLatest
+    // 会把恢复后新到的消息也标已读。
+    if (chatRecoveredOffline) {
       chatRecoveredOffline = false;
-      markChatSeen();
+      setSeenToLatest();
+    } else if (firstLoad) {
+      markChatSeen();   // 被设备/文件页或弹层遮住时不算已读
     } else if (atBottom.value) {
       markChatSeen();
     } else {
@@ -4970,27 +5233,43 @@ async function deleteMessage(m) {
   }
 }
 function _fillChatText(text, msg = "已粘贴剪贴板文本") {
-  chatInput.value = clampChars(text, cfg.value.msgMax);
+  chatInput.value = text; // The composer shows the limit and disables Send; never truncate a paste.
   showToast(msg);
   nextTick(() => { const el = document.querySelector(".tx-input"); if (el) el.focus(); });
 }
 /* 原生剪贴板图片 → PNG File: 插件给的是 RGBA 原始像素, 经 canvas 编码后才能上传 */
-async function _pasteNativeImage() {
-  const img = await readClipboardImage();
+async function _pasteNativeImage(pin) {
+  let img;
+  try { img = await readClipboardImage(); } catch (_) { return false; }
   if (!img) return false;
+  try { return await pasteImageResource(img, pin); }
+  finally { await img.close(); }
+}
+async function pasteImageResource(img, pin) {
+  if (!checkDestination(pin)) return true;
   const size = await img.size();
-  if (!size || !size.width || !size.height) return false;
+  if (!size?.width || !size.height) throw new Error("无效的图片尺寸");
+  // 大截图解码成 RGBA 会瞬间占用数百 MB, 移动 WebView 会直接杀进程。
+  // 16M 像素(约 4000×4000)已足够; 超限提示改用文件方式发送。
+  if (size.width * size.height > 8_000_000) {
+    showToast("图片过大，请用文件方式发送", "error");
+    return true;
+  }
   const rgba = await img.rgba();
+  const pixels = rgba instanceof Uint8ClampedArray ? rgba : new Uint8ClampedArray(rgba);
+  if (pixels.length > 32 * 1024 * 1024) {
+    showToast("图片过大，请用文件方式发送", "error");
+    return true;
+  }
   const canvas = document.createElement("canvas");
   canvas.width = size.width;
   canvas.height = size.height;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return false;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), size.width, size.height), 0, 0);
+  if (!ctx) throw new Error("无法转换图片");
+  ctx.putImageData(new ImageData(pixels, size.width, size.height), 0, 0);
   const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
-  if (!blob) return false;
-  handleIncomingFiles([new File([blob], `粘贴图片-${Date.now()}.png`, { type: "image/png" })]);
-  showToast("已粘贴剪贴板图片");
+  if (!blob) throw new Error("无法转换图片");
+  handleIncomingFiles([new File([blob], `粘贴图片-${Date.now()}.png`, { type: "image/png" })], pin);
   return true;
 }
 /* 点「粘贴」: 先看剪贴板有没有文本, 再看有没有图片/文件; 都没有才提示。
@@ -4998,42 +5277,55 @@ async function _pasteNativeImage() {
    浏览器仅在安全上下文(https/localhost)才有 Clipboard API, http 局域网地址读不到。 */
 /* 唯一「粘贴」入口: 本机剪贴板优先; 本机读不到(HTTP 局域网页)时
    直接回填另一端共享的文本, 不弹面板。 */
-async function pasteSharedClipToInput() {
-  if (serviceDown()) return false;
-  await loadSharedClip();
-  const t = (sharedClip.value.text || "").trim();
+async function pasteSharedClipToInput(pin) {
+  if (!checkDestination(pin)) return true;
+  const clip = await loadSharedClip();
+  if (!checkTextDestination(pin)) return true;
+  const t = clip?.text || "";
   if (!t) return false;
   _fillChatText(t, "已粘贴电脑剪贴板");
   return true;
 }
+function fillLocalPaste(text, pin) {
+  if (!checkTextDestination(pin)) return;
+  _fillChatText(text);
+  if (!pin.targets.length) publishSharedClip(text, true);
+}
+async function pasteWebImages(pin) {
+  if (!window.isSecureContext || !navigator.clipboard?.read) return false;
+  let items;
+  try { items = await navigator.clipboard.read(); } catch (_) { return false; }
+  if (!checkDestination(pin)) return true;
+  const files = [];
+  for (const item of items) {
+    const type = item.types.find(t => t.startsWith("image/"));
+    if (!type) continue;
+    const blob = await item.getType(type);
+    files.push(new File([blob], `粘贴图片-${Date.now()}-${files.length + 1}.${type.slice(6).replace(/[^a-z0-9]/gi, "")}`, { type }));
+  }
+  if (!files.length) return false;
+  handleIncomingFiles(files, pin);
+  return true;
+}
 async function pasteFromClipboard() {
   plusOpen.value = false;
+  const pin = pinDestination();
+  const text = await readLocalClipboardText();
+  if (!checkDestination(pin)) return;
+  if (text) { fillLocalPaste(text, pin); return; }
   if (isDesktop) {
-    try {
-      const text = await readClipboardText();
-      if (text && text.trim()) {
-        _fillChatText(text);
-        if (clipSyncEnabled.value) publishSharedClip(text, true);   // 仅在自动同步开启时回传
-        return;
-      }
-    } catch (_) {}
-    try { if (await _pasteNativeImage()) return; } catch (_) {}
-    if (!(await pasteSharedClipToInput())) showToast("剪贴板为空，先复制一段文字", "error");
-    return;
-  }
-  const local = await readLocalClipboardText();
-  if (local.trim()) {
-    _fillChatText(local);
-    publishSharedClip(local, true);
-    return;
+    try { if (await _pasteNativeImage(pin)) return; }
+    catch (_) { showToast("剪贴板图片读取失败，未发送", "error"); return; }
+  } else {
+    try { if (await pasteWebImages(pin)) return; }
+    catch (_) { showToast("剪贴板图片读取失败，未发送", "error"); return; }
   }
   // 浏览器 HTTP 下读不到系统剪贴板: 直接回填电脑端共享文本
-  if (!(await pasteSharedClipToInput())) showToast("剪贴板为空，请长按输入框选择「粘贴」", "error");
+  if (!(await pasteSharedClipToInput(pin))) showToast("剪贴板为空，请在输入框选择「粘贴」", "error");
 }
 /* 幂等键: 同一条草稿在响应丢失后的重试沿用同一个 clientId, 服务端按
    (来源 + clientId) 去重; 用户改动文本或成功发送后换新 id, 不影响正常连发。 */
 let chatDraftId = "";
-let chatDraftText = "";
 function newClientMsgId() {
   try {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -5042,24 +5334,18 @@ function newClientMsgId() {
   } catch (_) {}
   return "c-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
 }
-watch(chatInput, (v) => {
-  if (!String(v || "").trim()) { chatDraftId = ""; chatDraftText = ""; }
-});
+watch([chatInput, quoting], () => { chatDraftId = ""; }, { flush: "sync" });
 async function sendChat() {
   if (sending.value) return;   // 连按回车/连点发送只产生一条消息
-  const text = chatInput.value.trim();
-  if (!text) return;
+  const text = chatInput.value;
+  if (!text.trim()) return;
   // 前端拦一次(保留草稿); 服务端还会按同一上限再校验并返回 400
   const chars = Array.from(text).length;
   if (chars > cfg.value.msgMax) {
     showToast(`消息超过 ${cfg.value.msgMax} 字符上限（当前 ${chars}），请删减后再发送`, "error");
     return;
   }
-  if (chatDraftText !== text) {
-    chatDraftText = text;
-    chatDraftId = newClientMsgId();
-  }
-  const clientId = chatDraftId;
+  const clientId = chatDraftId || (chatDraftId = newClientMsgId());
   const quote = quoting.value;
   // 目标设备: 直发, 不进入房间时间线, 只追加本机回执; 多选时依次发往每台
   if (sendTargets.value.length) {
@@ -5067,23 +5353,26 @@ async function sendChat() {
     sending.value = true;
     try {
       const targets = sendTargets.value.slice();
-      let ok = 0;
-      const failed = [];
-      for (const p of targets) {
+      const epoch = sessionEpoch, base = apiBase.value, room = roomRevision.value, page = viewRevision.value;
+      const { sent, failed, skipped } = await deliverPeers(targets, async p => {
         // 目标在请求在途时被取消选择: 不再向旧目标继续发；草稿保留，
         // 让用户明确决定下一步，而不是静默发给已取消的设备。
-        if (!sendTargets.value.some((t) => t.id === p.id)) break;
+        const current = () => epoch === sessionEpoch && base === apiBase.value && room === roomRevision.value && page === viewRevision.value &&
+          !serviceDown() && sendTargets.value.some(t => endpointKey(t) === endpointKey(p));
+        if (!current()) return "skipped";
         // 单台失败不再中断后续目标(审查 X2-2): 离线/限流的残留目标会把
         // 后面所有健康设备饿死; 认证类错误也只影响该目标自己的配对码。
-        if (await directSendText(p, text, { quote, clientId })) ok++;
-        else failed.push(p);
-      }
+        let attempted = false;
+        if (await directSendText(p, text, { quote, clientId, current, onAttempt: () => { attempted = true; } })) return "sent";
+        return attempted ? "failed" : "skipped";
+      });
+      const ok = sent.length;
       if (ok === targets.length && !failed.length) {
         // 发送是异步的: 期间用户新输入的内容不能被清掉(审查 F2-1)
-        if (chatInput.value.trim() === text) chatInput.value = "";
-        if (quoting.value === quote) quoting.value = null;
-        chatDraftId = "";
-        chatDraftText = "";
+        if (chatDraftId === clientId) {
+          chatInput.value = "";
+          if (quoting.value === quote) quoting.value = null;
+        }
         atBottom.value = true;
         jumpCount.value = 0;
         nextTick(scrollChats);
@@ -5092,11 +5381,11 @@ async function sendChat() {
         // 部分成功: 选中目标收窄为“确实失败的那些”, 与文件路径一致 ——
         // 用户再点发送不会重复发给已成功的设备(与介绍页 FAQ 口径一致)。
         const sameSelection = sendTargets.value.length === targets.length
-          && sendTargets.value.every((t, i) => t.id === targets[i].id);
-        if (sameSelection && failed.length) sendTargets.value = failed;
-        showToast(ok
-          ? `已发送到 ${ok}/${targets.length} 台设备；草稿已保留，未成功设备仍选中`
-          : "发送失败，草稿已保留", "error");
+          && sendTargets.value.every((t, i) => endpointKey(t) === endpointKey(targets[i]));
+        if (sameSelection) setSendTargets([...failed, ...skipped]);
+        showToast(`已发送到 ${ok}/${targets.length} 台；草稿已保留` +
+          (failed.length ? `；未完成：${failed.map(p => p.nickname || p.ip).join("、")}` : "") +
+          (skipped.length ? `；未尝试：${skipped.map(p => p.nickname || p.ip).join("、")}` : ""), "error");
       }
     } finally {
       sending.value = false;
@@ -5106,18 +5395,19 @@ async function sendChat() {
   const nickname = curNick.value;
   saveNick();
   sending.value = true;
-  chatInput.value = "";        // 立即清空: 响应在途期间不允许重复提交
+  // Keep the draft and its retry ID until acknowledged; `sending` guards double submission.
   try {
     const r = await apiFetch(apiBase.value + API.chat + "?nick=" + encodeURIComponent(nickname), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nickname, message: text, clientId, ...(quote ? { quote } : {}) }),
+      body: JSON.stringify({ nickname, message: text, clientId, senderId: mySenderId.value, ...(quote ? { quote } : {}) }),
     });
     const d = await r.json();
-    if (d.ok) {
-      quoting.value = null;
-      chatDraftId = "";
-      chatDraftText = "";
+    if (r.ok && d.ok === true && Number.isSafeInteger(d.id) && d.id > 0) {
+      if (chatDraftId === clientId) {
+        chatInput.value = "";
+        if (quoting.value === quote) quoting.value = null;
+      }
       atBottom.value = true;
       jumpCount.value = 0;
       loadChat();
@@ -5126,15 +5416,10 @@ async function sendChat() {
       setTimeout(scrollChats, 150);
       setTimeout(scrollChats, 450);
     } else {
-      // 请求期间用户可能已输入下一条: 原草稿不能因为输入框非空就永久丢失
-      if (!chatInput.value.trim()) chatInput.value = text;
-      else chatInput.value = text + "\n" + chatInput.value;
-      showToast(d.error || "发送失败", "error");
+      showToast(d?.error || "未收到消息回执，请检查时间线后重试", "error");
     }
   } catch (e) {
-    if (!chatInput.value.trim()) chatInput.value = text;
-    else chatInput.value = text + "\n" + chatInput.value;
-    showToast("发送失败", "error");
+    showToast("未收到消息回执，请检查时间线后重试", "error");
   } finally {
     sending.value = false;
   }
@@ -5155,11 +5440,24 @@ function runToastAction(t) {
   toasts.value = toasts.value.filter(x => x.id !== t.id);
 }
 
-/* ---------- 软件介绍页(桌面端全屏 overlay, 设计稿见 docs/软件介绍页设计稿.html) ---------- */
-const Intro = defineAsyncComponent(() => import("./Intro.vue"));
+/* ---------- 软件介绍页(桌面端全屏 overlay, 设计稿见 docs/design/软件介绍页设计稿.html) ---------- */
+const Intro = defineAsyncComponent({
+  loader: () => import("./Intro.vue"),
+  timeout: 10000,
+  onError: (_err, _retry, fail) => {
+    introShow.value = false;
+    showToast("介绍页加载失败，请刷新页面重试", "error");
+    fail();
+  },
+});
 function openIntro() { introShow.value = true; }
 function closeIntro() { introShow.value = false; }
-function onIntroService() { closeIntro(); setView("service"); }
+function onIntroService() {
+  closeIntro();
+  // 手机壳没有桌面服务中心页(模板只在 isRealDesktop 渲染 service)，
+  // 点介绍页主按钮应落到移动设置页(LOCAL/CONFIG)，否则主区空白。
+  setView(mobileShell ? "settings" : "service");
+}
 function onIntroTransfer() { closeIntro(); setView("transfer"); }
 /* 外链打开的唯一入口: 桌面走系统浏览器(open_url_cmd), 失败退回 window.open;
    silent=true 不弹成功/失败提示(更新弹框等自带上下文的场景用)。
@@ -5264,7 +5562,9 @@ function connectWs() {
       markPetNotify();
       loadChat();
     } else if (ev.type === "chat:changed") {
-      // 删除消息: 只重拉, 不点新消息提醒
+      // 删除消息: 只重拉, 不点新消息提醒。引用快照会被服务端清空，
+      // 必须同时清 HTML 缓存，否则旧气泡仍带着被删原文。
+      chatHtmlCache.clear();
       loadChat();
     } else if (ev.type === "devices:presence") {
       // 服务端在每条有效 UDP 宣告后直接推送完整列表；不再等 HTTP 轮询。
@@ -5694,7 +5994,7 @@ onMounted(() => {
       // 隐藏期间复制的内容不补发(安全基线), 只同步可见期间的新变化;
       // 同时补做一次远端写入, 让手机端在桌面 App 重新可见后立即生效。
       readLocalClipboardText().then((t) => {
-        lastSentClip = (t || "").trim();
+        lastSentClip = t || "";
         applyRemoteClipboard();
       }).catch(() => {});
     };
@@ -5956,7 +6256,7 @@ async function exportDiagnostics() {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const path = await save({
       title: "保存诊断包",
-      defaultPath: `CC-Flash-diagnostics-${exportStamp()}.zip`,
+      defaultPath: `CC Flash-diagnostics-${exportStamp()}.zip`,
       filters: [{ name: "ZIP 诊断包", extensions: ["zip"] }],
     });
     if (!path) return;
@@ -5977,7 +6277,7 @@ async function exportLogs() {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const path = await save({
       title: "导出日志",
-      defaultPath: `CC-Flash-${exportStamp()}.log`,
+      defaultPath: `CC Flash-${exportStamp()}.log`,
       filters: [{ name: "日志文件", extensions: ["log"] }],
     });
     if (!path) return;
@@ -6080,11 +6380,17 @@ let lastForbiddenMsg = "";   // 403(公网未开令牌)去重: 同一文案只 t
 let statusRefreshing = false;   // 2.5s 定时器不等待上一次: 慢网下会叠 5 个在途并乱序覆盖
 let mobileReprobing = false;
 const offline = ref(false);   // 浏览器端与服务失联(服务停止/地址变更)
+// Synchronous revisions catch A → B → A while the picker or OS clipboard is open.
+watch([serviceDown, apiBase], () => roomRevision.value++, { flush: "sync" });
+watch(view, () => viewRevision.value++, { flush: "sync" });
+watch([manualSendOpen, manualSending, manualAddr, () => sendDialogTarget.value && JSON.stringify([endpointKey(sendDialogTarget.value), peerAvailable(sendDialogTarget.value)])],
+  () => dialogRevision.value++, { flush: "sync" });
 async function refreshStatus() {
-  if (statusRefreshing) return;
+  if (statusRefreshing || (mobileShell && !serverAddr.value && !PREVIEW_MOBILE)) return;
   statusRefreshing = true;
   if (isQrPetWindow) petSyncMainState();
   const epoch = sessionEpoch;
+  const probe = bootGeneration;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
   try {
@@ -6092,7 +6398,7 @@ async function refreshStatus() {
     // 走 HTTP 会导致刚生成的令牌在下一轮轮询被清空、无法复制。
     let d;
     if (isRealDesktop || (mobileShell && isLocalAddr(serverAddr.value))) {
-      d = await tauriInvoke("control_status_cmd");
+      d = await invokeWithTimeout("control_status_cmd", {}, 5000);
     } else {
       const resp = await apiFetch(apiBase.value + API.info, { signal: ctl.signal });
       if (resp.status === 403) {
@@ -6111,7 +6417,7 @@ async function refreshStatus() {
       d = await resp.json();
     }
     lastForbiddenMsg = "";
-    if (epoch !== sessionEpoch) return;   // 旧电脑的状态不得覆盖新连接
+    if (epoch !== sessionEpoch || probe !== bootGeneration || mobileStopped.value) return;
     // 移动端本机节点: 本机码随状态下发(Tauri 可信通道), 自动用于后续请求;
     // 令牌轮换/服务重启后下一轮轮询即可恢复, 不会弹配对框。
     if (mobileShell && isLocalAddr(serverAddr.value) && typeof d.pin === "string" && d.pin) {
@@ -6131,8 +6437,8 @@ async function refreshStatus() {
     }
     statusFail = 0;
     const wasOffline = offline.value;
-    offline.value = false;
-    if (wasOffline) {
+    offline.value = mobileShell && isLocalAddr(serverAddr.value) && !d.running;
+    if (wasOffline && !offline.value) {
       // 断网自愈: 恢复的第一时间提示 + 立即全量重载, 不等下一轮轮询/WS 事件
       showToast("已恢复与服务的连接");
       chatRecoveredOffline = true;   // 恢复首拉的历史不计未读(见 loadChat)
@@ -6143,11 +6449,6 @@ async function refreshStatus() {
       connectWs();
     }
     running.value = d.running;
-    // 移动壳本机服务停止时 control_status_cmd 仍正常返回 running:false,
-    // 不会进入 catch; 必须显式进入失联层, 否则没有"重新启动本机服务"入口。
-    if (mobileShell && isLocalAddr(serverAddr.value) && !d.running) {
-      offline.value = true;
-    }
     port.value = d.port;
     if (typeof d.openLan === "boolean") openLanEnabled.value = d.openLan;
     if (typeof d.lanActive === "boolean") lanActive.value = d.lanActive;
@@ -6187,6 +6488,7 @@ async function refreshStatus() {
     // 生成失败/仍在途导致 qrData 为空时, 下一轮状态轮询(2.5s)重试
     if (running.value && !qrData.value) syncQr();
   } catch (e) {
+    if (epoch !== sessionEpoch || probe !== bootGeneration || mobileStopped.value) return;
     // 401/429(带 status)已弹访问码输入框: 服务其实"可达"(只是要配对), 顺带清 offline ——
     // 否则先失联后开令牌时无信号页(z1000)永远盖住配对框(z998)。
     // 网络类错误(TypeError, 无 status)不走此路: 配对框开着时真断网仍要累计进失联,
@@ -6204,6 +6506,7 @@ async function refreshStatus() {
       offline.value = true;
       running.value = false;
       allFiles.value = [];
+      filesTruncated.value = false;
       selected.value = new Set();
       chatMsgs.value = [];
       chatHtmlCache.clear();   // 失联期间服务可能已重启, 恢复后 id 可能从头计数
@@ -6221,7 +6524,7 @@ async function refreshStatus() {
       // 否则短暂失联重连后已清空的历史又会全量回来
     }
     // 移动壳连本机: 服务重启换端口后旧 apiBase 会一直失败, 主动重新探测一次
-    if (mobileShell && isLocalAddr(serverAddr.value) && !mobileReprobing) {
+    if (mobileShell && isLocalAddr(serverAddr.value) && !mobileReprobing && !mobileControlBusy.value) {
       mobileReprobing = true;
       initMobileLocal().finally(() => { mobileReprobing = false; });
     }
@@ -6236,12 +6539,13 @@ async function refreshStatus() {
   <!-- 移动 App 启动门: 本机服务就绪前短暂等待; 失败时必须给出可点的重试出路 -->
   <div v-if="mobileShell && !serverAddr && !PREVIEW_MOBILE" class="connect-gate">
     <div class="connect-card">
-      <h3>{{ mobileBootFailed ? "本机服务启动失败" : "正在启动本机服务…" }}</h3>
-      <p v-if="!mobileBootFailed">手机作为独立节点运行本地文件服务与聊天，附近设备会自动发现，无需输入电脑地址。</p>
+      <h3>{{ mobileStopped ? "本机服务已停止" : mobileBootFailed ? "本机服务启动失败" : "正在启动本机服务…" }}</h3>
+      <p v-if="mobileStopped">启动服务后即可继续收发文件和消息。</p>
+      <p v-else-if="!mobileBootFailed">手机作为独立节点运行本地文件服务与聊天，无需输入电脑地址。</p>
       <p v-else>服务未能就绪，请点下方重试；连续失败请检查系统是否限制了应用的后台网络。</p>
       <div class="cg-row">
-        <span v-if="!mobileBootFailed" class="cg-loading">●</span>
-        <button v-else class="btn btn-primary" @click="retryMobileBoot">重新启动本机服务</button>
+        <button v-if="mobileStopped || mobileBootFailed" class="btn btn-primary" :disabled="mobileControlBusy" @click="startMobileService">{{ mobileStopped ? "启动本机服务" : "重新启动本机服务" }}</button>
+        <span v-else class="cg-loading">●</span>
       </div>
       <template v-if="mobileBootFailed">
         <p class="cg-err">请确认系统未限制应用后台网络；连续失败可尝试重启 App。</p>
@@ -6254,7 +6558,7 @@ async function refreshStatus() {
     <!-- ===== 侧边栏(仅桌面壳) ===== -->
     <aside v-if="isDesktop && !mobileShell" class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="brand">
-        <div class="logo"><img class="logo-img" src="/logo.png" alt="logo" /></div>
+        <div class="logo"><img class="logo-img" src="/logo-v20261130.png" alt="logo" /></div>
         <div class="t">CC Flash</div>
         <button v-if="isRealDesktop" class="intro-entry" title="软件介绍" aria-label="软件介绍" @click="openIntro">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
@@ -6309,13 +6613,16 @@ async function refreshStatus() {
           <button v-if="isDesktop" class="icon-btn" title="在系统浏览器打开网页端" aria-label="在浏览器打开网页端" @click="openBrowser">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
           </button>
+          <button class="icon-btn" title="问题反馈" aria-label="问题反馈" @click="openFeedback">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9.4 8.3 9.6 9.6 0 0 1-3.4-.6L3 21l1.8-4.7A8.2 8.2 0 0 1 3.6 11.5 8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4Z"/><path d="M12 7.6v5.1"/><circle cx="12" cy="16.2" r=".8" fill="currentColor" stroke="none"/></svg>
+          </button>
         </div>
       </div>
 
       <!-- ===== 传输(合并入口, 微信式) ===== -->
       <template v-if="view === 'transfer'">
         <div class="transfer-page" :class="{ 'is-mobile': isNarrow, 'is-web': !isDesktop, 'm-devices-page': mobileTab === 'devices' }"
-             @dragover.prevent="dragOver = true" @dragleave.prevent="onPageDragLeave"
+             @dragover.prevent="onPageDragOver" @dragleave.prevent="onPageDragLeave"
              @drop.prevent="onDrop">
           <!-- 桌面工作台: 左侧设备栏 = Snapdrop 风格身份卡 + 雷达 + 设备列表 -->
           <aside v-if="showDeviceRail" class="tx-devices" :class="{ 'is-inline': devicePanelInline }">
@@ -6458,7 +6765,7 @@ async function refreshStatus() {
                 </button>
                 <span>{{ running ? (lanActive ? "同一 Wi-Fi · 局域网实时互通" : "仅本机模式") : "服务未启动" }}</span>
               </div>
-              <span v-if="!isRealDesktop && !mobileShell" class="tx-room">CC</span>
+              <span v-if="!isRealDesktop && !mobileShell" class="tx-room" aria-hidden="true"><img class="tx-room-logo" src="/logo-v20261130.png" alt="" /></span>
               <div v-if="!isRealDesktop" class="tx-room-title">
                 <template v-if="mobileTabbed">
                   <div class="m-kicker">TARGET / {{ sendTargets.length ? targetLabel : "LOCAL ROOM" }}</div>
@@ -6574,7 +6881,7 @@ async function refreshStatus() {
                 </div>
 
                 <div v-else-if="it.kind === 'remote'" class="tx-file"
-                     :class="{ out: it.r.uploader && it.r.uploader === curNick }">
+                     :class="{ out: fileIsMine(it.r) }">
                   <span class="tx-ava" :title="it.r.uploader ? '上传者：' + it.r.uploader : '来自其他设备'">{{ avatarFor(it.r.uploader || '共享文件') }}</span>
                   <div class="tx-file-col">
                     <div class="tx-name"><span class="nm">{{ it.r.uploader || "其他设备" }}</span><span class="tm">{{ fmtTime(it.r.modified || it.r.ts) }}</span></div>
@@ -6632,6 +6939,9 @@ async function refreshStatus() {
                         <button @click="locateUpload(it.u)">定位</button>
                         <button class="danger" @click="confirmDelete(uploadName(it.u))">删除</button>
                       </div>
+                      <div v-else-if="it.u.status === 'unknown'" class="tx-file-actions">
+                        <button :disabled="it.u.checking" @click="recheckUpload(it.u)">核对回执</button>
+                      </div>
                       <div v-else-if="it.u.status === 'error'" class="tx-file-actions">
                         <button @click="retryUpload(it.u)">重试</button>
                         <button @click="cancelUpload(it.u)">取消</button>
@@ -6663,7 +6973,8 @@ async function refreshStatus() {
                           <span class="tx-gmeta" :class="{ err: u.status === 'error' }">{{ uploadStatusText(u) }}</span>
                           <button v-if="u.status === 'uploading' || u.status === 'waiting'" @click="cancelUpload(u)">✕</button>
                           <button v-else-if="u.status === 'error'" @click="retryUpload(u)">重试</button>
-                          <button v-else @click="locateUpload(u)">定位</button>
+                          <button v-else-if="u.status === 'unknown'" :disabled="u.checking" @click="recheckUpload(u)">核对回执</button>
+                          <button v-else-if="u.status === 'done'" @click="locateUpload(u)">定位</button>
                         </div>
                       </div>
                     </div>
@@ -6671,6 +6982,15 @@ async function refreshStatus() {
                   <span class="tx-ava">{{ avatarFor(curNick) }}</span>
                 </div>
 
+                <div v-else-if="it.kind === 'peerOutcome'" class="tx-receipt-block">
+                  <time class="tx-receipt-time">{{ fmtTime(it.ts) }}</time>
+                  <div class="tx-receipt">
+                    {{ it.outcome.peer.nickname || it.outcome.peer.ip }} · {{ it.outcome.name }}：{{ it.outcome.message }}
+                    <button type="button" :disabled="it.outcome.checking" @click="recheckPeerOutcome(it.outcome)">
+                      {{ it.outcome.checking ? "查询中…" : "核对回执" }}
+                    </button>
+                  </div>
+                </div>
                 <div v-else-if="it.kind === 'receipt'" class="tx-receipt-block">
                   <time class="tx-receipt-time">{{ fmtTime(it.r.ts) }}</time>
                   <div class="tx-receipt" :class="{ err: !it.r.ok }">{{ it.r.text }}</div>
@@ -6758,6 +7078,10 @@ async function refreshStatus() {
                      autocomplete="off" spellcheck="false" @keydown.esc="fileQuery = ''" />
               <span v-if="fileQuery.trim()" class="tx-search-count">{{ filteredFiles.length }}/{{ allFiles.length }}</span>
               <button v-if="fileQuery" class="tx-search-clear" title="清除搜索" aria-label="清除搜索" @click="fileQuery = ''">✕</button>
+            </div>
+            <!-- 服务端单次最多返回 5000 条: 超出时既有文件会被截断，不能静默 -->
+            <div v-if="filesTruncated" class="tx-files-trunc" role="status">
+              文件过多，仅显示最近 5000 个；请清理旧文件或缩小共享目录后再刷新。
             </div>
             <div class="tx-files-tools">
               <div class="tx-sort">
@@ -6945,6 +7269,13 @@ async function refreshStatus() {
       <template v-if="(isRealDesktop || mobileShell) && view === 'settings'">
         <div class="card" v-if="isRealDesktop">
           <h3>通用</h3>
+          <div v-if="!openLanEnabled || discoverLanPending" class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">局域网访问</div>
+              <div class="setting-desc">{{ discoverLanPending ? "设置已保存，重启服务后同一 Wi-Fi 的设备才能访问。" : "目前仅限本机访问。要与同一 Wi-Fi 的设备共享，请开启局域网访问。" }}</div>
+            </div>
+            <button class="btn btn-ghost" :disabled="lanBusy" @click="handleLanDiscoverAction">{{ discoverLanPending ? "重启以生效" : "开启局域网访问" }}</button>
+          </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">开机自动启动</div>
@@ -6997,6 +7328,17 @@ async function refreshStatus() {
         </div>
         <!-- Android/iOS App: 按 dir-5 设计稿（LOCAL / CONFIG）收口 -->
         <div v-else-if="mobileShell" class="m-settings">
+          <div class="m-setting-row">
+            <div class="m-setting-main">
+              <b>本机服务</b>
+              <small>{{ running ? "运行中 · 端口 " + port : "未运行" }}</small>
+            </div>
+            <div class="m-service-acts">
+              <button v-if="running" class="m-mode-btn" :disabled="mobileControlBusy" @click="stopMobileService">停止</button>
+              <button v-else class="m-mode-btn on" :disabled="mobileControlBusy" @click="startMobileService">启动</button>
+              <button class="m-mode-btn" :disabled="!running || mobileControlBusy" @click="restartMobileService">重启</button>
+            </div>
+          </div>
           <div class="m-setting-row">
             <div class="m-setting-main">
               <b>访问令牌保护</b>
@@ -7055,7 +7397,7 @@ async function refreshStatus() {
                 {{ checkingUpdate ? "检查中…" : "检查更新" }}
               </button>
             </div>
-            <p class="m-copyright"><span>Copyright © 2026-Present 李航坤.</span><span>All Rights Reserved.</span></p>
+            <p class="m-copyright"><span>Copyright © 2026-Present 李航坤.</span><span>Licensed under the MIT License.</span></p>
           </div>
         </div>
         <template v-if="isRealDesktop">
@@ -7250,15 +7592,15 @@ async function refreshStatus() {
   <div v-if="lanAskOpen" class="dialog-overlay" @click.self="dismissLanAsk">
     <div class="dialog-box lan-ask-box">
       <div class="lan-ask-ic" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 9.9a10 10 0 0 1 14.2 0"/><path d="M7.8 13a6 6 0 0 1 8.4 0"/><path d="M10.6 16a2.2 2.2 0 0 1 2.8 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg></div>
-      <h4>让别人发现这台手机？</h4>
-      <p class="lan-ask-sub">开启后，同一 Wi-Fi 下的电脑/手机会在「周边设备」里看到本机，可以直接发文件或消息。手机本机服务默认强制启用访问令牌，其他设备需输入配对码。</p>
+      <h4>开启局域网访问？</h4>
+      <p class="lan-ask-sub">同一 Wi-Fi 的设备将能发现本机、访问共享文件和收发消息。{{ running ? "确认后会重启服务，中断当前连接。" : "设置将在下次启动服务时生效。" }}{{ pinEnabled || lanAskPin ? "其他设备需输入配对码。" : "未开启令牌保护，其他设备无需配对。" }}</p>
       <label v-if="!pinEnabled" class="lan-ask-pin">
         <input type="checkbox" v-model="lanAskPin" />
         <span>同时开启访问令牌保护（公共 Wi-Fi 推荐）</span>
       </label>
       <div class="dialog-actions lan-ask-acts">
         <button class="btn btn-ghost" @click="dismissLanAsk">仅本机使用</button>
-        <button class="btn btn-primary" @click="acceptLanAsk">开启（推荐）</button>
+        <button class="btn btn-primary" @click="acceptLanAsk">开启局域网访问</button>
       </div>
     </div>
   </div>
@@ -7319,7 +7661,7 @@ async function refreshStatus() {
           <span class="diag-no">3</span>
           <div class="diag-body">
             <b>企业 Wi-Fi 过滤多播</b>
-            <p>如网络禁止多播/广播，可对对方 IP 发一次单播探测；仍不行时直接用 IP:端口手动发送。</p>
+            <p>如网络禁止多播/广播，可对对方 IP 发一次单播探测。手动发送也需要先发现在线设备，并校验接收方身份。</p>
             <div class="diag-probe">
               <input v-model="probeIp" placeholder="对方 IP，如 192.168.1.8" inputmode="decimal"
                      @keydown.enter.prevent="probePeerByIp" />
@@ -7373,6 +7715,9 @@ async function refreshStatus() {
       <div v-if="!sendDialogTarget" class="send-dialog-addr">
         <input class="send-dialog-addr-input" v-model="manualAddr" placeholder="IP 或 IP:端口，例如 10.161.118.123"
                autocomplete="off" spellcheck="false" @keydown.enter.prevent="submitManualSend" />
+      </div>
+      <div v-else class="send-dialog-addr">
+        <button class="btn btn-ghost" :disabled="manualSending" @click="discardManualDraft">清空草稿并更换设备</button>
       </div>
       <div class="send-tabs" role="tablist" aria-label="发送内容">
         <button :class="{ on: sendTab === 'files' }" role="tab" :aria-selected="sendTab === 'files'" @click="setSendTab('files')">文件</button>

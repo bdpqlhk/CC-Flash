@@ -44,19 +44,13 @@
         </activity>
 
         <!-- 本地 HTTP 服务的保活前台服务(仅显示通知, 网络逻辑仍在 Rust 线程) -->
+        <!-- stopWithTask: 用户从最近任务划掉 App 时停止前台服务并释放
+             WakeLock/WifiLock/MulticastLock(默认 false 会让服务和通知一直常驻) -->
         <service
             android:name=".LocalServerService"
             android:exported="false"
+            android:stopWithTask="true"
             android:foregroundServiceType="connectedDevice" />
 
-        <provider
-          android:name="androidx.core.content.FileProvider"
-          android:authorities="${applicationId}.fileprovider"
-          android:exported="false"
-          android:grantUriPermissions="true">
-          <meta-data
-            android:name="android.support.FILE_PROVIDER_PATHS"
-            android:resource="@xml/file_paths" />
-        </provider>
     </application>
 </manifest>

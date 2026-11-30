@@ -12,19 +12,21 @@ const emit = defineEmits(["close", "service", "transfer"]);
 const INTRO_FAQS = [
   { q: "手机需要安装 App 吗？", a: "不用。同一 Wi-Fi 下扫码或输入电脑地址，浏览器即可上传、下载、聊天。Android 也可安装 APK，作为独立本机节点；安装包已修复 versionCode/versionName，可正常覆盖升级。" },
   { q: "文件会上传到外网吗？", a: "不会。服务只监听你的电脑/手机，所有传输都在局域网内，不经过第三方服务器；断外网也能用。" },
-  { q: "关闭窗口后服务会停吗？", a: "不会。关窗只是收进托盘，服务继续运行；真正退出请走托盘菜单。Android 用 connectedDevice 前台服务 + Wi-Fi/CPU 锁保活，并在首次启动申请忽略电池优化。" },
+  { q: "关闭窗口后服务会停吗？", a: "不会。关窗只是收进托盘，服务继续运行；真正退出请走托盘菜单。Android 用 connectedDevice 前台服务 + Wi-Fi/CPU 锁保活，并在首次启动申请忽略电池优化；从最近任务划掉 App 会停止保活并释放锁。" },
   { q: "支持哪些平台？", a: "macOS、Windows、Android App，以及电脑/手机浏览器。Windows 安装包使用 WebView2 引导器，Windows 10/11 通常已自带运行时；iOS 暂无原生包，用 Safari 打开电脑地址即可。" },
   { q: "能同时发给多台设备吗？", a: "可以。设备页/设备栏点「多选」，勾选多台后发送文本或拖入文件，会依次投递到每台设备；部分失败时草稿与未成功设备会保留，下一次发送不会重复发给已成功的设备。" },
-  { q: "文件消息刷新后会丢吗？", a: "不会。上传成功的文件会记录为本机服务的文件消息（最近 200 条），刷新浏览器或重启 App 后聊天时间线仍保留；删除文件时卡片同步消失。" },
+  { q: "文件消息刷新后会丢吗？", a: "不会。上传成功的文件会记录为本机服务的文件消息（最近 200 条），刷新浏览器或重启 App 后聊天时间线仍保留；传输历史也落盘保存（桌面端重启不丢），删除文件时卡片同步消失。" },
   { q: "文件列表在哪里？", a: "桌面点房间头文件夹图标，手机 App 点底部「文件」，手机浏览器点顶部文件夹。上传的文件也会同时出现在聊天里。" },
-  { q: "能直接预览文件吗？", a: "图片、PDF、文本和音视频可在应用内预览；Office、压缩包等需下载后查看。html/svg/xml 为安全起见不以网页打开。" },
+  { q: "文件太多，列表不完整？", a: "服务端单次最多返回 5000 个文件，超过时文件面板顶部会显示提示；请清理旧文件或缩小共享目录后刷新。搜索、排序、分页都在本地完成。" },
+  { q: "Android 下载/预览打不开？", a: "Android 壳内下载、PDF 预览和外链统一交给系统浏览器（ACTION_VIEW Intent），不再依赖 am 命令；若没有反应，请复制链接到浏览器打开，并确认手机允许 CC Flash 打开浏览器。" },
+  { q: "能直接预览文件吗？", a: "图片、PDF、文本和音视频可在应用内预览；Office、压缩包等需下载后查看。html/svg/xml、宏文档（docm/xlsm 等）、镜像/光盘映像（iso/vhd 等）与脚本类文件为安全起见不以网页或系统默认程序打开——点「打开」会定位到所在文件夹，由你确认后再操作。" },
   { q: "设备发现不到怎么办？", a: "确认两台设备在同一 Wi-Fi/子网；macOS 允许「本地网络」，Windows 防火墙放行 UDP 53318-53321；手机熄屏后要能被发现，请允许忽略电池优化并保持 App 后台运行；仍不行可在故障诊断里按 IP 单播探测，或直接手动发送。" },
   { q: "共享剪贴板怎么用？", a: "默认关闭；开启后才与打开本机地址的页面/设备共享文本，聊天框粘贴才会回传。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。" },
-  { q: "访问令牌可以关闭吗？", a: "可以。手机设置页可随时关闭/重新开启访问令牌，关闭前会二次确认风险；关闭后同 Wi-Fi 设备无需配对码即可读写，公共网络不建议关闭。" },
+  { q: "访问令牌可以关闭吗？", a: "可以。手机设置页可随时关闭/重新开启访问令牌，关闭前会二次确认风险；关闭后同 Wi-Fi 设备无需配对码即可读写，公共网络不建议关闭。开启时局域网连续试码会进入 1/2/5s 延迟，轮换源地址也无法全速爆破。" },
   { q: "更新检查会提示未签名版本吗？", a: "会。预发布/未签名版本也会进入更新提示，但弹框会明确标注可能触发 macOS Gatekeeper 或 Windows SmartScreen；是否下载由你决定。正式签名版本不会出现该提示。" },
   { q: "诊断包会上传我的文件吗？", a: "不会。诊断包只包含版本、系统、脱敏配置、最近日志与 pref-pet-dbg-* 诊断文件；聊天/文件事件会从日志中移除，IP 与共享路径脱敏，不包含文件内容。" },
-  { q: "访问令牌和分享链接安全吗？", a: "令牌是 6 位 CSPRNG 配对码，失败按来源 IP 退避；分享链接一次性、10 分钟有效，文件删除或重传后立即失效。缩略图/预览使用短时媒体令牌。" },
-  { q: "一条消息最多多长？", a: "2 万字符（按 Unicode 字符计）。聊天保留最近 200 条，超出时从最旧消息开始淘汰。" },
+  { q: "访问令牌和分享链接安全吗？", a: "令牌是 6 位 CSPRNG 配对码，失败按来源 IP 退避，局域网还叠加主机级延迟（1/2/5s）；分享链接一次性、10 分钟有效，文件删除或重传后立即失效，每来源限额、满额回收最早过期票；开令牌时也可从断点续传。缩略图/预览使用短时媒体令牌。" },
+  { q: "一条消息最多多长？", a: "20 万字符（按 Unicode 字符计）。聊天保留最近 200 条，并限制总字符 200 万；超出时从最旧消息开始淘汰。" },
 ];
 const introSec = ref("feat");
 const faqOpen = ref(-1);
@@ -39,7 +41,10 @@ function smoothBehavior() {
 function introScrollTo(sec) {
   const root = document.getElementById("introOverlay");
   const el = document.getElementById("sec-" + sec);
-  if (root && el) root.scrollTo({ top: el.offsetTop - 56, behavior: smoothBehavior() });
+  if (!root || !el) return;
+  // 移动端头部多一行导航, 固定 56px 偏移会把小节标题藏到头部下面
+  const head = document.querySelector(".intro-overlay .ihead")?.offsetHeight || 56;
+  root.scrollTo({ top: Math.max(0, el.offsetTop - head - 10), behavior: smoothBehavior() });
 }
 function introScrollTop() {
   const root = document.getElementById("introOverlay");
@@ -72,7 +77,7 @@ onUnmounted(() => {
     <header class="ihead">
       <div class="ihead-in">
         <span class="ihead-brand" title="回到顶部" @click="introScrollTop">
-          <img class="ib-lg" src="/logo.png" alt="logo" /> CC Flash
+          <img class="ib-lg" src="/logo-v20261130.png" alt="logo" /> CC Flash
         </span>
         <nav class="inav">
           <a href="#sec-feat" :class="{ active: introSec === 'feat' }" @click.prevent="introScrollTo('feat')">功能简介</a>
@@ -90,6 +95,13 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <!-- 移动端/窄窗: 顶部主栏放不下的四个锚点改为可横向滑动的第二行 -->
+      <nav class="inav-mobile" aria-label="介绍页章节">
+        <a href="#sec-feat" :class="{ active: introSec === 'feat' }" @click.prevent="introScrollTo('feat')">功能简介</a>
+        <a href="#sec-howto" :class="{ active: introSec === 'howto' }" @click.prevent="introScrollTo('howto')">如何使用</a>
+        <a href="#sec-safe" :class="{ active: introSec === 'safe' }" @click.prevent="introScrollTo('safe')">技术实现</a>
+        <a href="#sec-faq" :class="{ active: introSec === 'faq' }" @click.prevent="introScrollTo('faq')">常见问题</a>
+      </nav>
     </header>
 
     <!-- Hero -->
@@ -114,6 +126,7 @@ onUnmounted(() => {
           <span class="feat-chip"><span class="tick">✓</span>手机免装 App</span>
           <span class="feat-chip"><span class="tick">✓</span>拖拽 / 粘贴上传</span>
           <span class="feat-chip"><span class="tick">✓</span>多台设备同时发送</span>
+          <span class="feat-chip"><span class="tick">✓</span>断点续传</span>
           <span class="feat-chip"><span class="tick">✓</span>失败不丢草稿</span>
           <span class="feat-chip"><span class="tick">✓</span>文件消息刷新不丢</span>
           <span class="feat-chip"><span class="tick">✓</span>可选访问令牌</span>
@@ -162,20 +175,20 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></div>
           <h3>文件与消息</h3>
-          <p>文件和文字在同一条对话里：拖入即上传、自动生成文件卡片，支持 Markdown 与图片/PDF/音视频预览。文件消息会持久化，刷新浏览器或重启 App 后仍保留；响应丢失后的重试带幂等键，不会多出重复文件/消息。共享文件统一收进文件页，排序、分页、批量删除都在。</p>
-          <div class="tags"><span class="tag">文件即消息</span><span class="tag">持久化历史</span><span class="tag">Markdown</span><span class="tag">应用内预览</span><span class="tag">共享文件</span></div>
+          <p>文件和文字在同一条对话里：拖入即上传、自动生成文件卡片，支持 Markdown 与图片/PDF/音视频预览。单条消息上限 20 万字符；文件消息与传输历史都会落盘，刷新浏览器或重启 App 后仍保留；响应丢失后的重试带幂等键，不会多出重复文件/消息。共享文件统一收进文件页，排序、分页、批量删除都在；超过 5000 个文件时面板顶部会明确提示。</p>
+          <div class="tags"><span class="tag">文件即消息</span><span class="tag">持久化历史</span><span class="tag">20 万字消息</span><span class="tag">Markdown</span><span class="tag">应用内预览</span><span class="tag">共享文件</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
           <h3>服务中心</h3>
-          <p>启停服务、端口自动顺延、共享目录与磁盘余量集中管理。桌面常驻/悬浮二维码随时扫码，实时日志与六套配色一键切换；可导出完整日志与脱敏诊断包。</p>
+          <p>启停服务、端口自动顺延、共享目录与磁盘余量集中管理。桌面常驻/悬浮二维码随时扫码，实时日志与六套配色一键切换；可导出完整日志与脱敏诊断包。访问令牌开启后，局域网连续试码会进入主机级延迟（1/2/5s），轮换源地址也无法全速爆破。</p>
           <div class="tags"><span class="tag">服务控制</span><span class="tag">悬浮扫码</span><span class="tag">多主题配色</span><span class="tag">诊断包</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></div>
           <h3>CC设置</h3>
-          <p>开机自启、托盘常驻、一键检查更新；访问令牌可随时开启/关闭，手机设置页用 dir-5 信号台排版，令牌大号展示、点按即复制。关窗不关服务，手机端始终可用。</p>
-          <div class="tags"><span class="tag">开机自启</span><span class="tag">令牌开关</span><span class="tag">dir-5 设置</span><span class="tag">检查更新</span><span class="tag">导出诊断</span></div>
+          <p>开机自启、托盘常驻、一键检查更新；访问令牌可随时开启/关闭，手机设置页大号展示令牌，点按即复制。关窗不关服务，手机端始终可用。</p>
+          <div class="tags"><span class="tag">开机自启</span><span class="tag">令牌开关</span><span class="tag">令牌大号展示</span><span class="tag">检查更新</span><span class="tag">导出诊断</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg></div>
@@ -186,8 +199,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 5h3"/><circle cx="12" cy="18.2" r=".8" fill="currentColor" stroke="none"/></svg></div>
           <h3>手机APP</h3>
-          <p>发送 / 设备 / 文件三页按 dir-2 信号台重排：等宽读数、刻度雷达盘、RSSI 设备行、manifest 序号与进度条。Wi-Fi/CPU 锁 + 忽略电池优化，熄屏后仍可被找到。</p>
-          <div class="tags"><span class="tag">dir-2 三页</span><span class="tag">多选发送</span><span class="tag">熄屏保活</span><span class="tag">本机节点</span></div>
+          <p>发送 / 设备 / 文件三个内容页 + 独立设置页统一为信号台风格：等宽读数、刻度雷达盘、设备信号行与进度条。设置页可停止/启动/重启本机服务；Wi-Fi/CPU 锁 + 忽略电池优化，熄屏后仍可被找到；从最近任务划掉 App 会停止后台保活并释放锁。下载、预览与外链交给系统浏览器（Intent），不再依赖 shell 命令。</p>
+          <div class="tags"><span class="tag">四页导航</span><span class="tag">多选发送</span><span class="tag">熄屏保活</span><span class="tag">本机节点</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></svg></div>
@@ -235,7 +248,7 @@ onUnmounted(() => {
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
           <h3>数据只在局域网</h3>
-          <p>服务只在局域网直达，不上云、不注册，断外网可用。移动端自动生成本机令牌，桌面可开启 6 位访问令牌；分享链接一次性有效，预览使用短时媒体令牌，长期 PIN 不进入 URL。发现身份带持久化绑定，WS/文件列表/上传/下载都有单来源配额。</p>
+          <p>服务只在局域网直达，不上云、不注册，断外网可用。移动端自动生成本机令牌，桌面可开启 6 位访问令牌；局域网连续试码会进入 1/2/5s 主机级延迟，轮换源地址也无法全速穷举。分享链接一次性有效、按来源限额，预览使用短时媒体令牌，长期 PIN 不进入 URL。发现身份带持久化绑定，WS/文件列表/上传/下载都有单来源配额。</p>
         </div>
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
@@ -245,7 +258,7 @@ onUnmounted(() => {
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v16"/></svg></div>
           <h3>服务常驻不断</h3>
-          <p>关窗进托盘，服务继续运行；Android 使用 connectedDevice 前台服务 + Wi-Fi/CPU 锁，熄屏后仍可被发现；开机自启可手动开启。</p>
+          <p>关窗进托盘，服务继续运行；Android 使用 connectedDevice 前台服务 + Wi-Fi/CPU 锁，熄屏后仍可被发现；从最近任务划掉 App 会停止保活并释放锁；开机自启可手动开启。</p>
         </div>
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
@@ -270,7 +283,7 @@ onUnmounted(() => {
     <footer class="ifoot">
       <div class="ifoot-in">
         <div class="ifoot-brand">
-          <img class="ib-lg" src="/logo.png" alt="logo" /> CC Flash
+          <img class="ib-lg" src="/logo-v20261130.png" alt="logo" /> CC Flash
         </div>
         <div class="ifoot-copy">CC Flash（曹操是快😂）—— 局域网文件互传工具 · {{ FOOTER_TEXT }}</div>
       </div>

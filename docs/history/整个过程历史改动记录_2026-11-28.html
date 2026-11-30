@@ -1,0 +1,94 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-11-28 安装窗还原、品牌统一与三遍全量深查修复</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #4f8af7;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#eef4ff;border-left:4px solid #4f8af7;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<p style="margin:0 0 4px">本文保留 2026-11-28 的实现快照，不作为当前交互说明；当前应用版本仍为 v1.3.0（未发新版本）。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-28</b> 品牌统一、DMG 安装窗还原、三遍全量深查与修复；工作树未提交。</li><li><b>2026-11-27</b> 三遍全量深度审查与 v1.3.0 发布。</li></ul><a href="整个过程历史改动记录_2026-11-27.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-27 完整改动记录 →</a>
+
+<h1>CC Flash · 2026-11-28 安装窗还原、品牌统一与三遍全量深查修复</h1>
+<div class="meta">版本：基于 v1.3.0 工作树 · 范围：全部功能点 × 六端（mac / Windows / Android / iOS 代码分支 / 电脑浏览器 / 手机浏览器），不只本次 diff · 本轮不发版、不改版本号。</div>
+
+<div class="callout"><b>结论</b>三遍全量检查确认 P0 1 条（发版阻断）、P1 10 条、P2 约 30 条；本轮修复 P0 与可安全落地的 P1/P2，含品牌与安装窗。构建/单测通过：<code>cargo test --lib</code> 42/42、<code>npm run build</code>、<code>npm run tauri build</code>；重建 DMG <b>2,545,512 B</b>，<code>hdiutil verify</code> VALID。</div>
+
+<h2>一、三遍方法与产出</h2>
+<table>
+<tr><th>遍次</th><th>做法</th><th>产出</th></tr>
+<tr><td>第一遍</td><td>四条线并行全量通读：Rust 后端（server.rs 10854 行 + lib.rs/config.rs）、前端六端（App.vue 7624 行 + style.css 5016 行 + PWA）、平台打包/CI（Tauri/Android/NSIS/脚本/workflow）、功能一致性与文档矩阵。</td><td>四份分级报告：P0×1、P1×10、P2 约 30。</td></tr>
+<tr><td>第二遍</td><td>对全部 P0/P1 回到代码逐行复核；跑构建、单测、Clippy；核对 DMG/CI 实际路径与版本口径。</td><td>P0/P1 全部属实；P1-4 降级为“机制成立、需运行时复现”；确认无 P0 级路径穿越/远程代码执行。</td></tr>
+<tr><td>第三遍</td><td>跨线去重、对抗裁决（哪些是产品取舍、哪些需真机/证书环境）、逐项修复后回归。</td><td>剔除误报；修复项逐条落到文件与测试；未修项单列。</td></tr>
+</table>
+
+<h2>二、P0 / P1（已修）</h2>
+<table>
+<tr><th>#</th><th>问题</th><th>位置</th><th>修复</th></tr>
+<tr><td>P0-1</td><td>CI 自定义 DMG 步骤按 <code>target/release</code> 取产物，但 mac 两条腿用 <code>--target</code> 构建，实际在 <code>target/&lt;triple&gt;/release</code>：下一次 tag 两条 mac 腿必红，Release 永久草稿。</td><td><code>release.yml:332-343</code>、<code>rebuild-dmg.sh:26-34</code></td><td>workflow 按 <code>*/release/bundle</code> 查找并显式传参；脚本保留 host 兜底并支持 triple；BSD find 兼容写法。</td></tr>
+<tr><td>P1-1</td><td>四段 tag 的 Android versionName 断言剥掉第四段后精确匹配三段，<code>vX.Y.Z.W</code> 必挂。</td><td><code>build.gradle.kts:55-60</code>、<code>release.yml:534-550</code></td><td>断言改为完整 tag，与 README/build.gradle 口径统一。</td></tr>
+<tr><td>P1-2</td><td><code>build-all.sh ios</code> 的 <code>die</code> 只置 FAIL 返回 0，守卫后仍继续 init/构建；前端构建失败也继续打包并打印“产物”。</td><td><code>build-all.sh:42、48-50、58-62、130-134、158-167</code></td><td>守卫与构建失败均 <code>return 1</code>；成功才打印产物；Xcode target 名恢复 <code>CC-Flash</code>。</td></tr>
+<tr><td>P1-3</td><td>默认零鉴权 + 监听局域网：同网段任意设备可读写/删除共享文件与剪贴板。</td><td><code>server.rs:7760-7841、8834-8851</code></td><td>按产品决定保持“默认不开启访问令牌”；README 维持“受信任局域网”边界说明。</td></tr>
+<tr><td>P1-4</td><td>连接层只有 10s 请求头超时，无响应写超时；单来源配额按完整 IP 计数，IPv6 /64 可绕过。</td><td><code>server.rs:2916-2987</code></td><td>配额改用 <code>rate_key</code>（IPv6 /64 聚合）；响应写超时涉及最长 2 小时下载，单独设计，本轮未硬塞。</td></tr>
+<tr><td>P1-5</td><td>打开文件黑名单漏 <code>docm/xlsm/pptm/iso/vhd/chm/rtf/settingcontent-ms</code> 等，双击可触发宏/挂载/脚本链。</td><td><code>server.rs:8287+</code></td><td>补齐宏文档、镜像、CHM、RTF、Windows 高风险扩展；只允许定位到文件夹。</td></tr>
+<tr><td>P1-6</td><td>单条消息上限代码 20000，README/需求/技术文档写 200000，差 10 倍。</td><td><code>config.rs:39</code>、<code>config.js:36</code></td><td>按拍板统一为 <b>200000</b>；服务端 <code>/api/info</code> 下发，前端实时计数。</td></tr>
+<tr><td>P1-7</td><td>需求文档写聊天“仅内存、重启清空”，代码已持久化 <code>chat-history.json</code>。</td><td><code>需求设计文档:434</code></td><td>文档改为“持久化最近 200 条 / 总字符 200 万，重启恢复”。</td></tr>
+<tr><td>P1-8</td><td>安装窗应用目录若改名为 <code>CC Flash.app</code>，老用户升级会出现双应用/旧自启；排障文档路径也会不一致。</td><td><code>rebuild-dmg.sh</code>、<code>保姆级:312</code>、<code>PixPin:727</code></td><td>应用目录保持 <code>CC-Flash.app</code>（显示名由 Info.plist 控制）；xattr 路径同步回 <code>"/Applications/CC-Flash.app"</code>。</td></tr>
+<tr><td>P1-9</td><td>iPad 横屏/宽度 &gt;980px 时输入框仍 11.5–14px，iOS 聚焦自动放大整页。</td><td><code>style.css:1957、2191-2246</code></td><td>新增 <code>@supports (-webkit-touch-callout:none)</code> 全宽度 16px 兜底。</td></tr>
+<tr><td>P1-10</td><td>iPhone 下载在 HEAD/GET+blob 的 await 之后才点锚点，丢失用户手势。</td><td><code>App.vue:2530-2538</code></td><td>iOS 浏览器直接在手势内原生流式下载；PIN 场景仍需真机验证。</td></tr>
+</table>
+
+<h2>三、P2（本轮已修的主要项）</h2>
+<table>
+<tr><th>类别</th><th>问题与修复</th></tr>
+<tr><td>安全</td><td>无令牌时仅允许同源/非跨站投递（<code>Sec-Fetch-Site: cross-site</code> 拒绝）；空 <code>?pin=</code> 不再计入失败；已消费票据只允许非整包 Range（拒绝 <code>bytes=0-</code> 与覆盖整包的后缀）；聊天引用快照改为服务端按 id 查询，客户端不可伪造；chat/files/clipboard 补 <code>no-store</code>。</td></tr>
+<tr><td>正确性</td><td>稳定发送方 id（<code>sender_id</code>）判断消息归属，同昵称/改昵称不再错位；传输历史落盘 <code>transfer-history.json</code>（WKWebView 不依赖 localStorage）；断网恢复直接标已读，避免 99+；文件名长度预检移到 <code>create_new</code> 前；同名变体上限 10000→999。</td></tr>
+<tr><td>可用性</td><td><code>/api/files</code> 遍历许可移交 blocking 任务，断连不再绕过 2 个并发限制；上传进度节流 ≤8 次/秒；粘贴图片限制 1600 万像素/64MB；文件行隐藏按钮 <code>pointer-events:none</code>；分享票据预取覆盖整页 10 个；Intro 懒加载失败可恢复。</td></tr>
+<tr><td>移动端</td><td>iPad 输入 16px；iPhone 下载手势内触发；文件抽屉/发送面板跟随 visualViewport；tab 栏不再重复加安全区；更多菜单跟随顶部安全区；Android 移除未使用的 FileProvider（原本暴露外部存储根）。</td></tr>
+<tr><td>发版</td><td>workflow 顶层权限降为只读、prepare/desktop/android/publish 单独写；APK 增加 <code>apksigner</code> 非 debug 证书与 <code>arm64-v8a</code> 断言；NSIS 中英文；CSP 去掉 <code>wss:</code> 并补 <code>form-action/frame-ancestors</code>。</td></tr>
+</table>
+
+<h2>四、未处理 / 待验证（如实保留）</h2>
+<table>
+<tr><th>项</th><th>原因</th></tr>
+<tr><td>连接响应写超时（P1-4 剩余）</td><td>hyper 无现成写超时；给连接套总超时会误杀最长 2 小时的下载，需要按响应体/空闲写单独设计。</td></tr>
+<tr><td>PIN 开启时的 iPhone 手势下载</td><td>开票仍是异步网络请求，需 iPhone 真机配合 touchstart 预取票验证。</td></tr>
+<tr><td>DMG 重建后的重签/公证</td><td>需 Apple 证书环境；CI 目前只校验原 .app，重建容器未重新签名/公证。</td></tr>
+<tr><td>Android 任务划掉后的服务存活 / 首启电池优化</td><td>属产品保活取舍，本轮只修正文档口径，未改变行为。</td></tr>
+<tr><td>控制面同机进程访问 / WebView2 离线安装 / 双栈自检</td><td>分别涉及控制令牌、安装包体积与平台绑定策略，需单独拍板。</td></tr>
+</table>
+
+<h2>五、验证</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>Rust</td><td><code>cargo check</code> 通过；<code>cargo test --lib</code> <b>40 通过 / 0 失败 / 1 忽略</b>（新增票据 Range 复用单测）。</td></tr>
+<tr><td>前端</td><td><code>npm run build</code> 通过；<code>npm run tauri build</code> 退出码 0，app 4.2 MiB。</td></tr>
+<tr><td>DMG</td><td><code>2,545,512 B</code>；窗口标题 <code>CC Flash</code>；应用项 <code>CC-Flash.app</code>；doc 图标正常；<code>hdiutil verify</code> VALID。</td></tr>
+<tr><td>文档</td><td>README / README.en / 需求设计 / 技术实现 / 保姆级（含 PixPin/UU/SkillPay）/ 官网 / 软件使用说明 / 软件内介绍页同步到 v1.3.0；历史记录按日期连续追加。</td></tr>
+</table>
+
+<h2>六、三遍产物瘦身（不改代码逻辑）</h2>
+<table>
+<tr><th>遍次</th><th>动作</th><th>结果</th></tr>
+<tr><td>第 1 遍</td><td>应用 icon.icns 重建（230,588→122,699 B，去掉 1024 档，16–512 使用原始字节避免二次重编码）；DMG 背景与 PWA 图标高质量化</td><td>DMG 2,622,251→2,494,539 B</td></tr>
+<tr><td>第 2 遍</td><td>应用 icns 高质限色（122,699→106,317 B）；doc 图标 icns 7,161→4,355 B；保持 256 档清晰</td><td>DMG 2,494,539→2,480,270 B</td></tr>
+<tr><td>第 3 遍</td><td>审计：UDBZ/UDZO/ULFO 对比（UDBZ 最小）；二进制无 DWARF；再压背景为 8 色、删图标重复档会损伤清晰度，不采纳。随后补齐缺失的卷图标 +44,659 B，并把安装窗应用目录恢复 <code>CC-Flash.app</code>（避免老用户双应用/旧自启）</td><td>最终 <b>2,545,512 B</b>（较基线 −76,739 B，−2.9%）</td></tr>
+</table>
+<p>图标经 IconServices 实际渲染核对（应用图标与 doc 图标均正常），安装窗截图确认；未改任何代码逻辑。</p>
+
+<h2>七、三遍功能自测</h2>
+<table>
+<tr><th>遍次</th><th>覆盖</th><th>结果</th></tr>
+<tr><td>第 1 遍</td><td><code>cargo test --lib</code> 40 项；API 冒烟：info/files/upload/download/Range/chat（sender_id、引用解析）/clipboard/delete</td><td>全部通过；200000 字符上限下发；引用伪造被服务端纠正</td></tr>
+<tr><td>第 2 遍</td><td>Chromium 桌面 1440、平板 820、手机 390/320：发消息、上传、共享文件抽屉、搜索、预览、分享、删除确认、清空、无横向溢出</td><td>通过；无 console 错误</td></tr>
+<tr><td>第 3 遍</td><td>边界：100k 中文消息、200001 拒绝、200000 接受、空消息、剪贴板上限、重名变体、超长文件名、Range 越界、删除不存在；WebKit iPad 1024/1180 与 iPhone 390 输入字号</td><td>通过；iPad 输入 16px，无自动放大</td></tr>
+</table>
+<p>本地无法覆盖 Windows/Android/iOS 真机与签名安装；对应端以代码/配置审查与构建脚本验证，真机项列为待验证。</p>
+
+<h2>八、全端交互与审美检查</h2>
+<table>
+<tr><th>端 / 宽度</th><th>检查</th><th>结果</th></tr>
+<tr><td>桌面 App 1180×840</td><td>侧栏、设备栏、时间线、文件卡操作、运行状态、输入栏</td><td>布局完整，无遮挡；文件卡操作可见</td></tr>
+<tr><td>浏览器 1440 / 1024 / 820 / 390 / 320</td><td>发消息、上传、共享文件抽屉、搜索、预览、分享、删除确认、空态</td><td>无横向溢出；320 宽度仍可完整操作</td></tr>
+<tr><td>WebKit iPad 1024/1180、iPhone 390</td><td>输入框字号、聚焦放大、布局</td><td>全部 16px，不再整页放大</td></tr>
+<tr><td>触屏点击区域</td><td>头部图标、加号、发送按钮</td><td>统一放大到 40px，减少误触</td></tr>
+<tr><td>文本预览</td><td>短文本不再缩成居中横条</td><td>铺满预览区、左上排版</td></tr>
+<tr><td>软件内介绍页</td><td>1440 / 390 两种宽度渲染与文案</td><td>无溢出，内容与最新功能一致</td></tr>
+</table>
+<p>真机项（iOS Safari 软键盘、Android 厂商省电策略、Windows 高 DPI/触屏）本机无法完全覆盖，已完成代码/模拟器验证并保留为待真机项。</p>
+
+<p class="small">CC Flash · 2026-11-28 实现快照 · 不发版 · 与《需求设计文档》《技术实现文档》《保姆级使用说明》配套阅读</p>
+</body></html>

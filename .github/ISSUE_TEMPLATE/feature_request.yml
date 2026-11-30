@@ -1,0 +1,39 @@
+name: 功能建议
+description: 新功能、体验改进、平台适配建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提建议！本项目的范围红线（不做分片上传、不做双向同步、全线轻量化）见 [docs/后期规划.html](https://github.com/bdpqlhk/CC-Flash/blob/main/docs/planning/后期规划.html)，
+        超出范围的建议可能会被标注为"暂不做"，欢迎讨论替代方案。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题？
+      description: 描述场景比描述方案更重要——你现在是怎么绕过的？
+      placeholder: 例如：给同事传大文件时中断了就得全部重来……
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+      description: 如果有具体想法请描述；没有也可以只提问题
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 主要涉及的平台
+      options:
+        - 全平台
+        - 仅桌面（macOS / Windows / Linux）
+        - 仅移动端（Android / 浏览器）
+        - 仅浏览器端
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充
+      description: 截图、竞品做法（如 LocalSend / PairDrop 的某功能）、其他上下文

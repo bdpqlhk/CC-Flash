@@ -1,12 +1,22 @@
-/* CC-Flash PWA 壳缓存
+/* CC Flash PWA 壳缓存
  * - 只缓存界面壳与静态资源; /api、/ws 永远走网络(文件/聊天必须实时)
  * - 导航请求 network-first: 服务可用时永远拿最新页面, 断网时回退缓存的壳
  * - 带内容 hash 的 /assets/* cache-first; 其余静态资源 stale-while-revalidate
  * 注意: Service Worker 只在 https 或 localhost 下可用。http://局域网IP
  * 不是安全上下文, 浏览器会直接拒绝注册 —— 这属于浏览器策略, 不是应用 bug。
  */
-const CACHE = "ccflash-shell-v3";
-const SHELL = ["/", "/logo.png", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest"];
+const CACHE = "ccflash-shell-v6";
+// modern.js/gate.js 必须预缓存: 离线导航回退 "/" 时若缺这两个文件,
+// 老内核守门脚本会把现代内核误判成"浏览器内核过旧"。
+const SHELL = [
+  "/",
+  "/modern.js",
+  "/gate.js",
+  "/logo-v20261130.png",
+  "/icon-192-v20261130.png",
+  "/icon-512-v20261130.png",
+  "/manifest.webmanifest",
+];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(

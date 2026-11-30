@@ -1,0 +1,80 @@
+# 本机 API · API Reference
+
+> CC Flash 的本机服务默认监听 `0.0.0.0:1688`（被占用时顺延）。API 主要供自带 Web 前端、桌面/移动壳与局域网设备使用；**不是稳定的公网 API**，版本之间可能调整。完整实现见 [server.rs](../src-tauri/src/server.rs)。
+
+## 1. 基础
+
+- Base URL：`http://<设备IP>:<端口>`，默认 `http://127.0.0.1:1688`。
+- 协议：HTTP/1.1 + WebSocket；局域网明文。上传/下载为流式。
+- 访问令牌（可选）：HTTP 请求带 `X-Access-Pin: <PIN>`；WebSocket 握手因浏览器不能自定义头，带 `?pin=<PIN>`。本机回环/本机网卡地址在桌面端默认豁免；移动端启用令牌后 loopback 也校验。
+- 跨源：只允许同源/受信任局域网来源；控制接口仅回环。浏览器跨源读取/删除/开票会被拒绝。
+- 错误格式：HTTP 状态码 + 纯文本/JSON 错误消息；常见 `400/401/403/404/409/411/413/416/429/500/503`。
+
+## 2. 端点
+
+| 方法 | 路径 | 作用 | 备注 |
+| --- | --- | --- | --- |
+| GET | `/api/info` | 服务信息/端口/配置/运行状态 | 前端首屏 |
+| GET | `/api/files` | 共享文件列表 | 支持分页参数；>5000 条有提示 |
+| POST | `/api/upload` | 整文件上传 | `X-Filename`（URI 编码）、`X-File-Size`/Content-Length；`X-Upload-Id`、`X-Sender-Id`、`X-Nickname` 可选 |
+| GET | `/api/upload_progress` | 上传进度 | 轮询/恢复 |
+| GET | `/api/upload_status` | 上传状态 | 响应丢失后重试 |
+| POST | `/api/upload_cancel` | 取消上传 | 清理半截文件 |
+| GET | `/api/download/*name` | 下载 | 支持 `Range`/`If-Range`/ETag；可执行文件不下发内联预览 |
+| DELETE | `/api/delete/*name` | 删除共享文件 | 路径校验；同名/临时标记保护 |
+| GET | `/api/chat` | 聊天消息 | 轮询兜底 |
+| POST | `/api/chat` | 发送消息 | `{nickname,message,clientId?,quote?}`；200k 字符上限；`clientId` 幂等 |
+| DELETE | `/api/chat/:id` | 删除消息 | 级联清引用 |
+| GET | `/api/clipboard` | 读取共享剪贴板 | 可选功能 |
+| POST | `/api/clipboard` | 写入共享剪贴板 | `{text,from?}`；2 万字上限 |
+| DELETE | `/api/clipboard` | 清空共享剪贴板 | — |
+| POST | `/api/share-ticket` | 生成一次性分享链接 | `{name}`；10 分钟、绑定大小/ETag、下载即焚 |
+| POST | `/api/media-session` | 预览媒体短时令牌 | 绑定来源；缩略图/预览 |
+| POST | `/api/hello` | 设备自我介绍 | `{nickname?}`；局域网发现辅助 |
+| GET | `/api/devices` | 周边设备列表 | 仅桌面/移动壳发现 |
+| GET | `/api/receiver-check` | 接收端探测 | 发现/直发前检查 |
+| POST | `/api/discovery/probe` | 主动探测设备 | 局域网 |
+| GET | `/ws` | WebSocket | 聊天/文件/设备事件；`?pin=` 可选 |
+| GET | `/api/control/status` | 服务状态 | **仅回环** |
+| POST | `/api/control/start` | 启动服务 | **仅回环/壳命令** |
+| POST | `/api/control/stop` | 停止服务 | **仅回环/壳命令** |
+| GET | `/api/control/logs` | 服务日志 | **仅回环** |
+| POST | `/api/control/logs/clear` | 清空日志 | **仅回环** |
+| GET | `/favicon.ico` | 站点图标 | 内嵌 PNG |
+| GET | `/*` | 静态前端/PWA | CSP/安全头；fallback |
+
+## 3. 上传示例
+
+```bash
+# 先编码文件名，再发送原始字节；没有分片/多部分
+curl -X POST "http://127.0.0.1:1688/api/upload" \
+  -H "X-Filename: $(python3 -c 'import urllib.parse;print(urllib.parse.quote("报告 v1.pdf"))')" \
+  -H "X-File-Size: $(stat -f%z "报告 v1.pdf")" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @"报告 v1.pdf"
+```
+
+成功返回 `{"ok":true,"name":"报告 v1.pdf","final":"报告 v1.pdf","size":...}`；同名自动顺延为 `报告 v1(1).pdf`。缺少 `X-File-Size`/`Content-Length` 返回 411；大小不符 413；正在上传的标记存在时下载返回 409。
+
+## 4. 下载 / Range
+
+```bash
+curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pdf" -o part
+```
+
+- 206 + `Content-Range`；`If-Range` 匹配 ETag 才走 206；越界 416。
+- 分享票据下载地址：`/api/download/<name>?ticket=<12hex>`（具体以 `/api/share-ticket` 返回为准）。
+
+## 5. WebSocket
+
+- 用于聊天/文件/设备在线状态实时推送；断线重连由前端负责，轮询兜底。
+- 事件类型包括 `chat`、`files`、`devices:presence` 等；字段可能随版本调整。客户端应忽略未知事件。
+- 服务端对 WS 连接数、来源、消息长度有限制；详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
+
+## 6. 限制与约定
+
+- 单条消息 200000 字符；聊天总字符 2,000,000；昵称 20 字符；上传深度 8 段；文件列表最多 5000 条。
+- 上传/下载/WS 并发闸 16/32/64，并有按来源配额；满额返回 503。
+- 控制接口仅本机；移动端控制走 Tauri 命令，不走 HTTP。
+- CORS/CSP 与 Host 校验见 [SECURITY-MODEL.md](SECURITY-MODEL.md)；不要假设 API 可被任意网页调用。
+- API 不承诺向后兼容；升级前请阅读 [CHANGELOG.md](../CHANGELOG.md)。

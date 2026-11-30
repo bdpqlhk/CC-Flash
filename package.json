@@ -3,12 +3,32 @@
   "private": true,
   "version": "1.3.0",
   "type": "module",
+  "description": "CC Flash — 局域网高速文件互传（Tauri 2 + Rust + Vue 3）",
+  "license": "MIT",
+  "author": "Li Hangkun (https://github.com/bdpqlhk)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bdpqlhk/CC-Flash.git"
+  },
+  "homepage": "https://github.com/bdpqlhk/CC-Flash#readme",
+  "bugs": {
+    "url": "https://github.com/bdpqlhk/CC-Flash/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:game": "node scripts/build-game-singlefile.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
-    "check": "cargo check --manifest-path src-tauri/Cargo.toml"
+    "check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1",
+    "selftest": "bash .selftest/run-all.sh",
+    "slim": "bash .selftest/slim-pass1.sh && bash .selftest/slim-pass2.sh && bash .selftest/slim-pass3.sh && python3 .selftest/cc-selftest-p4-ux.py",
+    "smoke": "bash .selftest/smoke.sh",
+    "dmg:layout": "bash scripts/rebuild-dmg.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
