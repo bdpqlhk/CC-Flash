@@ -14,7 +14,7 @@
 
 ![CC Flash 桌面端](docs/assets/screenshot-desktop.png)
 
-技术栈：**Tauri 2 + Rust(axum) + Vue3 + Vite**（当前应用版本 **1.3.0**，发布 tag **v1.3.0.1**（2026-11-30），含 2026-11-28 至 11-30 的修复、品牌与安装窗统一、三轮自测/三遍瘦身/开源准备与桌面问题反馈入口；Rust 单测 **56 项**）。前端 JS 主包 **339,015 B**，介绍页按需另加载 23,123 B、二维码库 24,066 B，CSS **166,509 B**，`dist` 合计 **606,596 B**；Rust release 二进制 **4,184,816 B**（strip + fat LTO + opt-level=z + panic=abort，服务端仅 HTTP/1.1）；macOS 应用 **4,313,176 B**，安装 DMG **2,610,792 B**（本地未签名 UDBZ）。Windows 安装包使用 WebView2 **引导器**（体积最小；WebView2 运行时缺失时需联网下载，Windows 10/11 通常已自带），Android 仅保留中英文资源、优化启动图标并只发 arm64-v8a 单包；macOS arm64/Intel dmg 约 **2.4–2.7 MiB**（自定义安装窗；以 CI Release 产物为准）（本地未签名包使用 bzip2 UDBZ 压缩；签名/公证版以 CI 产物为准）。
+技术栈：**Tauri 2 + Rust(axum) + Vue3 + Vite**（当前应用版本 **1.3.0**，tag **v1.3.0**，含 2026-11-28 至 11-30 的修复、品牌与安装窗统一、三轮自测/三遍瘦身/开源准备；**这些修复尚在工作树、未发新 tag，v1.3.0 tag 仍是 2026-11-27 代码**；Rust 单测 **56 项**）。前端 JS 主包 **339,015 B**，介绍页按需另加载 23,123 B、二维码库 24,066 B，CSS **166,509 B**，`dist` 合计 **606,596 B**；Rust release 二进制 **4,184,816 B**（strip + fat LTO + opt-level=z + panic=abort，服务端仅 HTTP/1.1）；macOS 应用 **4,313,176 B**，安装 DMG **2,610,792 B**（本地未签名 UDBZ）。Windows 安装包使用 WebView2 **引导器**（体积最小；WebView2 运行时缺失时需联网下载，Windows 10/11 通常已自带），Android 仅保留中英文资源、优化启动图标并只发 arm64-v8a 单包；macOS arm64/Intel dmg 约 **2.4–2.7 MiB**（自定义安装窗；以 CI Release 产物为准）（本地未签名包使用 bzip2 UDBZ 压缩；签名/公证版以 CI 产物为准）。
 
 ## 功能特性
 
