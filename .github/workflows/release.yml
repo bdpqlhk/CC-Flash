@@ -257,7 +257,7 @@ jobs:
           Write-Host "已导入 Windows 签名证书 $($cert.Thumbprint)"
 
       # 仅构建，不给 tauri-action 配置 Release 或上传令牌。
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         if: runner.os == 'Windows'
         with:
           args: ${{ matrix.args }} ${{ steps.winsign.outputs.args }}
