@@ -12,13 +12,21 @@ def verify_reports(tag, pin, certs, badging):
         raise ValueError("Set repository variable ANDROID_RELEASE_CERT_SHA256 to 64 hex digits")
     if not re.fullmatch(r"v(?:0|[1-9][0-9]?)(?:\.(?:0|[1-9][0-9]?)){2,3}", tag):
         raise ValueError("Invalid release tag")
-    signer = re.findall(r"^Signer #\d+ certificate SHA-256 digest: (.*)$", certs, re.M)
-    if ([s.lower() for s in signer] != [pin.lower()]
-            or certs.splitlines().count("Number of signers: 1") != 1
+    signer = [s.strip().lower() for s in re.findall(
+        r"^\s*Signer #\d+ certificate SHA-256 digest:\s*(.*)$", certs, re.M)]
+    signer_count = re.search(r"^\s*Number of signers:\s*(\d+)\s*$", certs, re.M)
+    if (not signer
+            or any(s != pin.lower() for s in signer)
+            or not signer_count
+            or signer_count.group(1) != "1"
             or "android debug" in certs.lower()):
-        raise ValueError("Expected exactly the pinned non-debug release signer")
-    if not re.search(r"^Verified using v[23] scheme .*: true$", certs, re.M):
-        raise ValueError("Expected APK Signature Scheme v2 or v3")
+        raise ValueError(
+            "Expected exactly the pinned non-debug release signer; "
+            f"pin={pin.lower()} signer={signer} "
+            f"count={signer_count.group(1) if signer_count else 'missing'}\n"
+            f"--- apksigner ---\n{certs}")
+    if not re.search(r"^\s*Verified using v[23] scheme .*: true$", certs, re.M):
+        raise ValueError("Expected APK Signature Scheme v2 or v3\n--- apksigner ---\n" + certs)
     version = tag[1:]
     major, minor, patch, build = (list(map(int, version.split("."))) + [0])[:4]
     code = major * 10000000 + minor * 100000 + patch * 100 + build
@@ -28,8 +36,11 @@ def verify_reports(tag, pin, certs, badging):
         raise ValueError("Unexpected APK package ID or version")
     for key, value in [("native-code:", " 'arm64-v8a'"), ("sdkVersion:", "'24'"),
                        ("targetSdkVersion:", "'37'")]:
-        if [line for line in badging.splitlines() if line.startswith(key)] != [key + value]:
-            raise ValueError(f"Unexpected APK {key}")
+        actual = [line for line in badging.splitlines() if line.startswith(key)]
+        if actual != [key + value]:
+            raise ValueError(
+                f"Unexpected APK {key} (expected {key + value!r}, got {actual!r})\n"
+                f"--- badging ---\n{badging}")
     if re.search(r"^application-debuggable\b", badging, re.M):
         raise ValueError("Refusing debuggable APK")
 

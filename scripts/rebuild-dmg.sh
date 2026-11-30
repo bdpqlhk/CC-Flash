@@ -102,8 +102,33 @@ fi
 echo "==> 创建可写镜像并布局安装窗"
 hdiutil create -volname "$VOL" -srcfolder "$STAGE" -ov -format UDRW "$RW" >/dev/null
 
-MNT="$(hdiutil attach -nobrowse "$RW" | tail -1 | awk -F'\t' '{print $NF}')"
-[ -d "$MNT" ] || { echo "✘ 挂载失败"; exit 1; }
+# hdiutil attach 在 CI runner 上偶发返回空输出/非挂载点（2026-11-30 v1.3.0.4
+# x64 实测），原写法只报“挂载失败”看不到原因。这里重试并打印原始输出；
+# 挂载成功但解析不到 /Volumes/ 时，按 /dev/disk* 先 detach，避免残留挂载。
+attach_rw() {
+  local out dev mnt attempt
+  for attempt in 1 2 3; do
+    if out=$(hdiutil attach -nobrowse -readwrite "$RW" 2>&1); then
+      dev=$(printf '%s\n' "$out" | awk '$1 ~ /^\/dev\/disk/ {print $1; exit}')
+      mnt=$(printf '%s\n' "$out" | awk 'match($0, /\/Volumes\/.*/) {print substr($0, RSTART); exit}')
+      mnt=${mnt%$'\r'}
+      if [ -n "$mnt" ] && [ -d "$mnt" ]; then
+        printf '%s\n' "$mnt"
+        return 0
+      fi
+      echo "⚠ hdiutil attach 输出未包含有效挂载点（第 ${attempt} 次）：" >&2
+      printf '%s\n' "$out" >&2
+      [ -n "$dev" ] && hdiutil detach "$dev" -force >/dev/null 2>&1 || true
+    else
+      echo "⚠ hdiutil attach 失败（第 ${attempt} 次）：" >&2
+      printf '%s\n' "$out" >&2
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+MNT="$(attach_rw)" || { echo "✘ 挂载失败"; exit 1; }
 VOL_NAME="$(basename "$MNT")"   # 同名卷冲突时为 "CC Flash 1" 等, AppleScript 按此名定位
 
 # 卷自定义图标位必须设在**挂载后的卷根**上。只对 staging 目录执行 SetFile -a C

@@ -380,7 +380,10 @@ jobs:
           export CC_KEY_ALIAS="$KEY_ALIAS"
           export CC_KEY_PASSWORD="$KEY_PASSWORD"
           node scripts/android-apk.mjs clean release
-          npx tauri android build --apk --target aarch64
+          # --split-per-abi: 只出 arm64-v8a 单包；缺这个参数时 Tauri 会产出
+          # universal APK（含全部 ABI），体积变大且与校验脚本的 native-code
+          # 断言不一致（2026-11-30 v1.3.0.3/v1.3.0.4 实测）。
+          npx tauri android build --apk --split-per-abi --target aarch64
 
       # 只构建 arm64-v8a 一个 flavor; 文件名仍映射为标准 ABI 名, 方便用户确认机型
       - name: 重命名产物(arm64-v8a)
