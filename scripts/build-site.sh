@@ -4,8 +4,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/.site-build/ccflashv5"
 
-node "$ROOT/scripts/build-game-singlefile.mjs"
-
 rm -rf "$OUT"
 mkdir -p "$OUT/assets" "$OUT/public"
 

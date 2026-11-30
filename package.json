@@ -20,7 +20,6 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:game": "node scripts/build-game-singlefile.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "check": "cargo check --manifest-path src-tauri/Cargo.toml",

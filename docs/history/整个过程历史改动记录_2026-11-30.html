@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-11-30 品牌 Logo 全端替换（透明压缩版）</title>
 <style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
-<p style="margin:0 0 4px">本文记录 2026-11-30 的品牌 Logo 替换（透明压缩版）。应用版本仍为 v1.3.0；本轮只改品牌资产与引用、侧栏 logo 光晕，不改功能逻辑，未提交、未发新 tag。</p>
+<p style="margin:0 0 4px">本文记录 2026-11-30 的品牌 Logo 替换（透明压缩版）。应用版本仍为 v1.3.0；本轮只改品牌资产与引用、侧栏 logo 光晕，不改功能逻辑；相关内容已随 v1.3.0.1 发布。</p>
 <ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-30</b> 新品牌 Logo 全端替换：透明底、去黑底、压缩后应用体积不增反降。</li><li><b>2026-11-29</b> 二次三遍复审、三次全量审查与收尾复查。</li></ul><a href="整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a>
 
 <h1>CC Flash · 2026-11-30 品牌 Logo 全端替换（透明压缩版）</h1>
@@ -62,7 +62,7 @@
 <li>iOS 源图标为透明 PNG；原生 iOS 打包需要不透明底时另做一版，本轮不涉及。</li>
 <li>Windows .ico 只保留 16/24/32/48/256 五档，64/128 由系统缩放。</li>
 <li>README / docs 内的旧界面截图尚未重拍；代码与运行时资源已替换。</li>
-<li>未 commit / push / 打 tag / 发 Release；Android APK、Windows exe、iOS 包未重建。</li>
+<li>已随 v1.3.0.1 发布，由 CI 统一构建 macOS / Windows / Android 产物；iOS 包仍未提供。</li>
 </ul>
 
 <h2>六、最新代码三轮自测 + 三遍瘦身 + 八档 UX（2026-11-30 追加）</h2>
@@ -95,7 +95,7 @@
 <tr><td>安装窗</td><td>标题栏卷图标、doc 问号图标、应用透明 Logo、Applications 别名、背景说明文字均正常</td></tr>
 <tr><td>覆盖限制</td><td>本机无 Windows / Android / iOS 真机或模拟器；本轮覆盖 macOS 壳 + Chromium 桌面/iPhone/iPad 视口 + API。原生托盘/悬浮码/系统目录框/自启动未做自动化，仅启动冒烟与静态检查。iOS 无原生包。</td></tr>
 </table>
-<p style="font-size:12.5px;color:#5a6474">自测产生的共享文件已清理；测试消息可能仍留在服务端聊天水位中，可用客户端「清空消息」隐藏。未 commit / push / 打 tag / 发 Release。</p>
+<p style="font-size:12.5px;color:#5a6474">自测产生的共享文件已清理；测试消息可能仍留在服务端聊天水位中，可用客户端「清空消息」隐藏。已随 v1.3.0.1 提交并发布。</p>
 
 <h2>七、开源准备（2026-11-30 追加）</h2>
 <table>
@@ -108,7 +108,7 @@
 <tr><td>开发文档</td><td>ARCHITECTURE/API/BUILDING/TESTING/RELEASING/ROADMAP/FAQ/SECURITY-MODEL/CODE_STYLE；docs/README 索引同步</td></tr>
 <tr><td>工程配套</td><td>CI（PR/push 测试）、Dependabot、CODEOWNERS、.editorconfig/.gitattributes/.nvmrc/rust-toolchain；package/Cargo 补 license/repository 元数据</td></tr>
 <tr><td>许可与素材</td><td>THIRD_PARTY_LICENSES（Rust/npm 自动生成）、字体 OFL 全文/清单、品牌母版、文档截图替换旧 Logo、根 assets 重复项移出索引</td></tr>
-<tr><td>状态</td><td>仓库仍为私有；未 commit/push、未切换 Public。公开前仍需人工复核历史作者邮箱、个人路径、截图与 GitHub 设置。</td></tr>
+<tr><td>状态</td><td>仓库仍为私有；已随 v1.3.0.1 提交并推送，未切换 Public。公开前仍需人工复核历史作者邮箱、个人路径、截图与 GitHub 设置。</td></tr>
 </table>
 
 <h2>八、应用名与浏览器 favicon 缓存修复（2026-11-30 追加）</h2>
@@ -128,7 +128,7 @@
 <tr><td>跳转</td><td>复用 <code>openExternal</code>：macOS / Windows 走系统浏览器打开，失败退回 <code>window.open</code>；成功 toast「已在系统浏览器打开」</td></tr>
 <tr><td>配置</td><td>链接集中在 <code>src/config.js</code> 的 <code>FEEDBACK_URL</code>，当前为问卷星反馈表 <code>https://v.wjx.cn/vm/eBZmaIy.aspx</code>，以后换表单只改这一行</td></tr>
 <tr><td>验证</td><td>dev 实机点击：Chrome 打开问卷星反馈表（已关闭测试标签）；1180×840 与 560×760 两档窗口顶栏不换行、图标不溢出；<code>npm run build</code> 通过</td></tr>
-<tr><td>范围</td><td>仅桌面壳顶栏；手机 App / 浏览器端未加入口（按用户指定）。未 commit / push / 打 tag。</td></tr>
+<tr><td>范围</td><td>仅桌面壳顶栏；手机 App / 浏览器端未加入口（按用户指定）。已随 v1.3.0.1 提交并推送。</td></tr>
 </table>
 
 <div class="small">CC Flash · 2026-11-30 · 品牌资产替换记录（透明压缩版）</div>
