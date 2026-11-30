@@ -12,8 +12,12 @@ def verify_reports(tag, pin, certs, badging):
         raise ValueError("Set repository variable ANDROID_RELEASE_CERT_SHA256 to 64 hex digits")
     if not re.fullmatch(r"v(?:0|[1-9][0-9]?)(?:\.(?:0|[1-9][0-9]?)){2,3}", tag):
         raise ValueError("Invalid release tag")
+    # apksigner 不同版本的输出格式：
+    #   Signer #1 certificate SHA-256 digest: ...
+    #   V2 Signer: certificate SHA-256 digest: ...
     signer = [s.strip().lower() for s in re.findall(
-        r"^\s*Signer #\d+ certificate SHA-256 digest:\s*(.*)$", certs, re.M)]
+        r"^\s*(?:V[234](?:\.\d+)?\s+)?Signer(?:\s+#\d+)?\s*:?\s*"
+        r"certificate SHA-256 digest:\s*(.*)$", certs, re.M)]
     signer_count = re.search(r"^\s*Number of signers:\s*(\d+)\s*$", certs, re.M)
     if (not signer
             or any(s != pin.lower() for s in signer)
