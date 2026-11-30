@@ -190,11 +190,39 @@ end tell
 APPLESCRIPT
 
 echo "==> 布局完成, 压缩为 UDBZ"
-# 卸载失败直接转换会得到缺布局/失败的镜像: 重试并 force, 仍失败就报错退出
-if ! hdiutil detach "$MNT" >/dev/null 2>&1; then
-  sleep 1
-  hdiutil detach "$MNT" -force >/dev/null 2>&1 || { echo "✘ 无法卸载 $MNT, 中止"; exit 1; }
-fi
+# 卸载失败直接转换会得到缺布局/失败的镜像: 重试并 force, 仍失败就报错退出。
+# 但 Finder/系统可能在布局过程中已把卷卸载：此时 MNT 路径消失，hdiutil 会报
+# "No such file or directory"，这不是失败，按已卸载处理即可（2026-11-30
+# v1.3.1 x64 实测踩到）。
+detach_udrw() {
+  local mnt="$1" out attempt
+  for attempt in 1 2 3; do
+    if [ ! -d "$mnt" ]; then
+      return 0
+    fi
+    if out=$(hdiutil detach "$mnt" 2>&1); then
+      return 0
+    fi
+    if [ ! -d "$mnt" ]; then
+      return 0
+    fi
+    if out=$(hdiutil detach "$mnt" -force 2>&1); then
+      return 0
+    fi
+    if [ ! -d "$mnt" ]; then
+      return 0
+    fi
+    echo "⚠ hdiutil detach 失败（第 ${attempt} 次）：$out" >&2
+    sleep 1
+  done
+  return 1
+}
+
+detach_udrw "$MNT" || {
+  echo "✘ 无法卸载 $MNT, 中止"
+  hdiutil info | grep -A3 -B1 "$MNT" >&2 || true
+  exit 1
+}
 MNT=
 hdiutil convert "$RW" -format UDBZ -o "$TMP/final.dmg" >/dev/null
 bash scripts/verify-dmg.sh "$TMP/final.dmg"
