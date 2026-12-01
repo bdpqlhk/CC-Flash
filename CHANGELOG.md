@@ -7,7 +7,7 @@
 
 ## 最近版本
 
-### 2026-12-01（v1.3.1 工作树，未发版）
+### 2026-12-01（已发版 v1.3.1.1，prerelease/未签名）
 
 - 🔍 第 7 轮三遍全量深度检查（后端 11,367 行 + 壳/Android/CI/脚本 + 前端关键路径）：未发现 P0/P1，修复 12 条 P2。
 - 🖥 服务端：`stop()` 不再持 `running_slot` 全局锁做 UDP bye 网络 IO；IPv4 组播 join 补 VPN/虚拟网卡过滤（与 v6/发送侧一致）；发现限流表加 4,096 条硬上限（防伪造多源洪泛撑爆内存）；`/api/info` 与 `/api/control/status` 的偏好读盘移入 `spawn_blocking`；删除 `upload_cancel` 从未生效的"在途取消"死分支；分享票据表加代际校验，`put_ticket` 不再复活已作废票据；Windows「在文件夹中显示」剥 `\\?\` 前缀且进程拉起失败不再误报成功；悬浮球导入改异步查盘。
@@ -17,6 +17,7 @@
 - 📄 安装窗帮助文档由 `应用程序打不开怎么办.doc` 改为 `.rtf`（`textutil` 转换，TextEdit 原生打开，文本与排版逐字节核对一致）；`rebuild-dmg.sh` / `verify-dmg.sh` / `slim-pass3.sh` 中的文件名与 AppleScript 布局项名同步更新，`.doc` 保留为可编辑源文件。
 - 🌐 浏览器「⋯」菜单移除「检查更新 / 下载最新版」「软件介绍」两项（桌面壳侧栏与手机 App 设置页入口保留）。
 - 📚 README 按开源项目标准重写（中英文），详细设计/历史保留在 `docs/`。
+- ✅ 已通过 `scripts/release.sh` 发布 **v1.3.1.1**（2026-12-01；tag 与 main 已推送；未签名/未公证，Release 标记 prerelease，含 macOS x64/aarch64 DMG、Windows x64 安装包、Android arm64 APK）。
 
 ### 2026-11-30（已发版 v1.3.1，含 v1.3.0.1–1.3.0.6 中间版本）
 
