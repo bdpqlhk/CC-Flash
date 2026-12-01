@@ -47,7 +47,7 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 2. `slim-pass2.sh`：卷图标限色/RGBA 回转候选；只有严格更小才替换。
 3. `slim-pass3.sh`：UDBZ vs UDZO 对比（保留更小者）、终验、release 冒烟。
 
-安装窗验收：`scripts/verify-dmg.sh` 会检查文件齐全、版本一致，以及**卷根与 doc 的自定义图标位（C）**；`rebuild-dmg.sh` 必须在挂载后的卷根上 `SetFile -a C`，只在 staging 上设置不会继承。手工截图核对 560×380 窗口背景/箭头/文字/图标。
+安装窗验收：`scripts/verify-dmg.sh` 会检查文件齐全、版本一致，以及**卷根与帮助文档（`应用程序打不开怎么办.rtf`）的自定义图标位（C）**；`rebuild-dmg.sh` 必须在挂载后的卷根上 `SetFile -a C`，只在 staging 上设置不会继承。手工截图核对 560×420 窗口背景/箭头/文字/图标：`CC Flash.app` 左、`Applications` 右、说明文字紧贴图标标签下方、帮助文档在说明文字下方右侧，无遮挡/裁切/滚动条。Finder 开启"显示隐藏文件"时会多出 `.background/` 与 `.VolumeIcon.icns`，属正常（点文件，默认隐藏）。
 
 ## 6. 手工/六端矩阵
 

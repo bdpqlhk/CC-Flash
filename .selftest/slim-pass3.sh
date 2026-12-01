@@ -31,7 +31,7 @@ ls -l "$DMG" | awk '{print "DMG(pass3): " $5}'
 
 echo "== [Pass3b] 终验：挂载内容核对 =="
 MNT=$(hdiutil attach -nobrowse -readonly "$DMG" | tail -1 | awk -F'\t' '{print $NF}')
-for f in "CC Flash.app" "Applications" "应用程序打不开怎么办.doc" ".VolumeIcon.icns" ".background/background.png"; do
+for f in "CC Flash.app" "Applications" "应用程序打不开怎么办.rtf" ".VolumeIcon.icns" ".background/background.png"; do
   [ -e "$MNT/$f" ] && echo "✔ $f" || { echo "✘ 缺少 $f"; hdiutil detach "$MNT" -force >/dev/null; exit 1; }
 done
 # 卷图标自定义属性已设置（Finder 显示自定义卷图标的前提）

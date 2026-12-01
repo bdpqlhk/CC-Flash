@@ -36,12 +36,14 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 
 - **访问令牌（可选）**：HTTP `X-Access-Pin` 或 `?pin=`；WS 握手用查询参数。非本机来源、跨局域网 Origin、移动端启用后 loopback 均校验。失败按来源退避；局域网主机级焦油坑（累计失败后延迟 1/2/5s）；公网失败预算。
 - **TOFU 设备绑定**：设备 id 持久化；换 IP 迁移窗口有限；拒绝空令牌 `bye`，降低抢注驱逐。
-- **分享票据**：12 位十六进制、绑定文件大小/ETag、10 分钟、下载即焚；文件删除/同名重传失效；每来源配额与全局回收；已消费票据不能拼回整包（预算按文件大小/分块扣减）。
+- **分享票据**：12 位十六进制、绑定文件大小/ETag、10 分钟、下载即焚；文件删除/同名重传失效；每来源配额与全局回收；已消费票据不能拼回整包（预算按文件大小/分块扣减）。票据表带代际：轮换/关闭令牌或切换共享目录后，失败回插不会复活已作废票据。
 - **媒体会话**：短时、绑定来源 IP，用于缩略图/预览；长期 PIN 不进入 `<img>/<video>/<iframe>` URL。
 - **路径与上传**：`safe_rel_path`、canonical 路径、Windows 尾随点/空格/ADS 校验、深度 ≤8、大小/磁盘预检、流式落盘、失败回滚、同名顺延。
-- **浏览器边界**：Host 仅认 IP/localhost；CORS 只允许同源/局域网来源；CSP `script-src 'self'`、`object-src 'none'`、`frame-ancestors 'self'`；静态页面也走 CSP/安全头；跨源页面只允许投递类 POST，不允许读/删/开票。
+- **浏览器边界**：Host 仅认 IP/localhost；CORS 只允许同源/局域网来源；CSP `script-src 'self'`、`object-src 'none'`、`frame-ancestors 'self'`；静态页面也走 CSP/安全头；跨源页面只允许投递类 POST，不允许读/删/开票。Tauri 壳 CSP 的 `connect-src`/`img-src` 保留 `http:`：页面源是 `tauri://localhost`，API 与预览指向 `127.0.0.1`/局域网 IP，CSP 无法按 CIDR 收窄 IP 段；`script-src 'self'` 是缓解核心。
+- **设备发现**：UDP 宣告按来源限流且限流表有硬上限（4,096 条），伪造多源洪泛不会撑爆内存；IPv4/IPv6 组播 join 均跳过 VPN/虚拟网卡。
 - **控制面**：`/api/control/*` 仅回环（桌面 HTTP 日志面板）；移动端改走 Tauri 命令；拒绝跨站 `Sec-Fetch-Site` 且无 Origin 的请求。
-- **日志/诊断**：日志限长/限条；诊断包脱敏配置、日志，不含聊天/令牌；导出由用户主动触发。
+- **日志/诊断**：日志限长/限条；诊断包脱敏配置、日志，不含聊天/令牌；导出由用户主动触发。导出/保存目标路径按 canonical 与原始路径双匹配，拒绝 shell 启动文件（`.zshenv/.zprofile/.bashrc/.bash_profile` 等）、`.ssh/.gnupg`、Keychains、LaunchAgents/Startup 与常见凭据配置。
+- **Tauri 命令面（纵深防御）**：webview 内 IPC 参数由调用方控制，拖放 API 不是安全边界。悬浮球导入拒绝 `~/.ssh`、`~/.aws`、`~/.kube`、`~/.azure`、Keychains、Windows Crypto/Credentials 等敏感来源；`open_path_cmd` 独立拦截可执行/脚本（前端黑名单只是第一层）。
 - **更新检查**：只请求 GitHub Releases API；不执行远程代码；未签名/预发布明确提示风险。
 
 ## 5. 已知限制（设计取舍，不是漏洞）

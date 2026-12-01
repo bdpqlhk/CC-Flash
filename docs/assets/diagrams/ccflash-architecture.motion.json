@@ -1,0 +1,2354 @@
+{
+  "animation_contract": {
+    "connectors_visible_at_opening": false,
+    "draw_easing": "linear",
+    "draw_schedule": [
+      {
+        "frames": [
+          1,
+          8
+        ],
+        "role": "ingress"
+      },
+      {
+        "frames": [
+          5,
+          12
+        ],
+        "role": "reason"
+      },
+      {
+        "frames": [
+          9,
+          16
+        ],
+        "role": "extract"
+      },
+      {
+        "frames": [
+          13,
+          20
+        ],
+        "role": "transform"
+      },
+      {
+        "frames": [
+          17,
+          24
+        ],
+        "role": "resolve"
+      },
+      {
+        "frames": [
+          21,
+          28
+        ],
+        "role": "memory-write"
+      },
+      {
+        "frames": [
+          25,
+          32
+        ],
+        "role": "memory-read"
+      },
+      {
+        "frames": [
+          29,
+          36
+        ],
+        "role": "response-context"
+      }
+    ],
+    "empty_opening_frame": 0,
+    "forbidden": [
+      "node-motion",
+      "text-motion",
+      "halo",
+      "ripple",
+      "zoom",
+      "breathing"
+    ],
+    "maximum_concurrent_draws": 2,
+    "nodes_visible_every_frame": true,
+    "persistent_data_flow": {
+      "body": {
+        "color": "#06b6d4",
+        "dash_pattern": [
+          16,
+          25
+        ],
+        "filter_free": true,
+        "linecap": "round",
+        "linejoin": "round",
+        "marker_free": true,
+        "opacity": 0.9,
+        "primitive": "persistent-data-flow-stream",
+        "resolved_style_1_source_stroke_width": 2.4,
+        "resolved_style_1_stroke_width": 3.84,
+        "stroke_width": "min(4.0, max(3.0, source_stroke * 1.60))"
+      },
+      "dash_offset_per_rendered_frame": -6.0,
+      "dash_period": 41,
+      "direction": "source-to-target",
+      "direction_sentinels": {
+        "ingress": [
+          "right"
+        ],
+        "memory-write": [
+          "down",
+          "left",
+          "down"
+        ],
+        "resolve": [
+          "left"
+        ]
+      },
+      "expected_initial_phases": [
+        7,
+        14,
+        21,
+        28,
+        31,
+        35,
+        1,
+        8
+      ],
+      "fade_in_factors": [
+        0.3,
+        0.65,
+        1.0
+      ],
+      "fade_in_frames": [
+        36,
+        38
+      ],
+      "full_opacity_frames": [
+        38,
+        109
+      ],
+      "minimum_review_scale": "50%",
+      "packet_head": {
+        "appended_immediately_after_body": true,
+        "color": "#e0f2fe",
+        "dash_offset_from_body": -10,
+        "dash_pattern": [
+          6,
+          35
+        ],
+        "filter_free": true,
+        "linecap": "round",
+        "linejoin": "round",
+        "marker_free": true,
+        "opacity": 0.98,
+        "primitive": "persistent-data-flow-head",
+        "stroke_width": 2.2
+      },
+      "packet_head_count": 8,
+      "packet_head_primitive": "persistent-data-flow-head",
+      "period_step_coprime": true,
+      "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+      "phase_repeat_within_stream_interval": true,
+      "primitive": "persistent-data-flow-stream",
+      "rendered_frames": [
+        36,
+        114
+      ],
+      "reset_behavior": "all eight body/head pairs keep advancing while topology, labels, and both flow layers fade together",
+      "reset_opacity_samples": [
+        1.0,
+        0.7575,
+        0.515,
+        0.2725,
+        0.03
+      ],
+      "reset_range": [
+        110,
+        114
+      ],
+      "roles": [
+        "ingress",
+        "reason",
+        "extract",
+        "transform",
+        "resolve",
+        "memory-write",
+        "memory-read",
+        "response-context"
+      ],
+      "stream_count": 8,
+      "stream_interval_frame_count": 79,
+      "travel_easing": "linear",
+      "travel_pixels_per_frame_at_50_percent": 3,
+      "travel_pixels_per_frame_at_960px": 6,
+      "travel_pixels_per_second_at_50_percent_20fps": 60,
+      "travel_pixels_per_second_at_960px_20fps": 120,
+      "travel_user_units_per_rendered_frame": 6
+    },
+    "primitive": "connector-draw-on-with-persistent-data-flow",
+    "reset_opacity_samples": [
+      1.0,
+      0.7575,
+      0.515,
+      0.2725,
+      0.03
+    ],
+    "reset_range": [
+      110,
+      114
+    ],
+    "route_label_opacity_states": 8,
+    "settled_markers": "original marker appears only after route arrival",
+    "settled_topology_dynamic": true,
+    "source_edges_hidden_by_transient_css": true,
+    "text_geometry_motion": 0,
+    "topology_draw_on": true
+  },
+  "artifact": {
+    "bytes": 287948,
+    "encoder": "ffmpeg/gif-palette",
+    "format": "gif",
+    "mime_type": "image/gif",
+    "path": "/Users/user/tools_3/codes/wlan-flash-transfer-tauri/docs/assets/diagrams/ccflash-architecture.gif",
+    "probe": {
+      "codec_name": "gif",
+      "container": {
+        "duration": "5.750000",
+        "format_name": "gif"
+      },
+      "duration": "5.750000",
+      "height": 600,
+      "nb_frames": "115",
+      "nb_read_frames": "115",
+      "pix_fmt": "bgra",
+      "r_frame_rate": "20/1",
+      "width": 960
+    },
+    "sha256": "d8d7a2f2901b816021703021fe065fa088e690d6b8889ccfa2a716892a32fefc",
+    "source_frame_count": 115
+  },
+  "dry_run": false,
+  "duration_seconds": 5.75,
+  "encoded_dimensions": {
+    "height": 600,
+    "width": 960
+  },
+  "fixture_sha256": null,
+  "fps": 20,
+  "frame_count": 115,
+  "frame_uniqueness_contract": {
+    "adjacent_duplicates_allowed": false,
+    "intentional_reset_boundary_opacity": 1.0,
+    "intentional_reset_boundary_repeat_frame": 110,
+    "long_timeline_repeat_scope": [
+      38,
+      109
+    ],
+    "minimum_unique_rasters_for_long_timeline": 75,
+    "opening_construction_and_reset_tail_globally_distinct": true,
+    "strict_all_unique_through_frame_count": 75
+  },
+  "height": 600,
+  "input_kind": "svg",
+  "loop": {
+    "adjacent_duplicate_count": 0,
+    "all_frames_unique": false,
+    "delta_quality": {
+      "adjacent_max": 0.0011052901960784314,
+      "adjacent_median": 0.0006156588235294117,
+      "adjacent_min": 1.348721568627451e-05,
+      "adjacent_p95": 0.0006203294117647059,
+      "changed_area_method": "accumulated adjacent luma delta greater than 2 percent",
+      "changed_area_ratio": 0.012828117647058825,
+      "metric": "normalized-luma-mean-absolute-difference",
+      "seam": 0.00013824901960784314,
+      "seam_within_adjacent_p95": true
+    },
+    "embedded_loop_count": 0,
+    "encoded_frames": {
+      "adjacent_duplicate_count": 0,
+      "adjacent_duplicate_pairs": [],
+      "algorithm": "framemd5",
+      "all_frames_unique": false,
+      "first_frame_hash": "863c0c9bf745e264b94587df68a44a2b",
+      "frame_count": 115,
+      "intentional_reset_boundary_opacity": 1.0,
+      "intentional_reset_boundary_repeat_count": 1,
+      "intentional_reset_boundary_repeat_evidence": [
+        {
+          "classification": "intentional_reset_boundary_repeat",
+          "frame_indices": [
+            69,
+            110
+          ],
+          "hash": "8e2675686c5f4451d533fe7715e90fa5"
+        }
+      ],
+      "intentional_reset_boundary_repeat_frame": 110,
+      "last_frame_hash": "566629672d9d253c68c568b7785c514c",
+      "minimum_unique_frame_count": 75,
+      "opening_construction_and_reset_tail_globally_distinct": true,
+      "repeat_scope": [
+        38,
+        109
+      ],
+      "repeat_scope_policy": "non-adjacent-repeats-inside-full-opacity-plus-reset-start-boundary",
+      "repeated_frame_group_count": 32,
+      "repeated_frame_index_evidence": [
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            38,
+            79
+          ],
+          "hash": "45a10ad2807285983bda91ffc09a423c"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            39,
+            80
+          ],
+          "hash": "c4c039975a9ba0a42b581a840bf6afdd"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            40,
+            81
+          ],
+          "hash": "5f2ade3e5da25d3774e00058a0fe002b"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            41,
+            82
+          ],
+          "hash": "a8cbd40c945a0efb02baac994140c09a"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            42,
+            83
+          ],
+          "hash": "58cd643c776abc0293c952ec9f21eb80"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            43,
+            84
+          ],
+          "hash": "f29b571252957036e5a10ac1737c81a8"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            44,
+            85
+          ],
+          "hash": "aa35e5c14a19dacf37df9cc3ac58ba0a"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            45,
+            86
+          ],
+          "hash": "02d1829232aeea824097de8234239b44"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            46,
+            87
+          ],
+          "hash": "2af225da34b81c09251e9d10689248e9"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            47,
+            88
+          ],
+          "hash": "5850030f383816e22cba774febc1e268"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            48,
+            89
+          ],
+          "hash": "04001ddaa74903694fc70ca3e33f6752"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            49,
+            90
+          ],
+          "hash": "be8a94348c3430f6fe856d1a824c28e4"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            50,
+            91
+          ],
+          "hash": "c0395605ae2de802cb8a64161b6bbdd8"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            51,
+            92
+          ],
+          "hash": "d71fb3ecde14f560ddea414c99f092df"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            52,
+            93
+          ],
+          "hash": "97a4b837956330d53c1d37b6fca5673c"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            53,
+            94
+          ],
+          "hash": "fc0e1f4f748ad39aabb587c20e73de35"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            54,
+            95
+          ],
+          "hash": "4d3928c80907a09075cfc449abe16d09"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            55,
+            96
+          ],
+          "hash": "970cb246e66b09733d7e41d63ba7f518"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            56,
+            97
+          ],
+          "hash": "100424605aca1bc39f5ff293c27a8bb9"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            57,
+            98
+          ],
+          "hash": "f3af28340ba82684c576b2757218fba5"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            58,
+            99
+          ],
+          "hash": "4c1234f713d9d8672b366c99d7e43b07"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            59,
+            100
+          ],
+          "hash": "4349fcf572fc20bdcdc53e067d776b81"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            60,
+            101
+          ],
+          "hash": "7b0c370728d326ae67e0c633405e6fa7"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            61,
+            102
+          ],
+          "hash": "6df0dbd209158fcf1b99e551fe190f14"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            62,
+            103
+          ],
+          "hash": "3bcdcbf8b603e77e1e8bb90e6519c8f8"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            63,
+            104
+          ],
+          "hash": "aad2c1ccb1c35f5b680743e63ec532fc"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            64,
+            105
+          ],
+          "hash": "19b405b1a0457cc4b7bd1e46377facbd"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            65,
+            106
+          ],
+          "hash": "2a683ea83e79f8d37a48a41e574b6ef3"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            66,
+            107
+          ],
+          "hash": "4fa358f5509ba6a3a06af33c891929b1"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            67,
+            108
+          ],
+          "hash": "a09edd9028e7d0ecc4838388066a441f"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            68,
+            109
+          ],
+          "hash": "958eda98969a12b32ad9573ed999c949"
+        },
+        {
+          "classification": "intentional_reset_boundary_repeat",
+          "frame_indices": [
+            69,
+            110
+          ],
+          "hash": "8e2675686c5f4451d533fe7715e90fa5"
+        }
+      ],
+      "repeats_confined_to_full_opacity": false,
+      "repeats_confined_to_permitted_scope": true,
+      "unique_frame_count": 83
+    },
+    "first_frame_sha256": "070aab23ffea8ae542e90ccf91f21ca59840e2e9134642dfbc3c4b40f5c218aa",
+    "intentional_reset_boundary_repeat_count": 1,
+    "intentional_reset_boundary_repeat_evidence": [
+      {
+        "classification": "intentional_reset_boundary_repeat",
+        "frame_indices": [
+          69,
+          110
+        ],
+        "hash": "429cd586d1f206a8f0186b704576254d1c3023b54d09405d21c70eac40930a30"
+      }
+    ],
+    "last_frame_sha256": "4ddda4c8b083134d92f773cd996f8532d7b013625474e24e7902859cc98e75de",
+    "minimum_unique_frame_count": 75,
+    "opening_construction_and_reset_tail_globally_distinct": true,
+    "playback": "embedded-infinite",
+    "raw_frames": {
+      "adjacent_duplicate_count": 0,
+      "adjacent_duplicate_pairs": [],
+      "algorithm": "sha256",
+      "all_frames_unique": false,
+      "first_frame_hash": "070aab23ffea8ae542e90ccf91f21ca59840e2e9134642dfbc3c4b40f5c218aa",
+      "frame_count": 115,
+      "intentional_reset_boundary_opacity": 1.0,
+      "intentional_reset_boundary_repeat_count": 1,
+      "intentional_reset_boundary_repeat_evidence": [
+        {
+          "classification": "intentional_reset_boundary_repeat",
+          "frame_indices": [
+            69,
+            110
+          ],
+          "hash": "429cd586d1f206a8f0186b704576254d1c3023b54d09405d21c70eac40930a30"
+        }
+      ],
+      "intentional_reset_boundary_repeat_frame": 110,
+      "last_frame_hash": "4ddda4c8b083134d92f773cd996f8532d7b013625474e24e7902859cc98e75de",
+      "minimum_unique_frame_count": 75,
+      "opening_construction_and_reset_tail_globally_distinct": true,
+      "repeat_scope": [
+        38,
+        109
+      ],
+      "repeat_scope_policy": "non-adjacent-repeats-inside-full-opacity-plus-reset-start-boundary",
+      "repeated_frame_group_count": 32,
+      "repeated_frame_index_evidence": [
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            38,
+            79
+          ],
+          "hash": "77a0e35051cf006bfe077aa9f41688bb246898a38bae8810b0a8b6360a8ae3ba"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            39,
+            80
+          ],
+          "hash": "162b28b2e5369d9d5b2bbbda80aabf53984e14cd5eb7174d3f63a065f08b9189"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            40,
+            81
+          ],
+          "hash": "fe29e79f89d1adf050d49086d62c4a2b24702359dc6b94f5f65bfd4b74945f11"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            41,
+            82
+          ],
+          "hash": "342d7ce9e28430e106f2fbc6bf51df28331156b6f7682f6bf48eda7a0622c238"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            42,
+            83
+          ],
+          "hash": "0c5783e10d17cbe2f3a1788e40adda729ec8037b1ae87b5e9e724d563023f88a"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            43,
+            84
+          ],
+          "hash": "a7aaea5671752900943808aa6ba485b35620970d91e8005e07f678fb4134d91b"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            44,
+            85
+          ],
+          "hash": "991e0e53388e38320577d17be5bc7c2b08c014e87eafcf4bafe6b53fdaaba03d"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            45,
+            86
+          ],
+          "hash": "0eecffd756dd3d8b1e12dbc41585f2aea4229c5b297fb25ac7a440864d7c83d0"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            46,
+            87
+          ],
+          "hash": "ba9802d0e30661bf79c345e71f5cd955fe31e1060eed6a607d82cbbbd3e2a6d3"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            47,
+            88
+          ],
+          "hash": "60c2d69bd5500582ab8595e02b7577ecb2000f10ba41e9ca4b076791359e2b3a"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            48,
+            89
+          ],
+          "hash": "03f7420642283572a719620435576168077dedc1832820c17da89f562cb3b72f"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            49,
+            90
+          ],
+          "hash": "5be21b293c624e85da0ba46d03dff1f2a02457a79c101d419a84d6c331cc7527"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            50,
+            91
+          ],
+          "hash": "3a14acf523f80d530aa70fc015fed2ec54b5986c33bfb3ffa7fd9407831c1bee"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            51,
+            92
+          ],
+          "hash": "b77257ad82f2f0e909b74f4c92ea9aa97fdd497ab044da2f183625671e62392d"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            52,
+            93
+          ],
+          "hash": "a4db1f4e86d3f293d6e6e23afc0ac1ecd7b353fdca408c060aa5ebee48d765d6"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            53,
+            94
+          ],
+          "hash": "47836a954b77a39a328c14533f78fc5a77782e35b9c9f2a7c72337c4a0198c98"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            54,
+            95
+          ],
+          "hash": "1154f9232ca170090da9b9e00c5034dc9b250d299877f34f6767ae83c594de66"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            55,
+            96
+          ],
+          "hash": "53dacda3160528cd14351f3c05c99bf4fd854b4076dec93e42d9567f918ca49d"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            56,
+            97
+          ],
+          "hash": "a3965af699de39782123ac05deaac5a1472043ae1bb0ac756669c20a2851cac5"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            57,
+            98
+          ],
+          "hash": "0f2b4054d12983cd10c3df2900a68428060aef95e24ca80e33e7a811e501dbd1"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            58,
+            99
+          ],
+          "hash": "4413b3b6ae106389e447453f27c2eb6455ef4ad2a1cb0c9702b500cf0c3b455d"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            59,
+            100
+          ],
+          "hash": "b803c0e739bead11856b075312a1a64176b3c0defddf7e4ba30db5eb8fa7d954"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            60,
+            101
+          ],
+          "hash": "26d20fb6eb1bbfb4521fdde4b99f4b8ee55ff7bd53c05c6599de7f1df1c9241e"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            61,
+            102
+          ],
+          "hash": "b28669b2a43e5d70825322b38f0bc43eabcbd066aae498bc43c542740baaca5c"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            62,
+            103
+          ],
+          "hash": "44b7b1d9ad34783fe9a9611550346880c32a47e3a182c1ba917418889b04472f"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            63,
+            104
+          ],
+          "hash": "c724277fcba607660f0a6ce869922e256cabce2dac3528fc14e2352a34803ffe"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            64,
+            105
+          ],
+          "hash": "3f18de83455ad7d118474aa72bf4f12a71651aeb35c54dd72317466ceaab68bf"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            65,
+            106
+          ],
+          "hash": "1a7f1ea33f611bd8d22978128f205571501a768d5d360ad8f9c9820e7d9abdd5"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            66,
+            107
+          ],
+          "hash": "9e13012dab213e8458bcb8cb956b6ae0d84ec182d57d04bb296fd7b0e03196f3"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            67,
+            108
+          ],
+          "hash": "b45bf8ed8adafc2c4aeed58bf69e94a89948aa8357fb7a57cab8be975cd3f865"
+        },
+        {
+          "classification": "steady_state_periodic_repeat",
+          "frame_indices": [
+            68,
+            109
+          ],
+          "hash": "2c78209a2b9ea29b3521dd8b9d43063bd5394b0480fd3d894dfd771f5c6686d7"
+        },
+        {
+          "classification": "intentional_reset_boundary_repeat",
+          "frame_indices": [
+            69,
+            110
+          ],
+          "hash": "429cd586d1f206a8f0186b704576254d1c3023b54d09405d21c70eac40930a30"
+        }
+      ],
+      "repeats_confined_to_full_opacity": false,
+      "repeats_confined_to_permitted_scope": true,
+      "unique_frame_count": 83
+    },
+    "repeat_scope": [
+      38,
+      109
+    ],
+    "repeat_scope_policy": "non-adjacent-repeats-inside-full-opacity-plus-reset-start-boundary",
+    "repeated_frame_index_evidence": [
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          38,
+          79
+        ],
+        "hash": "77a0e35051cf006bfe077aa9f41688bb246898a38bae8810b0a8b6360a8ae3ba"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          39,
+          80
+        ],
+        "hash": "162b28b2e5369d9d5b2bbbda80aabf53984e14cd5eb7174d3f63a065f08b9189"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          40,
+          81
+        ],
+        "hash": "fe29e79f89d1adf050d49086d62c4a2b24702359dc6b94f5f65bfd4b74945f11"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          41,
+          82
+        ],
+        "hash": "342d7ce9e28430e106f2fbc6bf51df28331156b6f7682f6bf48eda7a0622c238"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          42,
+          83
+        ],
+        "hash": "0c5783e10d17cbe2f3a1788e40adda729ec8037b1ae87b5e9e724d563023f88a"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          43,
+          84
+        ],
+        "hash": "a7aaea5671752900943808aa6ba485b35620970d91e8005e07f678fb4134d91b"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          44,
+          85
+        ],
+        "hash": "991e0e53388e38320577d17be5bc7c2b08c014e87eafcf4bafe6b53fdaaba03d"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          45,
+          86
+        ],
+        "hash": "0eecffd756dd3d8b1e12dbc41585f2aea4229c5b297fb25ac7a440864d7c83d0"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          46,
+          87
+        ],
+        "hash": "ba9802d0e30661bf79c345e71f5cd955fe31e1060eed6a607d82cbbbd3e2a6d3"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          47,
+          88
+        ],
+        "hash": "60c2d69bd5500582ab8595e02b7577ecb2000f10ba41e9ca4b076791359e2b3a"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          48,
+          89
+        ],
+        "hash": "03f7420642283572a719620435576168077dedc1832820c17da89f562cb3b72f"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          49,
+          90
+        ],
+        "hash": "5be21b293c624e85da0ba46d03dff1f2a02457a79c101d419a84d6c331cc7527"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          50,
+          91
+        ],
+        "hash": "3a14acf523f80d530aa70fc015fed2ec54b5986c33bfb3ffa7fd9407831c1bee"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          51,
+          92
+        ],
+        "hash": "b77257ad82f2f0e909b74f4c92ea9aa97fdd497ab044da2f183625671e62392d"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          52,
+          93
+        ],
+        "hash": "a4db1f4e86d3f293d6e6e23afc0ac1ecd7b353fdca408c060aa5ebee48d765d6"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          53,
+          94
+        ],
+        "hash": "47836a954b77a39a328c14533f78fc5a77782e35b9c9f2a7c72337c4a0198c98"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          54,
+          95
+        ],
+        "hash": "1154f9232ca170090da9b9e00c5034dc9b250d299877f34f6767ae83c594de66"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          55,
+          96
+        ],
+        "hash": "53dacda3160528cd14351f3c05c99bf4fd854b4076dec93e42d9567f918ca49d"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          56,
+          97
+        ],
+        "hash": "a3965af699de39782123ac05deaac5a1472043ae1bb0ac756669c20a2851cac5"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          57,
+          98
+        ],
+        "hash": "0f2b4054d12983cd10c3df2900a68428060aef95e24ca80e33e7a811e501dbd1"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          58,
+          99
+        ],
+        "hash": "4413b3b6ae106389e447453f27c2eb6455ef4ad2a1cb0c9702b500cf0c3b455d"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          59,
+          100
+        ],
+        "hash": "b803c0e739bead11856b075312a1a64176b3c0defddf7e4ba30db5eb8fa7d954"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          60,
+          101
+        ],
+        "hash": "26d20fb6eb1bbfb4521fdde4b99f4b8ee55ff7bd53c05c6599de7f1df1c9241e"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          61,
+          102
+        ],
+        "hash": "b28669b2a43e5d70825322b38f0bc43eabcbd066aae498bc43c542740baaca5c"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          62,
+          103
+        ],
+        "hash": "44b7b1d9ad34783fe9a9611550346880c32a47e3a182c1ba917418889b04472f"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          63,
+          104
+        ],
+        "hash": "c724277fcba607660f0a6ce869922e256cabce2dac3528fc14e2352a34803ffe"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          64,
+          105
+        ],
+        "hash": "3f18de83455ad7d118474aa72bf4f12a71651aeb35c54dd72317466ceaab68bf"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          65,
+          106
+        ],
+        "hash": "1a7f1ea33f611bd8d22978128f205571501a768d5d360ad8f9c9820e7d9abdd5"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          66,
+          107
+        ],
+        "hash": "9e13012dab213e8458bcb8cb956b6ae0d84ec182d57d04bb296fd7b0e03196f3"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          67,
+          108
+        ],
+        "hash": "b45bf8ed8adafc2c4aeed58bf69e94a89948aa8357fb7a57cab8be975cd3f865"
+      },
+      {
+        "classification": "steady_state_periodic_repeat",
+        "frame_indices": [
+          68,
+          109
+        ],
+        "hash": "2c78209a2b9ea29b3521dd8b9d43063bd5394b0480fd3d894dfd771f5c6686d7"
+      },
+      {
+        "classification": "intentional_reset_boundary_repeat",
+        "frame_indices": [
+          69,
+          110
+        ],
+        "hash": "429cd586d1f206a8f0186b704576254d1c3023b54d09405d21c70eac40930a30"
+      }
+    ],
+    "repeats_confined_to_full_opacity": false,
+    "repeats_confined_to_permitted_scope": true,
+    "sampling": "uniform-frame-centers",
+    "unique_frame_count": 83
+  },
+  "loop_playback": "embedded-infinite",
+  "mime_type": "image/gif",
+  "motion_class": "semantic",
+  "motion_grammar": {
+    "curves": {
+      "draw": "linear",
+      "persistent-data-flow": "linear",
+      "reset": "linear"
+    },
+    "draw_on": {
+      "connectors_visible_at_opening": false,
+      "draw_easing": "linear",
+      "draw_schedule": [
+        {
+          "frames": [
+            1,
+            8
+          ],
+          "role": "ingress"
+        },
+        {
+          "frames": [
+            5,
+            12
+          ],
+          "role": "reason"
+        },
+        {
+          "frames": [
+            9,
+            16
+          ],
+          "role": "extract"
+        },
+        {
+          "frames": [
+            13,
+            20
+          ],
+          "role": "transform"
+        },
+        {
+          "frames": [
+            17,
+            24
+          ],
+          "role": "resolve"
+        },
+        {
+          "frames": [
+            21,
+            28
+          ],
+          "role": "memory-write"
+        },
+        {
+          "frames": [
+            25,
+            32
+          ],
+          "role": "memory-read"
+        },
+        {
+          "frames": [
+            29,
+            36
+          ],
+          "role": "response-context"
+        }
+      ],
+      "empty_opening_frame": 0,
+      "forbidden": [
+        "node-motion",
+        "text-motion",
+        "halo",
+        "ripple",
+        "zoom",
+        "breathing"
+      ],
+      "maximum_concurrent_draws": 2,
+      "nodes_visible_every_frame": true,
+      "persistent_data_flow": {
+        "body": {
+          "color": "#06b6d4",
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "filter_free": true,
+          "linecap": "round",
+          "linejoin": "round",
+          "marker_free": true,
+          "opacity": 0.9,
+          "primitive": "persistent-data-flow-stream",
+          "resolved_style_1_source_stroke_width": 2.4,
+          "resolved_style_1_stroke_width": 3.84,
+          "stroke_width": "min(4.0, max(3.0, source_stroke * 1.60))"
+        },
+        "dash_offset_per_rendered_frame": -6.0,
+        "dash_period": 41,
+        "direction": "source-to-target",
+        "direction_sentinels": {
+          "ingress": [
+            "right"
+          ],
+          "memory-write": [
+            "down",
+            "left",
+            "down"
+          ],
+          "resolve": [
+            "left"
+          ]
+        },
+        "expected_initial_phases": [
+          7,
+          14,
+          21,
+          28,
+          31,
+          35,
+          1,
+          8
+        ],
+        "fade_in_factors": [
+          0.3,
+          0.65,
+          1.0
+        ],
+        "fade_in_frames": [
+          36,
+          38
+        ],
+        "full_opacity_frames": [
+          38,
+          109
+        ],
+        "minimum_review_scale": "50%",
+        "packet_head": {
+          "appended_immediately_after_body": true,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "filter_free": true,
+          "linecap": "round",
+          "linejoin": "round",
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "stroke_width": 2.2
+        },
+        "packet_head_count": 8,
+        "packet_head_primitive": "persistent-data-flow-head",
+        "period_step_coprime": true,
+        "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+        "phase_repeat_within_stream_interval": true,
+        "primitive": "persistent-data-flow-stream",
+        "rendered_frames": [
+          36,
+          114
+        ],
+        "reset_behavior": "all eight body/head pairs keep advancing while topology, labels, and both flow layers fade together",
+        "reset_opacity_samples": [
+          1.0,
+          0.7575,
+          0.515,
+          0.2725,
+          0.03
+        ],
+        "reset_range": [
+          110,
+          114
+        ],
+        "roles": [
+          "ingress",
+          "reason",
+          "extract",
+          "transform",
+          "resolve",
+          "memory-write",
+          "memory-read",
+          "response-context"
+        ],
+        "stream_count": 8,
+        "stream_interval_frame_count": 79,
+        "travel_easing": "linear",
+        "travel_pixels_per_frame_at_50_percent": 3,
+        "travel_pixels_per_frame_at_960px": 6,
+        "travel_pixels_per_second_at_50_percent_20fps": 60,
+        "travel_pixels_per_second_at_960px_20fps": 120,
+        "travel_user_units_per_rendered_frame": 6
+      },
+      "primitive": "connector-draw-on-with-persistent-data-flow",
+      "reset_opacity_samples": [
+        1.0,
+        0.7575,
+        0.515,
+        0.2725,
+        0.03
+      ],
+      "reset_range": [
+        110,
+        114
+      ],
+      "route_label_opacity_states": 8,
+      "settled_markers": "original marker appears only after route arrival",
+      "settled_topology_dynamic": true,
+      "source_edges_hidden_by_transient_css": true,
+      "text_geometry_motion": 0,
+      "topology_draw_on": true
+    },
+    "duration_seconds": 5.75,
+    "frame_duration_ms": 50.0,
+    "phases": {
+      "draw": {
+        "frames": [
+          1,
+          36
+        ],
+        "seconds": [
+          0.075,
+          1.825
+        ]
+      },
+      "empty": {
+        "frames": [
+          0,
+          0
+        ],
+        "seconds": [
+          0.025,
+          0.025
+        ]
+      },
+      "full_opacity": {
+        "frames": [
+          38,
+          109
+        ],
+        "seconds": [
+          1.925,
+          5.475
+        ]
+      },
+      "reset": {
+        "frames": [
+          110,
+          114
+        ],
+        "seconds": [
+          5.525,
+          5.725
+        ]
+      },
+      "stream": {
+        "frames": [
+          36,
+          114
+        ],
+        "seconds": [
+          1.825,
+          5.725
+        ]
+      }
+    },
+    "sample_index_expression": "time * fps - 0.5",
+    "sampling": "uniform-frame-centers",
+    "version": "3.4"
+  },
+  "motion_grammar_version": "3.4",
+  "motion_scene": "memory-weave",
+  "ok": true,
+  "output": "/Users/user/tools_3/codes/wlan-flash-transfer-tauri/docs/assets/diagrams/ccflash-architecture.gif",
+  "output_format": "gif",
+  "preset": "memory-weave",
+  "rendered_pixels": 66240000,
+  "renderer": {
+    "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "duration_seconds": 5.75,
+    "effects": 24,
+    "engine": "chromium-svg-draw-on-persistent-data-flow",
+    "fps": 20,
+    "frame_count": 115,
+    "height": 600,
+    "input_kind": "svg",
+    "loop_frame_policy": "integer-frame-index-centers-with-steady-state-plus-reset-boundary-repeat-scope",
+    "module": "FIREWORKS_PUPPETEER_PATH",
+    "module_version": "25.3.0",
+    "ok": true,
+    "paint_barrier": "fonts-ready-plus-two-animation-frames-before-capture",
+    "preset": "memory-weave",
+    "resolved_module": "/Users/user/.hermes/node/lib/node_modules/puppeteer/lib/puppeteer/puppeteer.js",
+    "sandbox": "enabled",
+    "scene_report": {
+      "connectors_visible_at_opening": false,
+      "direction_sentinels": [
+        {
+          "actual": [
+            "right",
+            "down",
+            "right"
+          ],
+          "dash_offset_per_rendered_frame": -6,
+          "expected": [
+            "right"
+          ],
+          "passed": true,
+          "role": "ingress"
+        },
+        {
+          "actual": [
+            "left"
+          ],
+          "dash_offset_per_rendered_frame": -6,
+          "expected": [
+            "left"
+          ],
+          "passed": true,
+          "role": "resolve"
+        },
+        {
+          "actual": [
+            "down",
+            "left",
+            "down"
+          ],
+          "dash_offset_per_rendered_frame": -6,
+          "expected": [
+            "down",
+            "left",
+            "down"
+          ],
+          "passed": true,
+          "role": "memory-write"
+        }
+      ],
+      "draw_clones": 8,
+      "draw_contract": {
+        "easing": "linear",
+        "marker_after_arrival": true,
+        "marker_during_draw": false,
+        "source_geometry": "exact immutable edge clone"
+      },
+      "draw_schedule": [
+        {
+          "easing": "linear",
+          "edge_id": "m1",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            1,
+            8
+          ],
+          "role": "ingress"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m2",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            5,
+            12
+          ],
+          "role": "reason"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m3",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            9,
+            16
+          ],
+          "role": "extract"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m4",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            13,
+            20
+          ],
+          "role": "transform"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m5",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            17,
+            24
+          ],
+          "role": "resolve"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m6",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            21,
+            28
+          ],
+          "role": "memory-write"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m7",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            25,
+            32
+          ],
+          "role": "memory-read"
+        },
+        {
+          "easing": "linear",
+          "edge_id": "m8",
+          "marker_after_arrival": true,
+          "marker_during_draw": false,
+          "rendered_frames": [
+            29,
+            36
+          ],
+          "role": "response-context"
+        }
+      ],
+      "empty_opening_frame": 0,
+      "grammar_version": "3.4",
+      "halo_count": 0,
+      "maximum_concurrent_draws": 2,
+      "node_motion": 0,
+      "nodes_visible_every_frame": true,
+      "packet_head_count": 8,
+      "persistent_packet_heads": [
+        {
+          "body_initial_phase": 7,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m1",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": -3,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "ingress",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 14,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m2",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": 4,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "reason",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 21,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m3",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": 11,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "extract",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 28,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m4",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": 18,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "transform",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 31,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m5",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": 21,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "resolve",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 35,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m6",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": 25,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "memory-write",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 1,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m7",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": -9,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "memory-read",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        },
+        {
+          "body_initial_phase": 8,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m8",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_dash_offset": -2,
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "response-context",
+          "stroke_width": 2.2,
+          "travel_easing": "linear"
+        }
+      ],
+      "persistent_stream_contract": {
+        "body": {
+          "color": "#06b6d4",
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "filter_free": true,
+          "linecap": "round",
+          "linejoin": "round",
+          "marker_free": true,
+          "opacity": 0.9,
+          "primitive": "persistent-data-flow-stream",
+          "resolved_style_1_source_stroke_width": 2.4,
+          "resolved_style_1_stroke_width": 3.84,
+          "stroke_width": "min(4.0, max(3.0, source_stroke * 1.60))"
+        },
+        "dash_offset_per_rendered_frame": -6,
+        "dash_period": 41,
+        "direction": "source-to-target",
+        "expected_initial_phases": [
+          7,
+          14,
+          21,
+          28,
+          31,
+          35,
+          1,
+          8
+        ],
+        "fade_in_factors": [
+          0.3,
+          0.65,
+          1
+        ],
+        "fade_in_frames": [
+          36,
+          38
+        ],
+        "full_opacity_frames": [
+          38,
+          109
+        ],
+        "minimum_review_scale": "50%",
+        "packet_head": {
+          "appended_immediately_after_body": true,
+          "color": "#e0f2fe",
+          "dash_offset_from_body": -10,
+          "dash_pattern": [
+            6,
+            35
+          ],
+          "filter_free": true,
+          "linecap": "round",
+          "linejoin": "round",
+          "marker_free": true,
+          "opacity": 0.98,
+          "primitive": "persistent-data-flow-head",
+          "stroke_width": 2.2
+        },
+        "packet_head_count": 8,
+        "packet_head_primitive": "persistent-data-flow-head",
+        "period_step_coprime": true,
+        "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+        "phase_repeat_within_stream_interval": true,
+        "primitive": "persistent-data-flow-stream",
+        "rendered_frames": [
+          36,
+          114
+        ],
+        "reset_behavior": "all eight body/head pairs keep advancing while topology, labels, and both flow layers fade together",
+        "reset_opacity_samples": [
+          1,
+          0.7575,
+          0.515,
+          0.2725,
+          0.03
+        ],
+        "reset_range": [
+          110,
+          114
+        ],
+        "stream_count": 8,
+        "stream_interval_frame_count": 79,
+        "travel_easing": "linear",
+        "travel_pixels_per_frame_at_50_percent": 3,
+        "travel_pixels_per_frame_at_960px": 6,
+        "travel_pixels_per_second_at_50_percent_20fps": 60,
+        "travel_pixels_per_second_at_960px_20fps": 120,
+        "travel_user_units_per_rendered_frame": 6
+      },
+      "persistent_streams": [
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m1",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 7,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 1,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "ingress",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m2",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 14,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 2,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "reason",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m3",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 21,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 3,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "extract",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m4",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 28,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 4,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "transform",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m5",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 31,
+          "marker_free": true,
+          "motion_order": 1,
+          "motion_stage": 4,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "resolve",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m6",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 35,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 5,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "memory-write",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m7",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 1,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 6,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "memory-read",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        },
+        {
+          "color": "#06b6d4",
+          "dash_offset_per_rendered_frame": -6,
+          "dash_pattern": [
+            16,
+            25
+          ],
+          "dash_period": 41,
+          "direction": "source-to-target",
+          "edge_id": "m8",
+          "fade_in_frames": [
+            36,
+            38
+          ],
+          "filter_free": true,
+          "full_opacity_frames": [
+            38,
+            109
+          ],
+          "initial_phase": 8,
+          "marker_free": true,
+          "motion_order": 0,
+          "motion_stage": 7,
+          "opacity": 0.9,
+          "phase_policy": "(motionStage * 7 + motionOrder * 3) mod 41",
+          "primitive": "persistent-data-flow-stream",
+          "rendered_frames": [
+            36,
+            114
+          ],
+          "role": "response-context",
+          "stroke_width": 3.84,
+          "travel_easing": "linear"
+        }
+      ],
+      "preset": "memory-weave",
+      "primitive": "connector-draw-on-with-persistent-data-flow",
+      "reset_opacity_samples": [
+        1,
+        0.7575,
+        0.515,
+        0.2725,
+        0.03
+      ],
+      "reset_range": [
+        110,
+        114
+      ],
+      "ripple_count": 0,
+      "route_label_clones": 8,
+      "route_label_opacity_states": 8,
+      "settled_marker_clones": 8,
+      "settled_topology_dynamic": true,
+      "source_edges": 8,
+      "source_edges_hidden_by_transient_css": true,
+      "source_route_labels": 8,
+      "static_dom_guard": true,
+      "stream_count": 8,
+      "text_geometry_motion": 0,
+      "text_motion": 0,
+      "topology_draw_on": true
+    },
+    "width": 960
+  },
+  "report": "/Users/user/tools_3/codes/wlan-flash-transfer-tauri/docs/assets/diagrams/ccflash-architecture.motion.json",
+  "required_encoder": "ffmpeg/gif",
+  "review_reference_source_sha256": null,
+  "review_status": "user-approved",
+  "runtime": {
+    "encoders": [
+      "gif"
+    ],
+    "ffmpeg": "/opt/homebrew/bin/ffmpeg",
+    "ffprobe": "/opt/homebrew/bin/ffprobe",
+    "format": {
+      "gif": true
+    },
+    "node": "/Users/user/.local/bin/node",
+    "ok": true,
+    "renderer": {
+      "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "deterministic_timeline": true,
+      "input": "semantic-svg",
+      "module": "FIREWORKS_PUPPETEER_PATH",
+      "module_version": "25.3.0",
+      "motion_model": "connector-draw-on-with-persistent-data-flow",
+      "ok": true,
+      "presets": [
+        "memory-weave",
+        "tool-grounding",
+        "service-blueprint",
+        "memory-lifecycle",
+        "agent-orchestration",
+        "governed-runtime",
+        "token-stream",
+        "golden-circuit",
+        "review-trace",
+        "cloud-flow",
+        "event-transit",
+        "ops-pulse"
+      ],
+      "resolved_module": "/Users/user/.hermes/node/lib/node_modules/puppeteer/lib/puppeteer/puppeteer.js",
+      "sandbox_default": "enabled"
+    },
+    "worker": "/Users/user/.agents/skills/fireworks-tech-graph/scripts/svg2gif.js"
+  },
+  "scene_signature": {
+    "distinctive_primitives": [
+      "semantic-route-build",
+      "settled-marker-arrival",
+      "eight-route-persistent-data-flow"
+    ],
+    "name": "memory-weave-draw-on-persistent-data-flow"
+  },
+  "seamless_loop_contract": "75 frames or fewer: every raster is unique; more than 75 frames: non-adjacent repeats are allowed within the full-opacity interval, plus the sole intentional reset-boundary exception at reset_start with opacity 1.00, with at least 75 unique rasters; seam MAD must not exceed p95 adjacent-frame MAD",
+  "semantic_profile": "generic",
+  "semantics": {
+    "edges": 8,
+    "edges_without_flow": 0,
+    "motion_metadata": "explicit",
+    "nodes": 8,
+    "staged_edges": 8
+  },
+  "size_guidance": {
+    "artifact_target_bytes": 500000,
+    "artifact_within_target": true,
+    "warnings": []
+  },
+  "source": "ccflash-architecture-motion.svg",
+  "source_checks": {
+    "composition": {
+      "details": [],
+      "ok": true
+    },
+    "geometry": {
+      "details": [],
+      "ok": true
+    },
+    "markers": {
+      "details": [],
+      "ok": true
+    },
+    "xml": {
+      "details": [],
+      "ok": true
+    }
+  },
+  "source_integrity": {
+    "sha256": "0af2cc64fff1264917ab58b222b06fc23e6e7899490ad1683a86a95524ae2a17",
+    "sha256_after": "0af2cc64fff1264917ab58b222b06fc23e6e7899490ad1683a86a95524ae2a17",
+    "sha256_before": "0af2cc64fff1264917ab58b222b06fc23e6e7899490ad1683a86a95524ae2a17",
+    "unchanged": true
+  },
+  "source_sha256": "0af2cc64fff1264917ab58b222b06fc23e6e7899490ad1683a86a95524ae2a17",
+  "style_contract": {
+    "scope": "signature-speed-path-geometry-and-construction-schedule",
+    "source_policy": "semantic-schedule-and-geometry-not-exact-byte-hash",
+    "status": "user-approved"
+  },
+  "style_contract_status": "user-approved",
+  "style_id": 1,
+  "timing_revision": {
+    "approved_at": "2026-07-17",
+    "baseline": {
+      "duration_seconds": 3.75,
+      "frame_count": 75
+    },
+    "candidate": {
+      "added_full_opacity_frames": [
+        70,
+        109
+      ],
+      "duration_seconds": 5.75,
+      "frame_count": 115
+    },
+    "id": "+2s-settled-flow",
+    "only_pending_item": false,
+    "status": "user-approved"
+  },
+  "visual_theme": "Flat Icon",
+  "width": 960
+}

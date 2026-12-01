@@ -19,7 +19,7 @@
 | POST | `/api/upload` | 整文件上传 | `X-Filename`（URI 编码）、`X-File-Size`/Content-Length；`X-Upload-Id`、`X-Sender-Id`、`X-Nickname` 可选 |
 | GET | `/api/upload_progress` | 上传进度 | 轮询/恢复 |
 | GET | `/api/upload_status` | 上传状态 | 响应丢失后重试 |
-| POST | `/api/upload_cancel` | 取消上传 | 清理半截文件 |
+| POST | `/api/upload_cancel` | 清理旧版断点 | 只删除 v1.1.5–1.1.7 遗留的 `.ccpart/.meta`；整文件直传的在途取消由客户端 abort 完成，服务端无"在途取消"分支 |
 | GET | `/api/download/*name` | 下载 | 支持 `Range`/`If-Range`/ETag；可执行文件不下发内联预览 |
 | DELETE | `/api/delete/*name` | 删除共享文件 | 路径校验；同名/临时标记保护 |
 | GET | `/api/chat` | 聊天消息 | 轮询兜底 |

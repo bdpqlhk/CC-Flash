@@ -1,0 +1,91 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-01 第 7 轮三遍深查修复、安装窗布局与图标、README 重写</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<p style="margin:0 0 4px">本文记录 2026-12-01 的三件事：第 7 轮三遍全量深度检查与修复、macOS 安装窗布局/图标调整、浏览器菜单精简与 README 重写。应用版本仍为 v1.3.1；本轮改动均在工作树，未提交、未发新 tag。</p>
+<ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-30</b> 品牌 Logo 全端替换、三轮自测、三遍瘦身、开源准备、问题反馈入口；发布 v1.3.1 并清理中间 tag。</li><li><b>2026-11-29</b> 二次三遍复审、三次全量审查与收尾复查。</li></ul><a href="整个过程历史改动记录_2026-11-30.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-30 完整改动记录 →</a>
+
+<h1>CC Flash · 2026-12-01 第 7 轮三遍深查修复、安装窗布局与图标、README 重写</h1>
+<div class="meta">版本：基于 v1.3.1 工作树 · 范围：服务端 11,367 行 + Tauri 壳 / Android / CI / 发版脚本全量通读；前端 XSS / WS / PIN / 上传下载 / 剪贴板 / 端门控关键路径；macOS 安装窗与图标。</div>
+<div class="callout"><b>结论</b>三遍深查<b>未发现 P0/P1</b>；确认并修复 <b>12 条 P2</b>（服务端 7、纵深防御 2、发版链路 3）。Rust 单测 56/56、前端模块单测 32/32、<code>cargo check</code> 零警告、<code>npm run build</code> 通过。安装窗改为 560×420（说明文字上移、帮助文档右下），<code>icon.icns</code> 补全 128/256/512 档位并限色回 RGBA（883 KB → 446 KB），本地 DMG 3.27 MB → 2.81 MB。浏览器「⋯」菜单移除两项，README 按开源项目标准重写。</div>
+
+<h2>一、覆盖范围与门禁</h2>
+<table>
+<tr><th>对象</th><th>规模</th><th>方式</th></tr>
+<tr><td><code>src-tauri/src/server.rs</code></td><td>11,367 行</td><td>3 路分段全量通读 + 逐条复核代码证据</td></tr>
+<tr><td><code>lib.rs</code> / <code>config.rs</code> / Tauri 配置 / capabilities</td><td>1,000+ 行</td><td>全量通读</td></tr>
+<tr><td>Android（Manifest / Service / Activity / Gradle / 网络配置）</td><td>400+ 行</td><td>全量通读</td></tr>
+<tr><td>发版脚本 / CI / SW / CSP</td><td>1,200+ 行</td><td>全量通读</td></tr>
+<tr><td><code>App.vue</code> / <code>Intro.vue</code> / <code>main.js</code> / 模块</td><td>8,400+ 行</td><td>关键路径人工通读（前端子代理因 API 限额中断，为覆盖缺口）</td></tr>
+</table>
+<p>门禁：<code>cargo check</code> 零警告；<code>cargo test --lib</code> 56 passed / 0 failed；<code>npm run build</code> 通过；<code>node --test</code> 7 个模块 32 passed / 0 failed；<code>node --check public/sw.js</code>、<code>bash -n</code> 全部脚本通过。</p>
+
+<h2>二、服务端修复（server.rs）</h2>
+<table>
+<tr><th>#</th><th>位置</th><th>问题</th><th>修复</th></tr>
+<tr><td>S1</td><td><code>stop()</code></td><td>持 <code>running_slot</code> 全局锁期间调用 <code>send_discovery_bye()</code>（逐网卡 socket 建连/发送），停服瞬间所有 <code>is_running()</code>/<code>status()</code>/WS 心跳调用方被串行卡住</td><td><code>lock.take()</code> 取得 handle 后立即 <code>drop(lock)</code>，再发 bye</td></tr>
+<tr><td>S2</td><td>IPv4 组播 join（初始 + 30s 重 join）</td><td>未过滤 VPN/虚拟网卡（v6 监听与发送侧都过滤了），隧道侧设备会登记进"附近设备"</td><td>两处补 <code>discovery_iface_skipped(&amp;it.name)</code></td></tr>
+<tr><td>S3</td><td><code>discovery_packet_admit</code></td><td>限流表只有 1s 清理节流、无条目硬上限；伪造多源 UDP 洪泛时瞬态可达几十万条</td><td>新增 <code>DISCOVERY_RATE_TABLE_MAX = 4096</code>，清理后仍超限则整表清空</td></tr>
+<tr><td>S4</td><td><code>upload_cancel</code></td><td>"在途取消"分支从未生效：<code>cancel_requests()</code> 只写不读，两侧 key（<code>.ccimport-*.ccpart</code> vs <code>&lt;name&gt;.&lt;hash&gt;.ccpart</code>）永不相等</td><td>删除死代码与不可达分支，补注释说明接口只负责清理旧版断点</td></tr>
+<tr><td>S5</td><td><code>put_ticket</code></td><td>take 后 handler 返回 4xx 期间若轮换/关闭令牌或切目录，<code>clear_share_tickets()</code> 已作废的票据会被无条件回插复活</td><td><code>ShareTicket</code> 加 <code>generation</code> 字段，clear 时自增，<code>put_ticket</code> 代际不一致即丢弃</td></tr>
+<tr><td>S6</td><td><code>info()</code> / <code>ctrl_status()</code></td><td>async handler 内同步 <code>read_ui_pref</code> 读盘（每 2.5s 轮询；慢速网络 home 上可卡 tokio worker）</td><td>合并为 <code>ui_prefs_async()</code> 一次 <code>spawn_blocking</code></td></tr>
+<tr><td>S7</td><td><code>reveal_path_cmd</code>（Windows）</td><td><code>explorer /select</code> 收到 <code>\\?\</code> verbatim 路径兼容性差；<code>|| cfg!(windows)</code> 把进程拉起失败也报成功</td><td>复用 <code>strip_verbatim</code>；仅 <code>Ok(_)</code> 视为成功，<code>Err</code> 如实报错</td></tr>
+<tr><td>附</td><td><code>pet_upload_paths_cmd</code></td><td>async 上下文同步 <code>fs2::available_space</code></td><td>改 <code>available_space_async</code></td></tr>
+</table>
+
+<h2>三、纵深防御（Tauri 命令面）</h2>
+<table>
+<tr><th>#</th><th>命令</th><th>问题</th><th>修复</th></tr>
+<tr><td>F1</td><td><code>save_text_file_cmd</code> / <code>export_diagnostics_cmd</code></td><td>导出路径黑名单按子串枚举，漏 <code>.zshenv/.zprofile/.bash_profile/.gitconfig/.cargo/config.toml/.npmrc/.netrc</code>；不 canonicalize，符号链接可绕过。前提是 webview 内已有 XSS（本轮核查 <code>v-html</code> 入口均先转义，未发现 XSS 路径）</td><td>canonical + 原始路径双匹配；补齐 shell 启动文件、凭据/配置文件、Keychains、Windows Credentials/Startup</td></tr>
+<tr><td>F2</td><td><code>pet_upload_paths_cmd</code></td><td>IPC 参数由调用方完全控制，任意绝对路径文件可被复制进共享目录后经 HTTP 下载外带</td><td>新增 <code>pet_import_source_blocked</code>：拒绝 <code>~/.ssh</code>、<code>~/.gnupg</code>、<code>~/.aws</code>、<code>~/.kube</code>、<code>~/.azure</code>、Keychains、Windows Crypto/Credentials 等</td></tr>
+</table>
+
+<h2>四、发版链路与 Web</h2>
+<table>
+<tr><th>#</th><th>文件</th><th>问题</th><th>修复</th></tr>
+<tr><td>F3</td><td><code>scripts/release.sh</code></td><td>二进制守卫循环 <code>set +o pipefail</code> 后从未恢复，后续管道判定退化为"看最后一段"；远端 tag 删除复核 <code>ls-remote | grep</code> 在网络失败时假阴性</td><td>循环后 <code>set -o pipefail</code>；复核改为 <code>out=$(git ls-remote ...)</code>，命令失败单独报错</td></tr>
+<tr><td>F4</td><td><code>public/sw.js</code></td><td>预缓存 <code>addAll</code> 失败被吞后仍 <code>skipWaiting</code>，activate 删掉旧缓存，已装 PWA 离线壳静默退化为空白</td><td>install 失败即不接管，旧 SW 继续服务</td></tr>
+<tr><td>F6</td><td><code>scripts/api-push.sh</code></td><td>私钥文件名守卫比 <code>release.sh</code> 少 <code>.env</code>、<code>key.properties</code>、<code>id_dsa</code>、<code>.cer/.der/.p7b/.p7c/.jceks/.bks</code>，应急通道绕过面更大</td><td>两脚本 <code>KEY_NAME_RE</code> 完全同源（已断言字符串一致）</td></tr>
+<tr><td>F7</td><td><code>src-tauri/src/lib.rs</code></td><td>Pet 窗关闭时 pref 用裸 <code>std::fs::write</code> 且吞错，掉电/不可写时重启悬浮码复活</td><td>改用已有 <code>write_text_atomic</code>，失败打日志</td></tr>
+<tr><td>F5</td><td><code>tauri.conf.json</code> CSP</td><td><code>connect-src/img-src/media-src/frame-src http:</code> 对任意主机放行</td><td><b>不改</b>：桌面壳页面源是 <code>tauri://localhost</code>，而 API/预览指向 <code>http://127.0.0.1:port</code> 或局域网 IP，CSP 无法用 CIDR 收窄 IP 段；<code>script-src 'self'</code> 仍是唯一缓解</td></tr>
+</table>
+
+<h2>五、安装窗布局与图标</h2>
+<table>
+<tr><th>项</th><th>调整前</th><th>调整后</th></tr>
+<tr><td>窗口内容区</td><td>560×380（经 560×560 中间态）</td><td><b>560×420</b>，背景 1120×840</td></tr>
+<tr><td>说明文字</td><td>底部</td><td>紧贴图标标签下方（内容区约 y=200）</td></tr>
+<tr><td>帮助文档 <code>应用程序打不开怎么办.doc</code></td><td>Applications 正下方（与说明文字重叠/被裁切）</td><td>说明文字下方右侧 <code>{420,300}</code>，与 Applications 同列</td></tr>
+<tr><td><code>icon.icns</code></td><td>107 KB，仅 16/32/64/512 四档，Finder 104pt 显示模糊</td><td>补 128/256/512（含 @2x）；pngquant 限色后转回 RGBA；去掉 1024 档；<b>446 KB</b></td></tr>
+<tr><td>本地 DMG</td><td>3,266,661 B（884 KB 图标中间态）</td><td><b>2,809,112 B</b></td></tr>
+<tr><td>帮助文档内容</td><td>终端命令未加引号（空格路径会拆成两个参数）</td><td>改为 <code>sudo xattr -cr "/Applications/CC Flash.app"</code></td></tr>
+</table>
+<p>Finder 开启"显示隐藏文件"时会多出 <code>.background/</code> 与 <code>.VolumeIcon.icns</code>：它们必须位于 DMG 根目录才能生效，默认隐藏，普通用户不可见。</p>
+
+<h2>六、浏览器菜单与 README</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td>浏览器「⋯」菜单</td><td>移除「检查更新 / 下载最新版」「软件介绍」（电脑浏览器 + 手机浏览器，Playwright 1280×800 / 390×844 实测菜单项）；桌面壳侧栏「介绍」与手机 App 设置页入口保留</td></tr>
+<tr><td>README.md / README.en.md</td><td>按开源项目标准重写：徽章 → 简介/技术栈 → 截图 → 核心特性 → 平台支持表 → 下载安装 → 三步上手 → 源码构建 → 文档 → 安全与隐私 → 参与贡献 → 致谢 → 许可证；删去版本号/体积/目录结构/内部配置/发版流程/历史长列表（仍在 docs/）；各 51 个链接 0 失效</td></tr>
+<tr><td>docs</td><td>CHANGELOG 新增 12-01 段并修正 11-30 发版状态为 v1.3.1；TESTING 安装窗尺寸与验收点更新；RELEASING 示例版本更新；docs/README 索引新增本文</td></tr>
+</table>
+
+<h2>七、验证</h2>
+<table>
+<tr><th>项</th><th>结果</th></tr>
+<tr><td><code>cargo check</code></td><td>通过，0 warning</td></tr>
+<tr><td>Rust 单测</td><td>56 passed / 0 failed</td></tr>
+<tr><td>前端模块单测</td><td>7 文件 32 passed / 0 failed</td></tr>
+<tr><td><code>npm run build</code></td><td>通过</td></tr>
+<tr><td>脚本语法</td><td><code>release.sh</code> / <code>api-push.sh</code> / <code>rebuild-dmg.sh</code> <code>bash -n</code> 通过；<code>sw.js</code> <code>node --check</code> 通过</td></tr>
+<tr><td>安装窗</td><td>本地重建 DMG 并实际打开截图：无遮挡/裁切/滚动条；<code>verify-dmg.sh</code> 通过；<code>codesign --verify --deep --strict</code> 通过</td></tr>
+<tr><td>覆盖限制</td><td>前端 <code>App.vue</code> 第 1–5500 行未逐行通读（子代理 API 限额）；本机无 Windows / Android / iOS 真机，S7 与 Android 结论基于代码推演</td></tr>
+</table>
+
+<h2>八、安装帮助文档改为 RTF（同日补充）</h2>
+<table>
+<tr><th>项</th><th>调整前</th><th>调整后</th></tr>
+<tr><td>帮助文档格式</td><td><code>应用程序打不开怎么办.doc</code>（Word 97 二进制格式）</td><td><code>应用程序打不开怎么办.rtf</code>（由 <code>textutil</code> 转换，TextEdit 原生打开）</td></tr>
+<tr><td>引用位置</td><td><code>rebuild-dmg.sh</code> 资产检查/复制/图标注入/AppleScript 布局项名、<code>verify-dmg.sh</code> 两处断言、<code>.selftest/slim-pass3.sh</code> 内容核对均按 .doc</td><td>全部同步改为 .rtf；安装窗位置 <code>{420,300}</code> 不变；<code>.doc</code> 保留为可编辑源文件，不随 DMG 分发</td></tr>
+<tr><td>验证</td><td>—</td><td><code>textutil</code> 往返文本逐字节一致（1,768 B）；<code>rebuild-dmg.sh</code> + <code>verify-dmg.sh</code> 实跑通过（2.6 MB DMG，含 RTF 自定义图标位断言）；安装窗与 TextEdit 实际截图核对，标题加粗、居中版权行保留</td></tr>
+</table>
+<p class="small">CC Flash · 2026-12-01 · 第 7 轮三遍深查修复记录</p>
+</body></html>

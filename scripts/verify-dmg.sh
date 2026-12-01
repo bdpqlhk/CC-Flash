@@ -13,14 +13,14 @@ trap 'exit 1' HUP INT TERM
 app="$mnt/CC Flash.app"
 [[ -d "$app" && ! -L "$app" && -x "$app/Contents/MacOS/CC Flash" ]]
 [[ -L "$mnt/Applications" && "$(readlink "$mnt/Applications")" == /Applications ]]
-for f in ".DS_Store" ".background/background.png" ".VolumeIcon.icns" "应用程序打不开怎么办.doc"; do
+for f in ".DS_Store" ".background/background.png" ".VolumeIcon.icns" "应用程序打不开怎么办.rtf"; do
   [[ -f "$mnt/$f" && ! -L "$mnt/$f" && -s "$mnt/$f" ]] || { echo "Invalid DMG entry: $f" >&2; exit 1; }
 done
 # 安装窗资源：卷根和帮助文档都必须有自定义图标位，否则 Finder 会显示通用磁盘/文档图标。
 # 只检查文件存在不够 —— .VolumeIcon.icns 存在但卷根没有 C 位时图标不会生效。
 volflags="$(GetFileInfo -a "$mnt" 2>/dev/null || true)"
 [[ "$volflags" == *C* ]] || { echo "Invalid DMG: volume custom icon bit missing ($volflags)" >&2; exit 1; }
-docflags="$(GetFileInfo -a "$mnt/应用程序打不开怎么办.doc" 2>/dev/null || true)"
+docflags="$(GetFileInfo -a "$mnt/应用程序打不开怎么办.rtf" 2>/dev/null || true)"
 [[ "$docflags" == *C* ]] || { echo "Invalid DMG: doc custom icon bit missing ($docflags)" >&2; exit 1; }
 plist="$app/Contents/Info.plist"
 base=$(node -p "require('./package.json').version")

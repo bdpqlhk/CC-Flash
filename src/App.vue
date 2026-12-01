@@ -6823,8 +6823,7 @@ async function refreshStatus() {
                 <button v-if="!isRealDesktop" @click="openQr(); moreOpen = false">显示二维码</button>
                 <button v-if="mobileShell || (isRealDesktop && isNarrow)" @click="openManualSend(); moreOpen = false">手动发送</button>
                 <button v-if="!isDesktop" @click="installPwa(); moreOpen = false">安装到主屏幕</button>
-                <button v-if="!isDesktop" @click="moreOpen = false; checkUpdate(true)">检查更新 / 下载最新版</button>
-                <button v-if="!isRealDesktop" @click="moreOpen = false; openIntro()">软件介绍</button>
+                <button v-if="mobileShell" @click="moreOpen = false; openIntro()">软件介绍</button>
                 <button v-if="isRealDesktop && isNarrow" @click="setView('service'); moreOpen = false">服务中心</button>
               </div>
             </header>

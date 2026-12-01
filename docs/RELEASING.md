@@ -16,7 +16,7 @@ CI 的 `prepare` job 会校验 tag 与上述版本；四段 tag 前三位必须�
 
 ```bash
 # 项目脚本；不要自造 git/gh 流程
-bash scripts/release.sh 1.3.1 "本次变更摘要"
+bash scripts/release.sh 1.3.2 "本次变更摘要"
 ```
 
 脚本会构建/校验/推送 tag，触发 `.github/workflows/release.yml`。网络异常时可使用项目兜底：

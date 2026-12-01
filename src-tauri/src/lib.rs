@@ -829,8 +829,12 @@ pub fn run() {
                         );
                         // 同步落盘开关(只广播+localStorage 的话重启会按 pref 复活,
                         // 违背"重启后仍保持关闭"; 设置页路径本来就双写)
+                        // 用已有的原子写(临时文件 + rename + 0600): 裸写掉电会留下空/半截
+                        // pref, 重启后悬浮码按旧值复活, 与设置页开关状态不一致(审查 F7)
                         if let Ok(dir) = pet2.app_handle().path().app_config_dir() {
-                            let _ = std::fs::write(dir.join("pref-qr-float-enabled"), "0");
+                            if let Err(e) = write_text_atomic(&dir.join("pref-qr-float-enabled"), "0") {
+                                eprintln!("[qr-float] 写入关闭状态失败: {e}");
+                            }
                         }
                     }
                 });

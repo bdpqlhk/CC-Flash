@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800" data-generator="fireworks-tech-graph" data-schema-version="1" data-text-metrics="heuristic-v1" data-style-id="1" data-visual-theme="Flat Icon" data-diagram-type="architecture" data-motion-scene="" data-semantic-profile="generic" data-semantic-valid="true" data-quality-profile="standard" data-max-bends-per-edge="12" data-max-total-bends="100" data-max-route-stretch="5.0" data-max-bridged-crossings="8" data-min-node-gap="0.0" data-min-container-gutter="0.0" data-min-label-clearance="2.0" data-min-segment-length="0.0">
+  <defs>
+    <marker id="arrowA" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrowB" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#10b981"/>
+    </marker>
+    <marker id="arrowC" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowE" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#f97316"/>
+    </marker>
+    <marker id="arrowF" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrowG" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#ef4444"/>
+    </marker>
+    <marker id="arrowH" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#6b7280"/>
+    </marker>
+    <filter id="shadowSoft" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.12"/>
+    </filter>
+    <filter id="shadowGlass" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#020617" flood-opacity="0.28"/>
+    </filter>
+    <style>
+    text { font-family: 'Helvetica Neue', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', 'Microsoft JhengHei', 'SimHei', sans-serif; }
+    .title { font-size: 30px; font-weight: 700; fill: #111827; }
+    .subtitle { font-size: 14px; font-weight: 500; fill: #6b7280; }
+    .section { font-size: 13px; font-weight: 700; fill: #2563eb; letter-spacing: 1.4px; }
+    .section-sub { font-size: 12px; font-weight: 500; fill: #94a3b8; }
+    .node-title { font-weight: 700; fill: #111827; }
+    .node-sub { font-size: 12px; font-weight: 500; fill: #6b7280; }
+    .node-type { font-size: 12px; font-weight: 700; fill: #9ca3af; letter-spacing: 0.08em; }
+    .arrow-label { font-size: 12px; font-weight: 600; fill: #6b7280; }
+    .legend { font-size: 12px; font-weight: 500; fill: #6b7280; }
+    .footnote { font-size: 12px; font-weight: 500; fill: #94a3b8; }
+    .metric-label { font-size: 8.5px; font-weight: 700; fill: #94a3b8; text-transform: uppercase; }
+    .metric-value { font-size: 9.5px; font-weight: 700; fill: #111827; }
+    </style>
+  </defs>
+  <rect data-graph-role="background" width="1280.0" height="800.0" fill="#ffffff"/>
+  <text x="640.0" y="56" text-anchor="middle" class="title">CC Flash 数据流 · 数据流动画</text>
+  <text x="640.0" y="82" text-anchor="middle" class="subtitle">File → 上传 → 落盘 → 事件 → 回执</text>
+  <path id="m6" data-graph-role="edge" data-edge-id="m6" data-source="n5" data-target="n6" data-edge-kind="flow" data-topic-id="" data-flow="data" data-motion-role="memory-write" data-motion-stage="5" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 1055,438 L 1055,490 L 755,490 L 755,540" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowE)"/>
+  <path id="m1" data-graph-role="edge" data-edge-id="m1" data-source="n1" data-target="n2" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="ingress" data-motion-stage="1" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 280,170 L 300.4,170 L 300.4,179 L 360,179" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowC)"/>
+  <path id="m2" data-graph-role="edge" data-edge-id="m2" data-source="n2" data-target="n3" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="reason" data-motion-stage="2" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 570,179 L 650,179" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowC)"/>
+  <path id="m3" data-graph-role="edge" data-edge-id="m3" data-source="n3" data-target="n4" data-edge-kind="flow" data-topic-id="" data-flow="data" data-motion-role="extract" data-motion-stage="3" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 860,179 L 940,179" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowE)"/>
+  <path id="m4" data-graph-role="edge" data-edge-id="m4" data-source="n4" data-target="n5" data-edge-kind="flow" data-topic-id="" data-flow="async" data-motion-role="transform" data-motion-stage="4" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 1055,218 L 1055,360" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="m5" data-graph-role="edge" data-edge-id="m5" data-source="n5" data-target="n7" data-edge-kind="flow" data-topic-id="" data-flow="async" data-motion-role="resolve" data-motion-stage="4" data-motion-order="1" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 940,399 L 570,399" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="m7" data-graph-role="edge" data-edge-id="m7" data-source="n6" data-target="n8" data-edge-kind="flow" data-topic-id="" data-flow="feedback" data-motion-role="memory-read" data-motion-stage="6" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 650,579 L 280,579" fill="none" stroke="#ef4444" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowG)"/>
+  <path id="m8" data-graph-role="edge" data-edge-id="m8" data-source="n7" data-target="n1" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="response-context" data-motion-stage="7" data-motion-order="0" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="1" data-route-stretch="1.0" data-bridges="" d="M 360,399 L 280,399 L 280,188 L 280,188" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowC)"/>
+  <g id="node-n1" data-graph-role="node" data-node-id="n1" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="70,140,280,218">
+  <rect x="70.0" y="140.0" width="210.0" height="78.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="175.0" y="179.0" text-anchor="middle" class="node-title" font-size="18.0">OS 文件 / 目录</text>
+  <text x="175.0" y="201.0" text-anchor="middle" class="node-sub">File · 相对路径</text>
+  </g>
+  <g id="node-n2" data-graph-role="node" data-node-id="n2" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="360,140,570,218">
+  <rect x="360.0" y="140.0" width="210.0" height="78.0" rx="10.0" fill="#f0fdf4" stroke="#86efac" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="465.0" y="179.0" text-anchor="middle" class="node-title" font-size="18.0">文件收集 / 队列</text>
+  <text x="465.0" y="201.0" text-anchor="middle" class="node-sub">collectDroppedFiles</text>
+  </g>
+  <g id="node-n3" data-graph-role="node" data-node-id="n3" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="650,140,860,218">
+  <rect x="650.0" y="140.0" width="210.0" height="78.0" rx="10.0" fill="#fff7ed" stroke="#fdba74" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="755.0" y="179.0" text-anchor="middle" class="node-title" font-size="18.0">XHR 上传</text>
+  <text x="755.0" y="201.0" text-anchor="middle" class="node-sub">headers + octet-stream</text>
+  </g>
+  <g id="node-n4" data-graph-role="node" data-node-id="n4" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="940,140,1170,218">
+  <rect x="940.0" y="140.0" width="230.0" height="78.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="1055.0" y="179.0" text-anchor="middle" class="node-title" font-size="18.0">UploadStage</text>
+  <text x="1055.0" y="201.0" text-anchor="middle" class="node-sub">校验 · 流式写入</text>
+  </g>
+  <g id="node-n5" data-graph-role="node" data-node-id="n5" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="940,360,1170,438">
+  <rect x="940.0" y="360.0" width="230.0" height="78.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="1055.0" y="399.0" text-anchor="middle" class="node-title" font-size="18.0">event_bus</text>
+  <text x="1055.0" y="421.0" text-anchor="middle" class="node-sub">broadcast</text>
+  </g>
+  <g id="node-n6" data-graph-role="node" data-node-id="n6" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="650,540,860,618">
+  <rect x="650.0" y="540.0" width="210.0" height="78.0" rx="10.0" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="755.0" y="579.0" text-anchor="middle" class="node-title" font-size="18.0">共享目录 / JSON</text>
+  <text x="755.0" y="601.0" text-anchor="middle" class="node-sub">实体文件 + 配置</text>
+  </g>
+  <g id="node-n7" data-graph-role="node" data-node-id="n7" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="360,360,570,438">
+  <rect x="360.0" y="360.0" width="210.0" height="78.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="465.0" y="399.0" text-anchor="middle" class="node-title" font-size="18.0">WS 事件</text>
+  <text x="465.0" y="421.0" text-anchor="middle" class="node-sub">files:changed</text>
+  </g>
+  <g id="node-n8" data-graph-role="node" data-node-id="n8" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="70,540,280,618">
+  <rect x="70.0" y="540.0" width="210.0" height="78.0" rx="10.0" fill="#f0fdf4" stroke="#86efac" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="175.0" y="579.0" text-anchor="middle" class="node-title" font-size="18.0">UI 回执</text>
+  <text x="175.0" y="601.0" text-anchor="middle" class="node-sub">{ok,final,size}</text>
+  </g>
+  <g id="m1-label" data-graph-role="label" data-owner="m1" data-graph-bounds="289,148,351,168">
+  <rect x="289.0" y="148.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="320.0" y="162.0" text-anchor="middle" class="arrow-label">文件路径</text>
+  </g>
+  <g id="m2-label" data-graph-role="label" data-owner="m2" data-graph-bounds="591,148,629,168">
+  <rect x="591.0" y="148.0" width="38.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="610.0" y="162.0" text-anchor="middle" class="arrow-label">入队</text>
+  </g>
+  <g id="m3-label" data-graph-role="label" data-owner="m3" data-graph-bounds="875,148,925,168">
+  <rect x="875.0" y="148.0" width="50.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="900.0" y="162.0" text-anchor="middle" class="arrow-label">字节流</text>
+  </g>
+  <g id="m4-label" data-graph-role="label" data-owner="m4" data-graph-bounds="990,275,1052,295">
+  <rect x="990.0" y="275.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="1021.0" y="289.0" text-anchor="middle" class="arrow-label">写入完成</text>
+  </g>
+  <g id="m5-label" data-graph-role="label" data-owner="m5" data-graph-bounds="736,368,774,388">
+  <rect x="736.0" y="368.0" width="38.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="755.0" y="382.0" text-anchor="middle" class="arrow-label">推送</text>
+  </g>
+  <g id="m6-label" data-graph-role="label" data-owner="m6" data-graph-bounds="886,459,924,479">
+  <rect x="886.0" y="459.0" width="38.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="905.0" y="473.0" text-anchor="middle" class="arrow-label">落盘</text>
+  </g>
+  <g id="m7-label" data-graph-role="label" data-owner="m7" data-graph-bounds="434,548,496,568">
+  <rect x="434.0" y="548.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="465.0" y="562.0" text-anchor="middle" class="arrow-label">回执数据</text>
+  </g>
+  <g id="m8-label" data-graph-role="label" data-owner="m8" data-graph-bounds="215,279.5,277,299.5">
+  <rect x="215.0" y="279.5" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="246.0" y="293.5" text-anchor="middle" class="arrow-label">刷新列表</text>
+  </g>
+  <g id="legend" data-graph-role="legend">
+    <rect id="legend-zone" data-graph-role="reserved" data-reserved-kind="legend" x="32" y="736" width="370" height="46" rx="10" fill="none" stroke="none"/>
+    <line data-graph-role="decoration" x1="42.0" y1="750.0" x2="72.0" y2="750.0" stroke="#2563eb" stroke-width="2.4" marker-end="url(#arrowC)"/>
+    <text data-graph-role="decoration" x="82.0" y="754.0" class="legend">请求</text>
+    <line data-graph-role="decoration" x1="134.0" y1="750.0" x2="164.0" y2="750.0" stroke="#f97316" stroke-width="2.4" marker-end="url(#arrowE)"/>
+    <text data-graph-role="decoration" x="174.0" y="754.0" class="legend">数据</text>
+    <line data-graph-role="decoration" x1="226.0" y1="750.0" x2="256.0" y2="750.0" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrowA)"/>
+    <text data-graph-role="decoration" x="266.0" y="754.0" class="legend">事件</text>
+    <line data-graph-role="decoration" x1="318.0" y1="750.0" x2="348.0" y2="750.0" stroke="#ef4444" stroke-width="2.4" marker-end="url(#arrowG)"/>
+    <text data-graph-role="decoration" x="358.0" y="754.0" class="legend">回执</text>
+  </g>
+</svg>

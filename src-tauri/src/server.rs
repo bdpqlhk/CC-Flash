@@ -1703,7 +1703,9 @@ fn ensure_discovery() {
         if let Ok(ifaces) = if_addrs::get_if_addrs() {
             for it in ifaces {
                 if let if_addrs::IfAddr::V4(v4) = it.addr {
-                    if v4.ip.is_loopback() {
+                    // 与 v6 监听/发送侧一致: VPN/虚拟网卡不 join, 否则隧道侧(docker/
+                    // tailscale/utun)的宣告会被收包线程受理并登记进"附近设备"(审查 S2)
+                    if v4.ip.is_loopback() || discovery_iface_skipped(&it.name) {
                         continue;
                     }
                     if sock.join_multicast_v4(&DISCOVERY_GROUP, &v4.ip).is_ok() {
@@ -1757,6 +1759,7 @@ fn ensure_discovery() {
                         for it in ifs {
                             if let if_addrs::IfAddr::V4(v4) = it.addr {
                                 if !v4.ip.is_loopback()
+                                    && !discovery_iface_skipped(&it.name)
                                     && listener.join_multicast_v4(&DISCOVERY_GROUP, &v4.ip).is_ok()
                                 {
                                     any = true;
@@ -1938,6 +1941,8 @@ async fn device_list() -> Response {
 
 /// 单来源发现包准入: 正常设备每 5s 一包, 50 包/秒足够; 挡住 UDP 洪泛占锁/刷列表。
 const DISCOVERY_PACKETS_PER_SEC: u32 = 50;
+/// 限流表条目硬上限: 正常局域网设备数远低于此; 超过即视为伪造源洪泛, 整表清空
+const DISCOVERY_RATE_TABLE_MAX: usize = 4096;
 fn discovery_packet_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
     static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
@@ -1958,6 +1963,11 @@ fn discovery_packet_admit(peer: std::net::IpAddr) -> bool {
     // UDP 线程钉死。清理最多 1s 一次, 与限流窗口同粒度。
     if m.len() > 256 && now_ms.saturating_sub(LAST_CLEAN_MS.load(AtomicOrdering::Relaxed)) >= 1000 {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 2);
+        // 硬上限与速率无关: 伪造多源洪泛时 2s 窗口内条目数由攻击速率决定,
+        // 清理只能压到"2s × 源速率", 表仍可瞬态膨胀到几十万条(审查 S3)
+        if m.len() > DISCOVERY_RATE_TABLE_MAX {
+            m.clear();
+        }
         LAST_CLEAN_MS.store(now_ms, AtomicOrdering::Relaxed);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -3405,6 +3415,10 @@ pub fn stop() -> bool {
     };
     let mut lock = running_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(h) = lock.take() {
+        // 条目已 take: 全局锁不再有持有必要, 必须在 bye 前释放。
+        // send_discovery_bye 要逐网卡建 socket 发包, 持 running_slot 做网络 IO 会让
+        // 停服瞬间所有 is_running()/status()/WS 心跳调用方串行卡住(审查 S1)。
+        drop(lock);
         // 正常停止时发 bye, 对端立刻移除; 异常断电仍由 30s TTL 兜底。
         send_discovery_bye();
         push_log("服务已停止".into());
@@ -3412,7 +3426,6 @@ pub fn stop() -> bool {
         let _ = ws_kick().send(());
         let _ = h.shutdown.send(());
         let task = h.task;
-        drop(lock);
         drop(lifecycle); // 别持有全局锁等待关闭
         tauri::async_runtime::block_on(async move {
             let mut task = task;
@@ -3821,11 +3834,6 @@ fn active_uploads() -> &'static Mutex<HashMap<PathBuf, usize>> {
     ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cancel_requests() -> &'static Mutex<HashSet<PathBuf>> {
-    static CANCEL: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    CANCEL.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
 fn active_key(path: &Path) -> PathBuf {
     // 只有 Windows 默认大小写不敏感; Linux/区分大小写 APFS 的 Report.pdf 与
     // report.pdf 是两个文件, 统一小写会让无关文件互相锁死。
@@ -4038,6 +4046,9 @@ struct ShareTicket {
     name: String,
     /// 签发来源(仅用于每来源配额; 票据本身仍是 bearer, 不校验来源 IP)
     issuer: std::net::IpAddr,
+    /// 签发时的票据表代际: clear_share_tickets 时自增; put_ticket 回插时比对,
+    /// 代际不同即说明期间已轮换/关闭令牌或切换目录, 票据已作废不得复活(审查 S5)
+    generation: u64,
     /// 用单调时钟: 系统时间回拨不会把 10 分钟有效期的分享链接无限延长
     expires_at: std::time::Instant,
     /// 签发时的文件指纹: 文件被删除/同名重传后票据立即失效, 不能下载替换后的内容
@@ -4161,6 +4172,7 @@ async fn share_ticket(
             ShareTicket {
                 name: name.clone(),
                 issuer: peer,
+                generation: ticket_generation().load(Ordering::SeqCst),
                 expires_at: std::time::Instant::now()
                     + std::time::Duration::from_secs(SHARE_TICKET_TTL_SECS),
                 size,
@@ -4272,6 +4284,11 @@ async fn take_ticket(query: &str, raw_path: &str) -> Option<(String, ShareTicket
 
 /// 下载失败时把已取出的票据放回(4xx/5xx/连接中断不烧票), 保持"成功下载才消费"的语义。
 fn put_ticket(id: String, ticket: ShareTicket) {
+    // take 与 put 之间若发生 clear(轮换/关闭令牌、切目录), 该票据已被明确作废;
+    // 旧实现无条件回插会让它在剩余 TTL 内重新可用, 违背"统一作废"承诺(审查 S5)
+    if ticket.generation != ticket_generation().load(Ordering::SeqCst) {
+        return;
+    }
     let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
     prune_tickets_locked(&mut tickets);
     if tickets.len() < 2048 {
@@ -4430,7 +4447,14 @@ fn range_ticket_len(range: Option<&str>, size: u64) -> Option<u64> {
 }
 
 /// 当前所有票据(轮换/关闭访问码时统一作废, 兑现日志里"旧分享链接随之失效"的承诺)
+/// 票据表代际: 每次 clear_share_tickets 自增, 用于拒绝"失败回插"复活已作废票据
+fn ticket_generation() -> &'static std::sync::atomic::AtomicU64 {
+    static G: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    G.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+}
+
 fn clear_share_tickets() {
+    ticket_generation().fetch_add(1, Ordering::SeqCst);
     share_tickets()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -6107,26 +6131,11 @@ async fn upload_cancel(
     };
     let id = id.trim();
     let (part, meta) = session_part_path(&share, &name, id);
-    let key = active_key(&part);
     let name_for_log = name.clone();
-    // 先在 active 锁内做一次短判定; 文件 IO 不再持锁, 避免慢盘 metadata/remove
-    // 把上传 handler 的 active 计数也卡在 std Mutex 上。
-    let pending = {
-        let m = active_uploads().lock().unwrap_or_else(|e| e.into_inner());
-        if m.get(&key).copied().unwrap_or(0) > 0 {
-            cancel_requests()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key);
-            true
-        } else {
-            false
-        }
-    };
-    if pending {
-        return Json(serde_json::json!({ "ok": true, "removed": false, "pending": true }))
-            .into_response();
-    }
+    // 整文件直传已无服务端断点: 本接口只负责清理 v1.1.5-1.1.7 旧版遗留的 .ccpart。
+    // 旧实现在此查 active_uploads 并写 cancel_requests() 等"在途取消", 但两侧 key
+    // (import_temp_name 的 .ccimport-*.ccpart vs session_part_path 的 <name>.<hash>.ccpart)
+    // 永不相等, 且集合只写不读 —— 该分支从未生效, 已删除(审查 S4)。
     let id = id.to_owned();
     let removed = tokio::task::spawn_blocking(move || {
         if part.parent().and_then(|p| p.canonicalize().ok())
@@ -7005,6 +7014,15 @@ fn read_ui_pref(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// UI 主题偏好要读 2 个 pref 文件: 本文件自律"async handler 内不做同步磁盘 IO"
+/// (慢速网络 home/休眠外接盘上一次 open+read 可挂数百 ms, 而本接口被前端 2.5s 轮询),
+/// 合并为一次 spawn_blocking(审查 S6)
+async fn ui_prefs_async() -> (Option<String>, Option<String>) {
+    tokio::task::spawn_blocking(|| (read_ui_pref("ui-theme"), read_ui_pref("ui-mode")))
+        .await
+        .unwrap_or((None, None))
+}
+
 async fn info() -> Response {
     let (running, port, ip) = status();
     // pinEnabled 只暴露"是否开启", 不下发码值 —— 浏览器/移动壳据此清理本地陈旧配对码
@@ -7012,6 +7030,7 @@ async fn info() -> Response {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
+    let (ui_theme, ui_mode) = ui_prefs_async().await;
     Json(serde_json::json!({
         "ip": ip, "port": port, "running": running,
         "version": APP_VERSION,
@@ -7019,22 +7038,23 @@ async fn info() -> Response {
         "pinEnabled": pin_enabled,
         "openLan": open_lan(),
         "lanActive": LAN_ACTIVE.load(Ordering::Relaxed),
-        "uiTheme": read_ui_pref("ui-theme"),
-        "uiMode": read_ui_pref("ui-mode"),
+        "uiTheme": ui_theme,
+        "uiMode": ui_mode,
     }))
     .into_response()
 }
 
 async fn ctrl_status() -> Response {
     let (running, port, ip) = status();
+    let (ui_theme, ui_mode) = ui_prefs_async().await;
     Json(serde_json::json!({
         "running": running, "port": port, "ip": ip,
         "version": APP_VERSION,
         "config": frontend_config(),
         "openLan": open_lan(),
         "lanActive": LAN_ACTIVE.load(Ordering::Relaxed),
-        "uiTheme": read_ui_pref("ui-theme"),
-        "uiMode": read_ui_pref("ui-mode"),
+        "uiTheme": ui_theme,
+        "uiMode": ui_mode,
     }))
     .into_response()
 }
@@ -7311,8 +7331,17 @@ fn diagnostics_entries() -> Vec<(String, Vec<u8>)> {
     entries
 }
 
+/// 导出/保存目标路径守卫: 黑名单按 canonical 路径匹配(符号链接绕过按名匹配),
+/// 并补齐 shell 启动文件与常见凭据/配置文件 —— 该守卫是"webview 内 XSS 不能借 IPC
+/// 做任意文件写"的唯一防线, 枚举必须覆盖所有登录即生效的文件(审查 F1)
 fn export_path_blocked(path: &Path) -> bool {
-    let s = path.to_string_lossy().to_ascii_lowercase();
+    // 保存对话框给的是尚不存在的新文件, canonicalize 会失败 → 同时匹配原始路径与
+    // canonical 路径(已存在的文件经符号链接指向启动文件时 raw 看不出, canonical 能拦)
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let candidates = [
+        canonical.to_string_lossy().to_ascii_lowercase(),
+        path.to_string_lossy().to_ascii_lowercase(),
+    ];
     [
         "/.ssh/",
         "\\.ssh\\",
@@ -7325,10 +7354,32 @@ fn export_path_blocked(path: &Path) -> bool {
         "\\start menu\\programs\\startup\\",
         "/.bashrc",
         "/.zshrc",
+        "/.zshenv",
+        "/.zprofile",
+        "/.zlogin",
         "/.profile",
+        "/.bash_profile",
+        "/.bash_login",
+        "/.bash_logout",
+        "/.gitconfig",
+        "/.inputrc",
+        "/.curlrc",
+        "/.wgetrc",
+        "/.netrc",
+        "/.npmrc",
+        "/.yarnrc",
+        "/.cargo/config",
+        "/.docker/config.json",
+        "/library/keychains/",
+        "/appdata/roaming/microsoft/windows/start menu/",
+        "/appdata/roaming/microsoft/crypto/",
     ]
     .iter()
-    .any(|x| s.contains(x))
+    .any(|x| {
+        candidates
+            .iter()
+            .any(|s| s.contains(x) || s.ends_with(&x[1..]))
+    })
 }
 
 fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -7478,6 +7529,33 @@ async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> R
     }).await.map_err(|e| e.to_string())?
 }
 
+/// 悬浮球导入来源守卫: 拒绝密钥/凭据/系统目录(按 canonical 路径, 防符号链接绕过)
+fn pet_import_source_blocked(p: &Path) -> bool {
+    let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = canonical.to_string_lossy().to_ascii_lowercase();
+    [
+        "/.ssh/",
+        "\\.ssh\\",
+        "/.gnupg/",
+        "\\.gnupg\\",
+        "/.aws/",
+        "\\.aws\\",
+        "/.kube/",
+        "\\.kube\\",
+        "/.docker/config.json",
+        "/library/keychains/",
+        "/appdata/roaming/microsoft/crypto/",
+        "/appdata/local/microsoft/credentials",
+        "/appdata/roaming/microsoft/credentials",
+        "/.config/gh/",
+        "/.config/gcloud/",
+        "/.azure/",
+        "/.netrc",
+    ]
+    .iter()
+    .any(|x| s.contains(x))
+}
+
 /// 悬浮球拖入的本地文件: 先写隐藏 .ccpart, 完成后 fsync + 原子转正; 不经过 HTTP
 /// 上传队列, 但复用同一份 uploaders / 文件事件 / WebSocket 广播。
 #[tauri::command]
@@ -7516,10 +7594,16 @@ pub async fn pet_upload_paths_cmd(
         if !meta.is_file() {
             return serde_json::json!({ "ok": false, "error": "悬浮球仅支持拖入文件，文件夹请从主窗口上传" });
         }
+        // IPC 参数由调用方完全控制, 拖放 API 不是安全边界: 密钥/凭据目录一律拒绝,
+        // 否则 webview 内 XSS 可把私钥复制进共享目录再经 HTTP 下载外带(审查 F2)
+        if pet_import_source_blocked(&p) {
+            return serde_json::json!({ "ok": false, "error": format!("不允许导入敏感目录中的文件: {}", p.display()) });
+        }
         total = total.saturating_add(meta.len());
         sources.push((p, meta.len()));
     }
-    if let Ok(free) = fs2::available_space(&share) {
+    // 与 HTTP 上传入口一致走异步查盘: 同步 statvfs 在 NFS/SMB/休眠外接盘上会卡住 tokio worker
+    if let Some(free) = available_space_async(share.clone()).await {
         if total.saturating_add(64 * 1024 * 1024) > free {
             return serde_json::json!({ "ok": false, "error": "磁盘可用空间不足" });
         }
@@ -8515,8 +8599,11 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("explorer")
         .arg({
+            // explorer /select 对 \\?\ verbatim 形态兼容性差: 校验已由 canonical 完成,
+            // 交给资源管理器前剥掉前缀(与 copy_file_blocking / open_with_system 一致, 审查 S7)
+            let shown = strip_verbatim(&canon.to_string_lossy());
             let mut arg = std::ffi::OsString::from("/select,");
-            arg.push(&canon);
+            arg.push(&shown);
             arg
         })
         .status();
@@ -8535,8 +8622,10 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
     };
     match result {
         // explorer.exe /select 正常执行也常返回 1: Windows 上只要进程成功启动
-        // 就视为已定位, 不能把系统正常行为报成"启动失败"。
-        Ok(s) if s.success() || cfg!(windows) => serde_json::json!({ "ok": true }),
+        // (status() 返回 Ok) 就视为已定位; 进程根本拉不起来(Err)仍要如实报错,
+        // 旧写法 `|| cfg!(windows)` 把 Err 也吞成 ok(审查 S7)
+        Ok(_) if cfg!(windows) => serde_json::json!({ "ok": true }),
+        Ok(s) if s.success() => serde_json::json!({ "ok": true }),
         Ok(_) => serde_json::json!({ "ok": false, "error": "系统文件管理器启动失败" }),
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
     }

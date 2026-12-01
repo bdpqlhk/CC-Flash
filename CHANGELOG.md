@@ -7,20 +7,31 @@
 
 ## 最近版本
 
-### 2026-11-30（已发版 v1.3.0.1）
+### 2026-12-01（v1.3.1 工作树，未发版）
+
+- 🔍 第 7 轮三遍全量深度检查（后端 11,367 行 + 壳/Android/CI/脚本 + 前端关键路径）：未发现 P0/P1，修复 12 条 P2。
+- 🖥 服务端：`stop()` 不再持 `running_slot` 全局锁做 UDP bye 网络 IO；IPv4 组播 join 补 VPN/虚拟网卡过滤（与 v6/发送侧一致）；发现限流表加 4,096 条硬上限（防伪造多源洪泛撑爆内存）；`/api/info` 与 `/api/control/status` 的偏好读盘移入 `spawn_blocking`；删除 `upload_cancel` 从未生效的"在途取消"死分支；分享票据表加代际校验，`put_ticket` 不再复活已作废票据；Windows「在文件夹中显示」剥 `\\?\` 前缀且进程拉起失败不再误报成功；悬浮球导入改异步查盘。
+- 🛡 纵深防御：`save_text_file_cmd` / `export_diagnostics_cmd` 路径守卫改为 canonical + 原始路径双匹配，补齐 `.zshenv/.zprofile/.bash_profile/.gitconfig/.cargo/config/.npmrc/.netrc` 等；悬浮球导入拒绝 `~/.ssh`、`~/.aws`、`~/.kube`、Keychains、Windows Credentials 等敏感目录。
+- 📦 发版链路：`release.sh` 二进制守卫循环后恢复 `pipefail`；远端 tag 删除复核改为不走管道（网络失败不再误判为"已删除"）；`api-push.sh` 私钥文件名守卫与 `release.sh` 完全同源（补 `.env`、`key.properties`、`id_dsa`、`.cer/.der/.p7b/.p7c` 等）；`sw.js` 预缓存失败不再 `skipWaiting`（避免旧缓存被删后离线壳静默退化）；Pet 关闭 pref 改原子写。
+- 🖼 安装窗：窗口 560×420，说明文字上移到图标标签下方，帮助文档移至说明文字下方右侧；图标 `icon.icns` 补全 128/256/512 档位（pngquant 限色后转回 RGBA，446 KB），Finder 104pt 显示清晰。
+- 📄 安装窗帮助文档由 `应用程序打不开怎么办.doc` 改为 `.rtf`（`textutil` 转换，TextEdit 原生打开，文本与排版逐字节核对一致）；`rebuild-dmg.sh` / `verify-dmg.sh` / `slim-pass3.sh` 中的文件名与 AppleScript 布局项名同步更新，`.doc` 保留为可编辑源文件。
+- 🌐 浏览器「⋯」菜单移除「检查更新 / 下载最新版」「软件介绍」两项（桌面壳侧栏与手机 App 设置页入口保留）。
+- 📚 README 按开源项目标准重写（中英文），详细设计/历史保留在 `docs/`。
+
+### 2026-11-30（已发版 v1.3.1，含 v1.3.0.1–1.3.0.6 中间版本）
 
 - 🎨 品牌 Logo 全端替换：透明底橙色双向箭头 + 闪电 + Wi-Fi 弧线；macOS/Windows/Android/iOS/Web/PWA/favicon/DMG 卷图标统一，去掉黑底与侧栏蓝色光晕。
 - 🏷 应用显示名修复：DMG 安装窗应用目录改为 `CC Flash.app`（macOS 程序坞标题取 `.app` 文件名，仅设置 `CFBundleDisplayName` 不生效）；可执行文件/`CFBundleExecutable` 同步改为 `CC Flash` 并重新签名，权限弹窗与活动监视器也显示新名；旧用户升级后请删除旧 `CC-Flash.app`。
 - 🔄 开机自启修复：旧的 `~/Library/LaunchAgents/CC-Flash.plist` 指向 debug 二进制，已更新为 `/Applications/CC Flash.app/Contents/MacOS/CC Flash --hidden` 并重新加载。
 - 🌐 浏览器标签 favicon 缓存修复：`logo/icon` 改为 `-v20261130` 版本化 URL，Service Worker 缓存升到 v6；旧标签页需刷新/重开一次。
-- 🖼 安装窗资源修复：卷根自定义图标位 `SetFile -a C` 改设到挂载后的卷根（只在 staging 设置不会继承）；`verify-dmg.sh` 新增卷/文档 C 位断言；安装窗 560×380 截图核对无裁切。
+- 🖼 安装窗资源修复：卷根自定义图标位 `SetFile -a C` 改设到挂载后的卷根（只在 staging 设置不会继承）；`verify-dmg.sh` 新增卷/文档 C 位断言；截图核对无裁切。
 - 🌐 浏览器顶栏文字 “CC” 改为 `logo.png`，与桌面侧栏/应用图标/安装窗统一；八档视口（1280–320）无横向溢出、输入栏可见、触屏 16px。
 - 🧪 最新代码三轮全功能自测（p1 22/22、p2 13/13、p3 24/24 ×3，共 177 项）与八档 UX 19/19 通过；Rust 单测 56 项串行 ×3 通过。
 - 🛠 测试脚本改为真实「＋ → 文件」上传入口（原直接 `set_input_files` 绕过目标绑定误报失败）；`npm test`/CI 改串行，避免并行测试打满上传闸拿到 503。
 - 📦 三遍产物瘦身：icns 230,588→106,719 B、卷图标 44,659→31,581 B、icon.png 32,259→13,142 B；最终 DMG 2,610,792 B、应用 4,313,176 B（应用比换 logo 前小 36,596 B）。
 - 📚 开源准备：`.gitignore` 三遍审计、社区资料（贡献/行为/安全/支持/治理/作者/品牌/素材/隐私/安全模型）、开发文档（架构/API/构建/测试/发版/路线图/FAQ/代码风格）、CI/Dependabot/CODEOWNERS、第三方依赖与字体许可、品牌母版与截图 Logo 更新。
 - 📣 桌面主页面顶栏新增「问题反馈」入口（复制链接 / 二维码 / 浏览器同排），点击在系统浏览器打开第三方收集表单；链接集中在 `src/config.js` 的 `FEEDBACK_URL`，当前为问卷星反馈表。
-- ✅ 已通过 `scripts/release.sh` 发布 **v1.3.0.1**（tag 与 main 已推送，Release 为未签名 prerelease）；仓库仍为私有，公开前需完成最终审查与可见性切换。
+- ✅ 已通过 `scripts/release.sh` 发布 **v1.3.1**（2026-11-30；tag 与 main 已推送，Release 为未签名 prerelease）；v1.3.0.1–1.3.0.6 中间 tag 与 Release 已清理，仅保留 v1.3.0 与 v1.3.1。仓库已公开。
 
 ### 2026-11-29 收尾复查（同一工作树，第 6 次全量三遍法）
 
@@ -31,7 +42,7 @@
 - 🎫 已消费票据满额时改为回收"最早过期"记录（与分享票据同策略，续传会话不再被任意驱逐）
 - 🖱 前端可执行黑名单与后端对齐（补宏文档/镜像/CHM/RTF 等 21 个扩展名，点「打开」改走"定位到文件夹"）
 
-### 2026-11-29（随 v1.3.0.1 发布）
+### 2026-11-29（随 v1.3.1 发布）
 
 - 🛠 二次三遍复审：修复 v4-mapped 地址被折成 `::`、所有 IPv4 客户端共用 32 连接配额的 P0 回归
 - 💬 20 万字符消息气泡限高 60vh 内部滚动；引用快照截断 200 字，直发引用标记“外部引用”，删除消息级联清引用
@@ -57,7 +68,7 @@
 - 🧾 文件卡按 `sender_id` 归属；手动发送文本带幂等键；手动发送取消后不再发出首个文件；聊天 id 高水位持久化到 `chat-next-id`，删除最大 id 后重启也不复用
 - 🎨 README / README.en / docs/spec / docs/guides / docs/history / 软件内介绍页同步到本轮代码
 
-### 2026-11-28（随 v1.3.0.1 发布）
+### 2026-11-28（随 v1.3.1 发布）
 
 - 🎨 品牌统一：应用界面/托盘/通知/文档/安装窗全部使用 **CC Flash**；安装窗应用目录保持 `CC-Flash.app`（显示名 CC Flash），卷名与拖拽文案统一为 CC Flash
 - 🖼 DMG 安装窗按参考图重做：560×380 内容区、图标 104、Finder 标签 16pt、说明文字 22pt；doc 图标按用户参考图描摹（#2196F3 圆盘 + 浅蓝问号），体积 2,545,512 B（低于无图标基线）

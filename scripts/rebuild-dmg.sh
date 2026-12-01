@@ -3,7 +3,7 @@
 # CC Flash · 自定义 DMG 安装窗重建
 #
 # 把 tauri 默认的 Finder 列表式 DMG 重做成 WorkBuddy 风格安装窗:
-#   左「CC-Flash.app」+ 弧形箭头 + 右「Applications」+《应用程序打不开怎么办.doc》
+#   左「CC-Flash.app」+ 弧形箭头 + 右「Applications」+《应用程序打不开怎么办.rtf》
 #   背景图与说明文字见 src-tauri/dmg-assets/
 #
 # 用法:
@@ -37,8 +37,8 @@ fi
 
 VOL="CC Flash"
 ASSETS="$ROOT/src-tauri/dmg-assets"
-[ -f "$ASSETS/background.png" ] && [ -f "$ASSETS/应用程序打不开怎么办.doc" ] \
-  || { echo "✘ 缺少 dmg-assets 资产(background.png / 应用程序打不开怎么办.doc)"; exit 1; }
+[ -f "$ASSETS/background.png" ] && [ -f "$ASSETS/应用程序打不开怎么办.rtf" ] \
+  || { echo "✘ 缺少 dmg-assets 资产(background.png / 应用程序打不开怎么办.rtf)"; exit 1; }
 
 TMP="$(mktemp -d "$(dirname "$DMG_OUT")/.dmg-build.XXXXXXXX")"
 MNT=
@@ -74,7 +74,7 @@ fi
 # 否则会出现两个 App。新包统一使用 CC Flash.app，LaunchAgent 在新版里
 # 重新注册时会写入新路径。
 ln -s /Applications "$STAGE/Applications"
-cp "$ASSETS/应用程序打不开怎么办.doc" "$STAGE/"
+cp "$ASSETS/应用程序打不开怎么办.rtf" "$STAGE/"
 cp "$ASSETS/background.png" "$STAGE/.background/"
 # 挂载卷图标: 自定义镜像不会自动带 .VolumeIcon.icns, 缺了卷会显示通用磁盘
 if [ -f "$ASSETS/volume-icon.icns" ]; then
@@ -89,10 +89,10 @@ fi
 # 档位 32/128/256(256 供 104pt 图标的 2x 屏使用), icns ≈7.4KB。
 # fileicon 会重建全部尺寸把 fork 撑到 ≈875KB, 仅作兜底。
 if command -v Rez >/dev/null 2>&1 && command -v SetFile >/dev/null 2>&1; then
-  python3 "$ROOT/scripts/embed-doc-icon.py" "$ASSETS/doc-icon.icns" "$STAGE/应用程序打不开怎么办.doc" \
+  python3 "$ROOT/scripts/embed-doc-icon.py" "$ASSETS/doc-icon.icns" "$STAGE/应用程序打不开怎么办.rtf" \
     || echo "⚠ 图标注入失败, doc 使用系统默认图标"
 elif command -v fileicon >/dev/null 2>&1; then
-  fileicon set "$STAGE/应用程序打不开怎么办.doc" "$ASSETS/doc-icon.icns" >/dev/null \
+  fileicon set "$STAGE/应用程序打不开怎么办.rtf" "$ASSETS/doc-icon.icns" >/dev/null \
     || echo "⚠ fileicon 设置失败(doc 用系统默认图标; 注意 fileicon 体积更大)"
 else
   echo "⚠ 缺少 Rez/SetFile(Xcode CLT), doc 使用系统默认图标"
@@ -135,8 +135,9 @@ VOL_NAME="$(basename "$MNT")"   # 同名卷冲突时为 "CC Flash 1" 等, AppleS
 # 不会随 hdiutil create 继承到镜像根，卷在桌面/标题栏仍显示通用磁盘图标。
 command -v SetFile >/dev/null 2>&1 && SetFile -a C "$MNT" 2>/dev/null || true
 
-# Finder 布局(560×380 窗口, 与 background.png 1120×760 同比例):
-# 应用 {106,88} / 应用程序 {440,88} / 帮助文档 {440,228}; 图标 104
+# Finder 布局(560×420 窗口, 与 background.png 1120×840 同比例):
+# 应用 {106,88} / 应用程序 {440,88} / 帮助文档 {420,300}; 图标 104
+# 帮助文档放在底部说明文字下方，窗口加高避免说明文字/文档标签被裁切。
 # 坐标取自参考图 #26 实测比例: 应用图标中心 19%、应用程序 78.5%
 osascript <<APPLESCRIPT
 set mntPath to "$MNT"
@@ -164,9 +165,9 @@ tell application "Finder"
   try
     set statusbar visible of theWindow to false
   end try
-  # bounds 为 {左,上,右,下}: 高度 408 = 内容 380 + 标题栏 28, 背景按 560×380 设计;
+  # bounds 为 {左,上,右,下}: 高度 448 = 内容 420 + 标题栏 28, 背景按 560×420 设计;
   # 少算标题栏会让底部说明文字被裁掉(2026-11-28 实测)
-  set bounds of theWindow to {120, 60, 680, 468}
+  set bounds of theWindow to {120, 60, 680, 508}
   set viewOptions to the icon view options of theWindow
   set arrangement of viewOptions to not arranged
   set icon size of viewOptions to 104
@@ -177,11 +178,11 @@ tell application "Finder"
   end try
   set background picture of viewOptions to bgFile
   # 布局严格对齐参考样式(WorkBuddy): 应用最左、应用程序最右, 中间整段留给箭头;
-  # 说明文档置应用程序正下方, 底部中央留给说明文字
+  # 说明文字上移, 帮助文档紧接在说明文字下方右侧（与 Applications 同列）, 中间不留大段空白。
   # x 取参考图实测中心比例 19%/78.5%(1086 宽参考: 206/852), 换算到 560 内容区
   set position of item "CC Flash.app" of theWindow to {106, 88}
   set position of item "Applications" of theWindow to {440, 88}
-  set position of item "应用程序打不开怎么办.doc" of theWindow to {440, 228}
+  set position of item "应用程序打不开怎么办.rtf" of theWindow to {420, 300}
   # 不调用 update without registering applications: 新版 Finder 报 -10010;
   # close 时会把图标位置/视图选项写入 .DS_Store(下方有回读验证)
   delay 0.8

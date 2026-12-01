@@ -187,8 +187,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></div>
           <h3>CC设置</h3>
-          <p>开机自启、托盘常驻、一键检查更新；访问令牌可随时开启/关闭，手机设置页大号展示令牌，点按即复制。关窗不关服务，手机端始终可用。</p>
-          <div class="tags"><span class="tag">开机自启</span><span class="tag">令牌开关</span><span class="tag">令牌大号展示</span><span class="tag">检查更新</span><span class="tag">导出诊断</span></div>
+          <p>开机自启、托盘常驻、一键检查更新；访问令牌可随时开启/关闭，手机设置页大号展示令牌，点按即复制。关窗不关服务，手机端始终可用；顶栏「问题反馈」直达收集表单。</p>
+          <div class="tags"><span class="tag">开机自启</span><span class="tag">令牌开关</span><span class="tag">令牌大号展示</span><span class="tag">检查更新</span><span class="tag">导出诊断</span><span class="tag">问题反馈</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg></div>
@@ -248,7 +248,7 @@ onUnmounted(() => {
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
           <h3>数据只在局域网</h3>
-          <p>服务只在局域网直达，不上云、不注册，断外网可用。移动端自动生成本机令牌，桌面可开启 6 位访问令牌；局域网连续试码会进入 1/2/5s 主机级延迟，轮换源地址也无法全速穷举。分享链接一次性有效、按来源限额，预览使用短时媒体令牌，长期 PIN 不进入 URL。发现身份带持久化绑定，WS/文件列表/上传/下载都有单来源配额。</p>
+          <p>服务只在局域网直达，不上云、不注册，断外网可用。移动端自动生成本机令牌，桌面可开启 6 位访问令牌；局域网连续试码会进入 1/2/5s 主机级延迟，轮换源地址也无法全速穷举。分享链接一次性有效、按来源限额，轮换或关闭令牌后旧票据立即作废且不会复活；预览使用短时媒体令牌，长期 PIN 不进入 URL。发现身份带持久化绑定，WS/文件列表/上传/下载都有单来源配额，设备发现限流表有硬上限。</p>
         </div>
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>

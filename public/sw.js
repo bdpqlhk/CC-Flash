@@ -19,10 +19,12 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
+  // 预缓存失败必须让 install 失败: 旧实现吞掉错误后仍 skipWaiting, activate 又删掉
+  // 旧版缓存, 已装 PWA 的离线壳会静默退化为空白(审查 F4)。任一资源 404 时
+  // 保持旧 SW 继续服务, 下次访问再试。
   e.waitUntil(
     caches.open(CACHE)
       .then((c) => c.addAll(SHELL))
-      .catch(() => {})
       .then(() => self.skipWaiting())
   );
 });

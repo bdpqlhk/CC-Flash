@@ -39,8 +39,10 @@ macOS 自定义安装窗（需要 Xcode CLT 的 `SetFile`/`Rez`）：
 
 ```bash
 bash scripts/rebuild-dmg.sh
-bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/CC-Flash_1.3.0_aarch64.dmg
+bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/CC-Flash_<版本>_aarch64.dmg
 ```
+
+安装窗为 560×420 内容区：`CC Flash.app` 左、`Applications` 右、说明文字紧贴图标标签下方、帮助文档在说明文字下方右侧。`.background/` 与 `.VolumeIcon.icns` 是必需的点文件，Finder 默认隐藏。`hdiutil attach/detach` 带重试；卷被 Finder 提前卸载按已卸载处理，不中止构建。
 
 Android（需 SDK/NDK；签名由环境变量注入，未设置时产出 unsigned 包）：
 

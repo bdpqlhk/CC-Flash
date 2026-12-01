@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1040" width="1280" height="1040" data-generator="fireworks-tech-graph" data-schema-version="1" data-text-metrics="heuristic-v1" data-style-id="1" data-visual-theme="Flat Icon" data-diagram-type="architecture" data-motion-scene="" data-semantic-profile="generic" data-semantic-valid="true" data-quality-profile="standard" data-max-bends-per-edge="12" data-max-total-bends="100" data-max-route-stretch="5.0" data-max-bridged-crossings="8" data-min-node-gap="0.0" data-min-container-gutter="0.0" data-min-label-clearance="2.0" data-min-segment-length="0.0">
+  <defs>
+    <marker id="arrowA" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrowB" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#10b981"/>
+    </marker>
+    <marker id="arrowC" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowE" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#f97316"/>
+    </marker>
+    <marker id="arrowF" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrowG" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#ef4444"/>
+    </marker>
+    <marker id="arrowH" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#6b7280"/>
+    </marker>
+    <filter id="shadowSoft" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.12"/>
+    </filter>
+    <filter id="shadowGlass" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#020617" flood-opacity="0.28"/>
+    </filter>
+    <style>
+    text { font-family: 'Helvetica Neue', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', 'Microsoft JhengHei', 'SimHei', sans-serif; }
+    .title { font-size: 30px; font-weight: 700; fill: #111827; }
+    .subtitle { font-size: 14px; font-weight: 500; fill: #6b7280; }
+    .section { font-size: 13px; font-weight: 700; fill: #2563eb; letter-spacing: 1.4px; }
+    .section-sub { font-size: 12px; font-weight: 500; fill: #94a3b8; }
+    .node-title { font-weight: 700; fill: #111827; }
+    .node-sub { font-size: 12px; font-weight: 500; fill: #6b7280; }
+    .node-type { font-size: 12px; font-weight: 700; fill: #9ca3af; letter-spacing: 0.08em; }
+    .arrow-label { font-size: 12px; font-weight: 600; fill: #6b7280; }
+    .legend { font-size: 12px; font-weight: 500; fill: #6b7280; }
+    .footnote { font-size: 12px; font-weight: 500; fill: #94a3b8; }
+    .metric-label { font-size: 8.5px; font-weight: 700; fill: #94a3b8; text-transform: uppercase; }
+    .metric-value { font-size: 9.5px; font-weight: 700; fill: #111827; }
+    </style>
+  </defs>
+  <rect data-graph-role="background" width="1280.0" height="1040.0" fill="#ffffff"/>
+  <text x="640.0" y="56" text-anchor="middle" class="title">CC Flash 系统架构</text>
+  <text x="640.0" y="82" text-anchor="middle" class="subtitle">Tauri 2 + Vue 3 + Rust(axum) · 局域网高速文件互传</text>
+  <g id="L1" data-graph-role="container" data-container-id="L1" data-semantic-role="boundary" data-graph-bounds="60,92,1220,228">
+  <rect data-graph-role="container" x="60.0" y="92.0" width="1160.0" height="136.0" rx="16.0" fill="none" stroke="#dbe5f1" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="78.0" y="116.0" class="section">访问层 · CLIENTS</text>
+    <rect id="L1-header" data-graph-role="reserved" data-reserved-kind="container-header" x="68" y="98" width="135.3" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="L2" data-graph-role="container" data-container-id="L2" data-semantic-role="boundary" data-graph-bounds="60,282,1220,418">
+  <rect data-graph-role="container" x="60.0" y="282.0" width="1160.0" height="136.0" rx="16.0" fill="none" stroke="#dbe5f1" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="78.0" y="306.0" class="section">前端层 · VUE 3</text>
+    <rect id="L2-header" data-graph-role="reserved" data-reserved-kind="container-header" x="68" y="288" width="120.74" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="L3" data-graph-role="container" data-container-id="L3" data-semantic-role="boundary" data-graph-bounds="60,472,1220,608">
+  <rect data-graph-role="container" x="60.0" y="472.0" width="1160.0" height="136.0" rx="16.0" fill="none" stroke="#dbe5f1" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="78.0" y="496.0" class="section">接口层 · IPC / HTTP / WS</text>
+    <rect id="L3-header" data-graph-role="reserved" data-reserved-kind="container-header" x="68" y="478" width="187.3" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="L4" data-graph-role="container" data-container-id="L4" data-semantic-role="boundary" data-graph-bounds="60,662,1220,798">
+  <rect data-graph-role="container" x="60.0" y="662.0" width="1160.0" height="136.0" rx="16.0" fill="none" stroke="#dbe5f1" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="78.0" y="686.0" class="section">核心层 · RUST LAN_TRANSFER_LIB</text>
+    <rect id="L4-header" data-graph-role="reserved" data-reserved-kind="container-header" x="68" y="668" width="238" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="L5" data-graph-role="container" data-container-id="L5" data-semantic-role="boundary" data-graph-bounds="60,852,1220,988">
+  <rect data-graph-role="container" x="60.0" y="852.0" width="1160.0" height="136.0" rx="16.0" fill="none" stroke="#dbe5f1" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <text x="78.0" y="876.0" class="section">系统与存储层 · OS / FILESYSTEM</text>
+    <rect id="L5-header" data-graph-role="reserved" data-reserved-kind="container-header" x="68" y="858" width="232.02" height="30" fill="none" stroke="none"/>
+  </g>
+  <path id="e1" data-graph-role="edge" data-edge-id="e1" data-source="web" data-target="api" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="4" data-route-stretch="1.0" data-bridges="" d="M 200,198 L 200,264 L 499,264 L 499,481.6 L 781,481.6 L 781,502" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e2-bridge-mask" data-graph-role="bridge-mask" data-owner="e2" d="M 470,198 L 470,259 A 5 5 0 0 1 470,269 L 470,277 L 336,277 L 336,312" fill="none" stroke="#ffffff" stroke-width="6.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="e2" data-graph-role="edge" data-edge-id="e2" data-source="main" data-target="app" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="470,264" d="M 470,198 L 470,259 A 5 5 0 0 1 470,269 L 470,277 L 336,277 L 336,312" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e3-bridge-mask" data-graph-role="bridge-mask" data-owner="e3" d="M 740,198 L 740,218.4 L 604,218.4 L 604,301.8 L 504,301.8 A 5 5 0 0 1 494,301.8 L 354,301.8 L 354,312" fill="none" stroke="#ffffff" stroke-width="6.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="e3" data-graph-role="edge" data-edge-id="e3" data-source="pet" data-target="app" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="4" data-route-stretch="1.0" data-bridges="499,301.8" d="M 740,198 L 740,218.4 L 604,218.4 L 604,301.8 L 504,301.8 A 5 5 0 0 1 494,301.8 L 354,301.8 L 354,312" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e4" data-graph-role="edge" data-edge-id="e4" data-source="peer" data-target="discovery" data-edge-kind="flow" data-topic-id="" data-flow="async" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 1010,198 L 1010,602 L 475,602 L 475,692" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e5-bridge-mask" data-graph-role="bridge-mask" data-owner="e5" d="M 465,350 L 494,350 A 5 5 0 0 0 504,350 L 665,350" fill="none" stroke="#ffffff" stroke-width="6.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="e5" data-graph-role="edge" data-edge-id="e5" data-source="app" data-target="utils" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="499,350" d="M 465,350 L 494,350 A 5 5 0 0 0 504,350 L 665,350" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e6" data-graph-role="edge" data-edge-id="e6" data-source="app" data-target="ipc" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 345,388 L 345,408.4 L 350,408.4 L 350,502" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e7" data-graph-role="edge" data-edge-id="e7" data-source="utils" data-target="api" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 790,388 L 790,408.4 L 799,408.4 L 799,502" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e8" data-graph-role="edge" data-edge-id="e8" data-source="ipc" data-target="store" data-edge-kind="flow" data-topic-id="" data-flow="data" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="4" data-route-stretch="2.048" data-bridges="" d="M 350,578 L 350,598.4 L 44,598.4 L 44,834 L 630,834 L 630,882" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowE)"/>
+  <path id="e9-bridge-mask" data-graph-role="bridge-mask" data-owner="e9" d="M 790,578 L 790,597 A 5 5 0 0 1 790,607 L 790,643 L 480,643 A 5 5 0 0 1 470,643 L 340.4,643 L 340.4,739 L 320,739" fill="none" stroke="#ffffff" stroke-width="6.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="e9" data-graph-role="edge" data-edge-id="e9" data-source="api" data-target="handlers" data-edge-kind="flow" data-topic-id="" data-flow="main" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="3" data-route-stretch="1.0" data-bridges="790,602;475,643" d="M 790,578 L 790,597 A 5 5 0 0 1 790,607 L 790,643 L 480,643 A 5 5 0 0 1 470,643 L 340.4,643 L 340.4,739 L 320,739" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e11-bridge-mask" data-graph-role="bridge-mask" data-owner="e11" d="M 320,721 L 344,721 L 344,692 L 470,692 A 5 5 0 0 0 480,692 L 609.6,692 L 609.6,730 L 630,730" fill="none" stroke="#ffffff" stroke-width="6.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="e11" data-graph-role="edge" data-edge-id="e11" data-source="handlers" data-target="bus" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="4" data-route-stretch="1.182" data-bridges="475,692;340.4,721" d="M 320,721 L 344,721 L 344,692 L 470,692 A 5 5 0 0 0 480,692 L 609.6,692 L 609.6,730 L 630,730" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="e13" data-graph-role="edge" data-edge-id="e13" data-source="discovery" data-target="net" data-edge-kind="flow" data-topic-id="" data-flow="data" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 475,768 L 475,792 L 870,792 L 870,882" fill="none" stroke="#f97316" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowE)"/>
+  <g id="node-web" data-graph-role="node" data-node-id="web" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="90,122,310,198">
+  <rect x="90.0" y="122.0" width="220.0" height="76.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="200.0" y="160.0" text-anchor="middle" class="node-title" font-size="18.0">浏览器 / 手机端</text>
+  <text x="200.0" y="182.0" text-anchor="middle" class="node-sub">HTTP + WS 客户端</text>
+  </g>
+  <g id="node-main" data-graph-role="node" data-node-id="main" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="360,122,580,198">
+  <rect x="360.0" y="122.0" width="220.0" height="76.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="470.0" y="160.0" text-anchor="middle" class="node-title" font-size="18.0">Tauri 主窗</text>
+  <text x="470.0" y="182.0" text-anchor="middle" class="node-sub">桌面主界面 1180×840</text>
+  </g>
+  <g id="node-pet" data-graph-role="node" data-node-id="pet" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="630,122,850,198">
+  <rect x="630.0" y="122.0" width="220.0" height="76.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="740.0" y="160.0" text-anchor="middle" class="node-title" font-size="18.0">悬浮码窗</text>
+  <text x="740.0" y="182.0" text-anchor="middle" class="node-sub">qr-pet 96×96</text>
+  </g>
+  <g id="node-peer" data-graph-role="node" data-node-id="peer" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="900,122,1120,198">
+  <rect x="900.0" y="122.0" width="220.0" height="76.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="1010.0" y="160.0" text-anchor="middle" class="node-title" font-size="18.0">附近设备</text>
+  <text x="1010.0" y="182.0" text-anchor="middle" class="node-sub">另一台 CC Flash</text>
+  </g>
+  <g id="node-app" data-graph-role="node" data-node-id="app" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="225,312,465,388">
+  <rect x="225.0" y="312.0" width="240.0" height="76.0" rx="10.0" fill="#f0fdf4" stroke="#86efac" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="345.0" y="350.0" text-anchor="middle" class="node-title" font-size="18.0">App.vue</text>
+  <text x="345.0" y="372.0" text-anchor="middle" class="node-sub">状态中枢 ref/watch</text>
+  </g>
+  <g id="node-utils" data-graph-role="node" data-node-id="utils" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="665,312,915,388">
+  <rect x="665.0" y="312.0" width="250.0" height="76.0" rx="10.0" fill="#f0fdf4" stroke="#86efac" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="790.0" y="350.0" text-anchor="middle" class="node-title" font-size="18.0">工具模块集</text>
+  <text x="790.0" y="372.0" text-anchor="middle" class="node-sub">peer-send / acquisition 等</text>
+  </g>
+  <g id="node-ipc" data-graph-role="node" data-node-id="ipc" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="225,502,475,578">
+  <rect x="225.0" y="502.0" width="250.0" height="76.0" rx="10.0" fill="#fff7ed" stroke="#fdba74" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="350.0" y="540.0" text-anchor="middle" class="node-title" font-size="18.0">Tauri IPC Commands</text>
+  <text x="350.0" y="562.0" text-anchor="middle" class="node-sub">窗口/偏好/历史/控制 25 项</text>
+  </g>
+  <g id="node-api" data-graph-role="node" data-node-id="api" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="665,502,915,578">
+  <rect x="665.0" y="502.0" width="250.0" height="76.0" rx="10.0" fill="#fff7ed" stroke="#fdba74" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="790.0" y="540.0" text-anchor="middle" class="node-title" font-size="18.0">HTTP / WS 接口</text>
+  <text x="790.0" y="562.0" text-anchor="middle" class="node-sub">axum router · :1688</text>
+  </g>
+  <g id="node-handlers" data-graph-role="node" data-node-id="handlers" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="90,692,320,768">
+  <rect x="90.0" y="692.0" width="230.0" height="76.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="205.0" y="730.0" text-anchor="middle" class="node-title" font-size="18.0">业务 Handlers</text>
+  <text x="205.0" y="752.0" text-anchor="middle" class="node-sub">upload/download/chat/clipboard</text>
+  </g>
+  <g id="node-discovery" data-graph-role="node" data-node-id="discovery" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="360,692,590,768">
+  <rect x="360.0" y="692.0" width="230.0" height="76.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="475.0" y="730.0" text-anchor="middle" class="node-title" font-size="18.0">UDP 发现线程</text>
+  <text x="475.0" y="752.0" text-anchor="middle" class="node-sub">组播 53318-53321</text>
+  </g>
+  <g id="node-bus" data-graph-role="node" data-node-id="bus" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="630,692,860,768">
+  <rect x="630.0" y="692.0" width="230.0" height="76.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="745.0" y="730.0" text-anchor="middle" class="node-title" font-size="18.0">event_bus</text>
+  <text x="745.0" y="752.0" text-anchor="middle" class="node-sub">broadcast → WS 推送</text>
+  </g>
+  <g id="node-cfgmod" data-graph-role="node" data-node-id="cfgmod" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="900,692,1120,768">
+  <rect x="900.0" y="692.0" width="220.0" height="76.0" rx="10.0" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="1010.0" y="730.0" text-anchor="middle" class="node-title" font-size="18.0">config.rs</text>
+  <text x="1010.0" y="752.0" text-anchor="middle" class="node-sub">端口/路径/限额常量</text>
+  </g>
+  <g id="node-files" data-graph-role="node" data-node-id="files" data-semantic-role="cylinder" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="280,882,500,958">
+  <ellipse cx="390.0" cy="891.5" rx="55.0" ry="9.5" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <rect x="280.0" y="891.5" width="220.0" height="57.0" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <ellipse cx="390.0" cy="948.5" rx="55.0" ry="9.5" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <ellipse cx="390.0" cy="910.88" rx="55.0" ry="9.5" fill="none" stroke="#5eead4" stroke-opacity="0.45" stroke-width="1.2"/>
+  <ellipse cx="390.0" cy="927.6" rx="55.0" ry="9.5" fill="none" stroke="#5eead4" stroke-opacity="0.25" stroke-width="1.2"/>
+  <text x="390.0" y="914.0" text-anchor="middle" class="node-title" font-size="18.0">共享目录</text>
+  <text x="390.0" y="938.0" text-anchor="middle" class="node-sub">~/CC-Flash 实体文件</text>
+  </g>
+  <g id="node-store" data-graph-role="node" data-node-id="store" data-semantic-role="cylinder" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="520,882,740,958">
+  <ellipse cx="630.0" cy="891.5" rx="55.0" ry="9.5" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <rect x="520.0" y="891.5" width="220.0" height="57.0" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <ellipse cx="630.0" cy="948.5" rx="55.0" ry="9.5" fill="#f0fdfa" stroke="#5eead4" stroke-width="2.2"/>
+  <ellipse cx="630.0" cy="910.88" rx="55.0" ry="9.5" fill="none" stroke="#5eead4" stroke-opacity="0.45" stroke-width="1.2"/>
+  <ellipse cx="630.0" cy="927.6" rx="55.0" ry="9.5" fill="none" stroke="#5eead4" stroke-opacity="0.25" stroke-width="1.2"/>
+  <text x="630.0" y="914.0" text-anchor="middle" class="node-title" font-size="18.0">配置 / 历史</text>
+  <text x="630.0" y="938.0" text-anchor="middle" class="node-sub">JSON 原子写 0600</text>
+  </g>
+  <g id="node-net" data-graph-role="node" data-node-id="net" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="760,882,980,958">
+  <rect x="760.0" y="882.0" width="220.0" height="76.0" rx="10.0" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="870.0" y="920.0" text-anchor="middle" class="node-title" font-size="18.0">网卡 / Wi-Fi</text>
+  <text x="870.0" y="942.0" text-anchor="middle" class="node-sub">IP 枚举 · 组播</text>
+  </g>
+  <g id="node-os" data-graph-role="node" data-node-id="os" data-semantic-role="node" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="1000,882,1220,958">
+  <rect x="1000.0" y="882.0" width="220.0" height="76.0" rx="10.0" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.8" filter="url(#shadowSoft)"/>
+  <text x="1110.0" y="920.0" text-anchor="middle" class="node-title" font-size="18.0">系统能力</text>
+  <text x="1110.0" y="942.0" text-anchor="middle" class="node-sub">剪贴板/管理器/下载</text>
+  </g>
+  <g id="e1-label" data-graph-role="label" data-owner="e1" data-graph-bounds="300.02,233,398.98,253">
+  <rect x="300.02" y="233.0" width="98.96000000000001" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="349.5" y="247.0" text-anchor="middle" class="arrow-label">HTTP/1.1 + WS</text>
+  </g>
+  <g id="e2-label" data-graph-role="label" data-owner="e2" data-graph-bounds="338.2,278,415.8,298">
+  <rect x="338.2" y="278.0" width="77.6" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="377.0" y="292.0" text-anchor="middle" class="arrow-label">渲染 / 事件</text>
+  </g>
+  <g id="e3-label" data-graph-role="label" data-owner="e3" data-graph-bounds="536,280.8,610,300.8">
+  <rect x="536.0" y="280.8" width="74.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="573.0" y="294.8" text-anchor="middle" class="arrow-label">悬浮球联动</text>
+  </g>
+  <g id="e4-label" data-graph-role="label" data-owner="e4" data-graph-bounds="635.42,599,729.58,619">
+  <rect x="635.42" y="599.0" width="94.16" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="682.5" y="613.0" text-anchor="middle" class="arrow-label">UDP 组播/广播</text>
+  </g>
+  <g id="e5-label" data-graph-role="label" data-owner="e5" data-graph-bounds="534,319,596,339">
+  <rect x="534.0" y="319.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="565.0" y="333.0" text-anchor="middle" class="arrow-label">调用工具</text>
+  </g>
+  <g id="e6-label" data-graph-role="label" data-owner="e6" data-graph-bounds="280.44,441.2,347,461.2">
+  <rect x="280.44" y="441.2" width="66.56" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="313.72" y="455.2" text-anchor="middle" class="arrow-label">invoke()</text>
+  </g>
+  <g id="e7-label" data-graph-role="label" data-owner="e7" data-graph-bounds="710.72,441.2,796,461.2">
+  <rect x="710.72" y="441.2" width="85.28" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="753.36" y="455.2" text-anchor="middle" class="arrow-label">fetch / XHR</text>
+  </g>
+  <g id="e8-label" data-graph-role="label" data-owner="e8" data-graph-bounds="290.52,803,383.48,823">
+  <rect x="290.52" y="803.0" width="92.96000000000001" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="337.0" y="817.0" text-anchor="middle" class="arrow-label">偏好/历史落盘</text>
+  </g>
+  <g id="e9-label" data-graph-role="label" data-owner="e9" data-graph-bounds="552.2,606,614.2,626">
+  <rect x="552.2" y="606.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="583.2" y="620.0" text-anchor="middle" class="arrow-label">路由分发</text>
+  </g>
+  <g id="e11-label" data-graph-role="label" data-owner="e11" data-graph-bounds="392.68,661,454.68,681">
+  <rect x="392.68" y="661.0" width="62.0" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="423.68" y="675.0" text-anchor="middle" class="arrow-label">广播事件</text>
+  </g>
+  <g id="e13-label" data-graph-role="label" data-owner="e13" data-graph-bounds="638.02,779,706.98,799">
+  <rect x="638.02" y="779.0" width="68.96000000000001" height="20" rx="6" fill="#ffffff" opacity="0.94"/>
+  <text x="672.5" y="793.0" text-anchor="middle" class="arrow-label">组播/单播</text>
+  </g>
+  <g id="legend" data-graph-role="legend">
+    <rect id="legend-zone" data-graph-role="reserved" data-reserved-kind="legend" x="32" y="980" width="485.2" height="46" rx="10" fill="none" stroke="none"/>
+    <line data-graph-role="decoration" x1="42.0" y1="994.0" x2="72.0" y2="994.0" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrowA)"/>
+    <text data-graph-role="decoration" x="82.0" y="998.0" class="legend">主请求流</text>
+    <line data-graph-role="decoration" x1="158.0" y1="994.0" x2="188.0" y2="994.0" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrowA)"/>
+    <text data-graph-role="decoration" x="198.0" y="998.0" class="legend">控制 / 触发</text>
+    <line data-graph-role="decoration" x1="289.6" y1="994.0" x2="319.6" y2="994.0" stroke="#f97316" stroke-width="2.4" marker-end="url(#arrowE)"/>
+    <text data-graph-role="decoration" x="329.6" y="998.0" class="legend">数据流</text>
+    <line data-graph-role="decoration" x1="393.6" y1="994.0" x2="423.6" y2="994.0" stroke="#7c3aed" stroke-width="2.4" marker-end="url(#arrowA)"/>
+    <text data-graph-role="decoration" x="433.6" y="998.0" class="legend">异步 / 事件</text>
+  </g>
+</svg>

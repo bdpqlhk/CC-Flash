@@ -218,6 +218,7 @@ staged_paths | while IFS= read -r -d '' f; do
     esac
   fi
 done
+set -o pipefail   # 守卫循环为读前几个字节临时关掉, 这里必须恢复, 否则后续所有管道判定都退化为"看最后一段"(审查 F3)
 # 注意: workflow 改动必须经由本脚本提交进 tag —— 手打 tag 会用旧版工作流构建
 if git diff --cached --quiet; then
   echo "⚠ 暂无改动可提交(版本号与当前一致且工作树干净, FORCE 也无法凭空造 commit)"
@@ -269,8 +270,15 @@ if [ "${FORCE_TAG:-0}" = "1" ]; then
     || gh api -X DELETE "repos/$REPO/git/refs/tags/v$TAG_VERSION" >/dev/null 2>&1 \
     || { echo "✘ 删除远端旧 tag 失败，请手动处理"; exit 1; }
   # 删后复核: 输出被吞掉时"假成功"会让后续 push 全程 already exists
-  # (2026-11-27 v1.3.0 重发实测踩坑), 这里 fail-loud
-  if git ls-remote --tags origin "refs/tags/v$TAG_VERSION" | grep -q .; then
+  # (2026-11-27 v1.3.0 重发实测踩坑), 这里 fail-loud。
+  # 不走管道: ls-remote 网络失败(exit 128, 输出为空)经 grep 后退出码是 1, 会被误判
+  # 成"tag 已删除"(审查 F3); 网络错误必须单独报出来
+  if ! remote_left=$(git ls-remote --tags origin "refs/tags/v$TAG_VERSION" 2>&1); then
+    echo "✘ 无法确认远端 tag 状态(网络/代理错误), 中止:"
+    printf '%s\n' "$remote_left"
+    exit 1
+  fi
+  if [ -n "$remote_left" ]; then
     echo "✘ 远端 tag v$TAG_VERSION 仍存在(删除未生效), 中止以免打出错位 tag"
     exit 1
   fi

@@ -26,11 +26,14 @@ fi
 BASE_TREE=$(gh api "repos/$REPO/commits/$BASE" --jq .commit.tree.sha)
 MSG=$(cat .git-commit-msg.txt 2>/dev/null || git log -1 --format=%B HEAD)
 
-# 私钥守卫(与 release.sh 同源): 应急通道不能绕过内容扫描 ——
-# 扫的是"将要推上去的提交范围"而非暂存区; 模式带类括号防本脚本自匹配
-if git diff --name-only "$BASE" HEAD | grep -iE '\.(keystore|jks|p12|mobileprovision|b64|p8|key|pfx|pem|ppk|gpg)$|(^|/)id_(rsa|ed25519|ecdsa)$|(^|/)\.netrc$' >/dev/null; then
-  echo "✘ 待推送提交含疑似私钥文件名, 拒绝 API 推送:" >&2
-  git diff --name-only "$BASE" HEAD | grep -iE '\.(keystore|jks|p12|mobileprovision|b64|p8|key|pfx|pem|ppk|gpg)$|(^|/)id_(rsa|ed25519|ecdsa)$|(^|/)\.netrc$' >&2
+# 私钥/凭据文件名守卫: 必须与 release.sh 的 KEY_NAME_RE 完全同源 —— 旧版本少拦
+# .env / key.properties / id_dsa / .cer|.der|.p7b|.p7c|.jceks|.bks, github 443 不通走
+# 应急通道时这些文件会被直接推上公开仓库(审查 F6)。
+# 两边都用 grep -E 语法, 直接复制 release.sh 的模式串, 改一处必须同步另一处。
+KEY_NAME_RE='\.(keystore|jks|p12|mobileprovision|b64|p8|key|cer|der|pfx|pem|ppk|gpg|jceks|bks|p7b|p7c)$|(^|/)\.env($|\.)|(^|/)key\.properties$|(^|/)keystore\.properties$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.netrc$|(^|/)\.npmrc$|(^|/)credentials$'
+if git diff --name-only "$BASE" HEAD | grep -iE "$KEY_NAME_RE" >/dev/null; then
+  echo "✘ 待推送提交含疑似私钥/凭据文件名, 拒绝 API 推送:" >&2
+  git diff --name-only "$BASE" HEAD | grep -iE "$KEY_NAME_RE" >&2
   exit 1
 fi
 # 内容扫描只看"本范围改动过的文件": BASE 已存在的历史内容不追溯, 但

@@ -14,7 +14,8 @@
 - `src-tauri/dmg-assets/background.png`：自定义 DMG 安装窗背景（含箭头、猫插画与说明文字）。
 - `src-tauri/dmg-assets/doc-icon*.png` / `doc-icon.icns`：帮助文档问号图标；形状参考 Material Icons `help`（Apache License 2.0），由项目重新着色/描摹。
 - `src-tauri/dmg-assets/volume-icon.icns`：DMG 卷图标。
-- `src-tauri/dmg-assets/应用程序打不开怎么办.doc`：安装帮助文档正文。
+- `src-tauri/dmg-assets/应用程序打不开怎么办.rtf`：安装帮助文档正文（随 DMG 分发的版本，TextEdit 原生打开）。
+- `src-tauri/dmg-assets/应用程序打不开怎么办.doc`：帮助文档的可编辑源文件（不随 DMG 分发）。
 - `src-tauri/dmg-assets/damaged-help.html`：帮助文档的 HTML 源稿。
 - 安装窗美术为项目品牌资产，不属于 MIT 代码许可。
 
