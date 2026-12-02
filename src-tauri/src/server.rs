@@ -9190,8 +9190,8 @@ fn copy_file_blocking(name: String) -> serde_json::Value {
     let Some(p) = path.to_str().map(str::to_owned) else {
         return serde_json::json!({ "ok": false, "error": "路径不是有效的 UTF-8" });
     };
-    // 移动端没有系统剪贴板文件复制能力(下面直接返回 Unsupported), 仅消除未用警告
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    // 移动端/Linux 没有系统剪贴板文件复制能力(下面直接返回 Unsupported), 仅消除未用警告
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = &p;
     // Windows canonicalize 返回 \\?\verbatim 形态, 资源管理器 CF_HDROP 粘贴对
     // verbatim 路径兼容性差(可能粘出无效项) —— 校验已由 canonical 完成, 这里只剥展示形态
