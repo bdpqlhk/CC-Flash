@@ -409,7 +409,8 @@ async function submitPin() {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   try {
-    const r = await fetch(apiBase.value + API.info + "?pin=" + encodeURIComponent(p), { signal: ctl.signal, cache: "no-store" });
+    // 配对码走请求头而不是 ?pin= 查询串: URL 会进浏览器历史/中间代理日志, 与其余 API 的 X-Access-Pin 口径一致(审查 P3)
+    const r = await fetch(apiBase.value + API.info, { signal: ctl.signal, cache: "no-store", headers: { "X-Access-Pin": p } });
     if (r.ok) {
       accessPin.value = p;
       try { localStorage.setItem(LS.pin, p); } catch (e) {}
@@ -618,6 +619,11 @@ const sendTarget = computed({         // 兼容既有单目标逻辑: 返回第�
 function isPeerSelected(p) { return !!p && sendTargets.value.some((t) => t.id === p.id); }
 function pickPeer(p) {
   if (!p) { selectSendTarget(null); return; }
+  // 确认制: 能听到宣告但回拨连不上的设备不允许选为发送目标, 直接说清原因
+  if (p.reachable === false && !p.busy) {
+    showToast(`${p.nickname || p.ip} 可被发现但无法连接（对方防火墙 / 安全模式 / 单向网络过滤），请到「故障诊断」查看详情`, "error", { ms: 4200 });
+    return;
+  }
   if (!multiSelectMode.value) { selectSendTarget(p); return; }
   // 多选: 已选则取消, 未选则追加; 不关闭设备面板, 便于连续勾选
   const exists = isPeerSelected(p);
@@ -1078,6 +1084,10 @@ function onMqChange(e) {
 }
 if (typeof mq.addEventListener === "function") mq.addEventListener("change", onMqChange);
 else if (typeof mq.addListener === "function") mq.addListener(onMqChange);
+onUnmounted(() => {
+  if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", onMqChange);
+  else if (typeof mq.removeListener === "function") mq.removeListener("change", onMqChange);
+});
 function scrollChats() {
   const el = chatBox.value;
   if (!el) return;
@@ -2113,10 +2123,10 @@ function fmtSize(b) {
 }
 /* 具体时间(月-日 时:分, 跨年补年份), 聊天与文件共用同一格式 —— 各端展示统一;
    不再用"刚刚/几分钟前": 相对时间在多端同时查看时容易误读, 也无法直接定位消息 */
-function fmtTime(ts) {
+function fmtTime(ts, withSec = false) {
   const d = new Date(ts * 1000);
   const p = (n) => String(n).padStart(2, "0");
-  const md = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const md = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}${withSec ? ":" + p(d.getSeconds()) : ""}`;
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}-${md}`;
 }
 
@@ -2255,6 +2265,7 @@ async function loadFiles(manual = false) {
         // 上传响应可能晚于 WS 广播: 同名自动改名的 final 名这时还没回写本机队列,
         // 1.5s 后按最新队列复核, 避免自己的文件在时间线里再出现一张"远端"卡片
         setTimeout(() => {
+          if (epoch !== sessionEpoch) return;   // 期间重启本机服务/重连: 旧会话的 added 不得写进新会话
           const self = new Set(uploads.value.map(u => uploadName(u)).filter(Boolean));
           // 复核时以"当前列表"为准: 1.5s 内文件可能已被删除, 不能再补一张 404 卡片
           const current = new Set(allFiles.value.map(f => f.name));
@@ -2330,7 +2341,9 @@ async function shareFile(name) {
   // 浏览器端优先 shareUrl(与二维码同源), 但首次状态刷新前 lanIp 还是占位 "--" ——
   // 此时必须回落 location.origin, 否则复制出 http://--:0 无效地址
   const base = isDesktop
-    ? `http://${formatHost(lanIp.value)}:${port.value}`
+    // 移动壳冷启动 lanIp 可能还是占位 "--"(running 与 lanIp 虽同步赋值, 仍防御性对齐 copyUrl 的守卫):
+    // 此时回落本机 apiBase(127.0.0.1)至少不会复制出 http://-- 这种无效地址
+    ? (lanIp.value === "--" ? apiBase.value : `http://${formatHost(lanIp.value)}:${port.value}`)
     : (lanIp.value === "--" ? location.origin : shareUrl.value);
   // 未开 pin → 票据无用, 完全同步复制(点击手势内, 激活不丢)。
   // 开 pin → 优先吃 pointerover 预取的缓存(同样同步); 冷点才 await 兜底
@@ -2832,7 +2845,7 @@ const chooserPins = new WeakMap();
 const dialogRevision = ref(0), roomRevision = ref(0), viewRevision = ref(0);
 function peerAvailable(p) {
   const live = peers.value.find(peer => peer.id === p.id);
-  return !!live && endpointKey(live) === endpointKey(p) && live.online !== false && peerState(live) !== "away";
+  return !!live && endpointKey(live) === endpointKey(p) && live.online !== false && live.reachable !== false && peerState(live) !== "away";
 }
 function routeState(kind) {
   return {
@@ -3244,10 +3257,15 @@ function startUpload(file, id, name, stat) {
           // 配对码是独立保留功能: 401/429 唤起弹框并清掉旧码(否则队列里每个文件
           // 都会继续带错码计数, 把本机 IP 越锁越死); 失败文案与 1.1.2 逐字一致。
           // 例外: 服务端上传并发闸门也返回 429, 不能把合法 PIN 当成错码清掉。
-          const busy = xhr.status === 429 && /并发/.test(xhr.responseText || "");
+          // 与 apiFetch 统一: 429 是否"配对锁定"看服务端 JSON 的 pinRequired, 不靠响应文案(文案一改就误判成错码清掉正确 PIN)
+          let xhrPinRequired = xhr.status === 401;
+          if (xhr.status === 429) {
+            try { const d = JSON.parse(xhr.responseText || "{}"); xhrPinRequired = d.pinRequired === true; } catch (_) { xhrPinRequired = true; }
+          }
+          const busy = xhr.status === 429 && !xhrPinRequired;
           // 与 apiFetch 的代际保护一致: 配对成功后, 旧的在途请求迟到 401
           // 不能把刚保存的新码清掉(否则立刻又弹配对框并自锁)
-          if ((xhr.status === 401 || (xhr.status === 429 && !busy)) && accessPin.value === sentPin) {
+          if (xhrPinRequired && accessPin.value === sentPin) {
             dropAccessPin();
             needPin.value = true;
           }
@@ -3524,7 +3542,7 @@ function chatHtml(m) {
   // id + timestamp + 引用摘要: 原消息被删除后服务端会清空 quote，
   // 只用 id:timestamp 会让被删正文继续显示在引用气泡里(删除语义被缓存绕过)。
   const qk = m.quote
-    ? `${m.quote.id}:${m.quote.nickname.length}:${m.quote.message.length}:${m.quote.external ? 1 : 0}`
+    ? `${m.quote.id}:${String(m.quote.nickname || "").length}:${String(m.quote.message || "").length}:${m.quote.external ? 1 : 0}`
     : "0";
   const key = `${m.id}:${m.timestamp}:${qk}`;
   let h = chatHtmlCache.get(key);
@@ -3740,6 +3758,8 @@ function peerRssi(p) {
 function peerState(p) {
   if (!p) return "away";
   if (p.busy) return "busy";
+  // 确认制: 服务端回拨过对方 HTTP 服务且失败 → 能听到但连不上, 独立状态, 不混入"离线"
+  if (p.reachable === false && p.online !== false) return "unreachable";
   // 服务端已经按自己的单调接收时间给出 online，前端不再用浏览器时钟推算。
   if (typeof p.online === "boolean") return p.online ? "online" : "away";
   const ago = Math.max(0, Date.now() / 1000 - (Number(p.last_seen) || 0));
@@ -3756,32 +3776,104 @@ const showNetworkSettingsButton = computed(() => isMacDesktop.value || isWinDesk
 const diagnosticsOpen = ref(false);
 const probeIp = ref("");
 const probeSending = ref(false);
-function openDiagnostics() { diagnosticsOpen.value = true; }
+/* 发现日志(服务端环形缓冲, 随 /api/devices 下发) + 地址簿: 诊断弹窗用 */
+const discoveryLog = ref([]);
+const diagLogOpen = ref(false);
+const favoriteAddrs = ref([]);
+const favBusy = ref(false);
+function openDiagnostics() {
+  diagnosticsOpen.value = true;
+  refreshPeers().then(loadFavoriteAddrs).catch(() => {});
+}
 function closeDiagnostics() { diagnosticsOpen.value = false; }
 function diagGoService() { diagnosticsOpen.value = false; setView(isRealDesktop ? "service" : "settings"); }
 function diagOpenQr() { diagnosticsOpen.value = false; openQr(); }
 function diagManualSend() { diagnosticsOpen.value = false; openManualSend(); }
-/* 手动单播探测: 多播/广播被交换机或防火墙拦截时的兜底 */
+/* 手动单播探测: 多播/广播被交换机或防火墙拦截时的兜底。
+   支持 "#251" 短代码: 服务端对本机每个 /24 前缀拼上末段数字各发一次, 同子网输入 2-3 位即可。 */
 async function probePeerByIp() {
   const ip = String(probeIp.value || "").trim().replace(/^\[|\]$/g, "");
   if (!ip || probeSending.value) return;
-  if (!isLanHost(ip)) { showToast("请输入局域网 IP（如 192.168.1.8）", "error"); return; }
+  const code = ip.match(/^#?(\d{1,3})$/);
   probeSending.value = true;
   try {
-    const r = await apiFetch(apiBase.value + "/api/discovery/probe", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip }),
-    });
+    let r;
+    if (code && ip.startsWith("#")) {
+      r = await apiFetch(apiBase.value + "/api/discovery/probe", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code[1] }),
+      });
+    } else {
+      if (!isLanHost(ip)) { showToast("请输入局域网 IP（如 192.168.1.8）或 #短代码", "error"); return; }
+      r = await apiFetch(apiBase.value + "/api/discovery/probe", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
+      });
+    }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) { showToast(d.error || "探测失败", "error"); return; }
-    showToast(`已向 ${ip} 发送探测，等待对方回包`);
+    showToast(code && ip.startsWith("#") ? `已探测 ${d.targets?.length || 0} 个候选地址，等待回包` : `已向 ${ip} 发送探测，等待对方回包`);
     setTimeout(() => refreshPeers(), 900);
   } catch (e) {
     showToast("探测失败，请检查网络", "error");
   } finally {
     probeSending.value = false;
   }
+}
+/* 地址簿: 把对方 ip[:端口] 永久加入服务端单播探测目标, 跨子网/组播被过滤时也能自动出现 */
+/* 地址簿条目解析复用手动发送的 parseManualTarget: 同一套 [v6]:port / %25 / 局域网校验 */
+function parseFavAddr(raw) {
+  const t = parseManualTarget(raw);
+  return t && t.port >= 1024 ? { ip: t.ip, port: t.port } : null;
+}
+async function addFavoriteAddr(raw, nickname) {
+  const a = parseFavAddr(raw ?? probeIp.value);
+  if (!a) { showToast("请输入局域网 IP 或 IP:端口（短代码请先探测出设备后再收藏）", "error"); return false; }
+  if (favBusy.value) return false;
+  favBusy.value = true;
+  try {
+    const r = await apiFetch(apiBase.value + "/api/control/favorites", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: a.ip, port: a.port, nickname: nickname || "" }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { showToast(d.error || "添加失败", "error"); return false; }
+    showToast(d.added ? `已加入地址簿：${a.ip}:${a.port}，之后会自动探测` : "地址簿条目已更新", "success");
+    await loadFavoriteAddrs();
+    setTimeout(() => refreshPeers(), 600);
+    return true;
+  } catch (e) {
+    showToast("添加失败，请检查服务状态", "error");
+    return false;
+  } finally {
+    favBusy.value = false;
+  }
+}
+async function loadFavoriteAddrs() {
+  if (!isDesktop || !apiBase.value) return;
+  try {
+    const r = await apiFetch(apiBase.value + "/api/control/favorites", { cache: "no-store" }, 5000);
+    const d = r.ok ? await r.json().catch(() => ({})) : {};
+    favoriteAddrs.value = Array.isArray(d.favorites) ? d.favorites : [];
+  } catch (e) { /* 静默: 诊断弹窗拉不到地址簿不影响主流程 */ }
+}
+async function removeFavoriteAddr(ip) {
+  if (favBusy.value) return;
+  favBusy.value = true;
+  try {
+    const r = await apiFetch(apiBase.value + "/api/control/favorites/remove", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
+    });
+    if (r.ok) showToast("已从地址簿移除", "success");
+    await loadFavoriteAddrs();
+  } catch (e) {
+    showToast("移除失败", "error");
+  } finally {
+    favBusy.value = false;
+  }
+}
+/* 收藏已发现设备 = 置顶 + 写入地址簿(下次跨子网也能自动探测到) */
+async function favPeerToAddrBook(p) {
+  if (!p || !p.ip) return;
+  await addFavoriteAddr(`${p.ip.includes(":") ? `[${p.ip}]` : p.ip}:${p.port || port.value}`, p.nickname || "");
 }
 async function openNetworkSettings() {
   if (!showNetworkSettingsButton.value) return;
@@ -3802,7 +3894,13 @@ function toggleFavPeer(e, p) {
   if (s.has(p.id)) s.delete(p.id); else s.add(p.id);
   peerFavs.value = s;
   try { localStorage.setItem(PEER_FAVS_KEY, JSON.stringify([...s])); } catch (e) {}
-  showToast(s.has(p.id) ? "已收藏设备" : "已取消收藏");
+  // 收藏 = 置顶 + 写入服务端地址簿(参考 LocalSend Favorites): 对方换到别的子网、
+  // 组播被过滤时仍会被单播探测到; 取消收藏只影响置顶, 地址簿在诊断弹窗里单独管理。
+  if (s.has(p.id) && isDesktop && apiBase.value) {
+    favPeerToAddrBook(p).catch(() => {});
+  } else {
+    showToast(s.has(p.id) ? "已收藏设备" : "已取消收藏");
+  }
 }
 /* 附近设备只可能是局域网地址: 拒绝把 UDP 伪造包指向公网(文件外带) */
 function isLanHost(ip) {
@@ -4207,6 +4305,7 @@ async function refreshPeers() {
     if (epoch !== sessionEpoch || seq !== peersSeq) return;
     peers.value = Array.isArray(d.devices) ? d.devices : [];
     if (d.discovery && typeof d.discovery === "object") discoveryInfo.value = d.discovery;
+    if (Array.isArray(d.log)) discoveryLog.value = d.log;
   } catch (e) {
   } finally {
     if (seq === peersSeq) peersRefreshing.value = false;
@@ -4430,7 +4529,8 @@ async function submitManualSend() {
     if (!sendDialogTarget.value) {
       try {
         const resolved = await freshDestination(p, ctl.signal, true);
-        if (ctl.signal.aborted || !manualSendOpen.value || endpointKey(p) !== endpointKey(parseManualTarget(manualAddr.value))) return;
+        const cur = parseManualTarget(manualAddr.value);
+        if (ctl.signal.aborted || !manualSendOpen.value || !cur || endpointKey(p) !== endpointKey(cur)) return;
         sendDialogTarget.value = p = resolved;
       } catch (_) { showToast(identityError, "error"); return; }
     }
@@ -4499,6 +4599,7 @@ function peerPlatformKind(p) {
 function peerStatusText(p) {
   if (!p) return "";
   if (p.busy) return "忙碌中";
+  if (p.reachable === false && p.online !== false) return "无法连接 · 看诊断";
   if (p.online === true) return "在线 · 可发送";
   // 验收规范: 时间显示具体"月日时分", 不用"xx 分钟前"等相对时间
   const ts = Number(p.last_seen) || 0;
@@ -4671,7 +4772,8 @@ async function loadSharedClip() {
   }
 }
 /* 只同步文本: 本机服务共享槽 <-> 本机系统剪贴板; 电脑 App 与手机 App 之间不自动转发。
-   App 壳的自动同步由 CC设置 的开关控制(默认关闭); 浏览器只在聊天输入框粘贴时回传。 */
+   App 壳的自动同步由 CC设置 的开关控制(默认关闭)。浏览器端没有开关 UI, 剪贴板同步
+   始终为关 —— 粘贴只填充输入框, 不回传(隐私保守默认, 2026-12-02 深查对齐注释)。 */
 async function publishSharedClip(text, silent = false) {
   // 所有发布入口的统一闸门: 自动同步关闭时, 右键粘贴/＋粘贴/内联粘贴都只能
   // 填输入框, 不能把用户未发送的剪贴板内容写进局域网共享槽。
@@ -4890,8 +4992,8 @@ function avatarFor(nick) {
 function cleanDeviceModel(raw) {
   let m = String(raw || "").replace(/\s+Build\/.*$/i, "").replace(/\s+wv$/i, "").trim();
   if (!m || /^(K|wv|Mobile|Tablet|Android|Linux)$/i.test(m)) return "";
-  // 服务端昵称上限 20 字; 给 "-1234" 后缀留 5 字, 否则对端只看到被截断的型号
-  return clampChars(m, 15);
+  // 服务端昵称上限 20 字; 给 "-A" 后缀留 2 字, 否则对端只看到被截断的型号
+  return clampChars(m, 18);
 }
 function uaAndroidModel() {
   const ua = navigator.userAgent;
@@ -4924,10 +5026,19 @@ function autoNickBase(model) {
   else if (/Safari\//.test(ua) && !/Chrome/.test(ua)) br = " Safari";
   return `${os}${br}`;
 }
+/* 自动昵称后缀: 单个大写字母 A-Z (旧版是 4 位数字, 首次启动一次性迁移) */
+function randomNickSuffix() {
+  return String.fromCharCode(65 + Math.floor(Math.random() * 26));
+}
 const autoNick = ref((() => {
   try {
+    const stored = localStorage.getItem(LS.nickAuto) || "";
+    // 非旧版数字后缀的自动昵称保持不变; 旧版顺带按更长的设备名上限重新生成
+    if (stored && !/-\d{4}$/.test(stored)) return stored;
     const nativeName = nativeDeviceName();
-    return localStorage.getItem(LS.nickAuto) || `${autoNickBase(nativeName || uaAndroidModel())}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const next = `${autoNickBase(nativeName || uaAndroidModel())}-${randomNickSuffix()}`;
+    localStorage.setItem(LS.nickAuto, next);
+    return next;
   } catch (e) { return cfg.value.defaultNick; }
 })());
 try {
@@ -4940,7 +5051,7 @@ try {
     const m = cleanDeviceModel(model);
     if (!m) return;
     const old = autoNick.value;
-    const suffix = (old.match(/-(\d{4})$/) || [])[1] || String(Math.floor(1000 + Math.random() * 9000));
+    const suffix = (old.match(/-([A-Z])$/) || [])[1] || randomNickSuffix();
     const next = `${m}-${suffix}`;
     if (next === old) return;
     autoNick.value = next;
@@ -5179,6 +5290,12 @@ async function loadChat() {
 }
 /* 回车发送需豁免输入法组字: 中文 IME 组字期间的 Enter 是"确认候选词",
    isComposing/keyCode 229 时不得触发发送 —— 否则把未上屏的拼音串当消息发出去 */
+/* IME 组字期的 Enter 是"选词"不是"提交": 所有单行输入框的 Enter 提交都走这里,
+   否则中文用户按回车确认候选词会直接提交半截拼音并关闭弹框(审查 P1-1) */
+function onEnterKey(e, fn) {
+  if (e.isComposing || e.keyCode === 229) return;
+  fn();
+}
 function onChatEnter(e) {
   if (e.isComposing || e.keyCode === 229) return;
   // 触屏: 回车换行(点发送按钮提交); 桌面: 回车发送, Shift+回车换行
@@ -5785,7 +5902,7 @@ onMounted(() => {
       listen("app-toast", (ev) => {
         const d = ev.payload || {};
         if (d.message) showToast(d.message, d.type === "error" ? "error" : "success");
-      }).then((un) => { appToastUnlisten = un; }).catch(() => {});
+      }).then((un) => { if (setupDisposed) un(); else appToastUnlisten = un; }).catch(() => {});
     } catch (e) {}
   }
   if (PREVIEW_MOBILE) {
@@ -5956,7 +6073,7 @@ onMounted(() => {
       if (isNarrow.value) fileSheetOpen.value = false; else drawerCollapsed.value = true;
       return;
     }
-    if (needPin.value) { needPin.value = false; return; }
+    if (needPin.value) { snoozePin(); return; }   // 与遮罩点击同语义: 60s 内不再自动弹出, 否则 Esc 等于关不掉
     if (qrShow.value) { qrShow.value = false; return; }
     if (showDel.value) { closeDel(); return; }
     if (nickOpen.value) { nickOpen.value = false; return; }
@@ -5988,7 +6105,7 @@ onMounted(() => {
   }
   // App 壳双向剪贴板: 状态就绪后启动; 卸载/隐藏时清理
   if (!isQrPetWindow && isDesktop) {
-    setTimeout(() => { if (running.value) initClipboardSync(); }, 1200);
+    setTimeout(() => { if (!setupDisposed && running.value) initClipboardSync(); }, 1200);
     const onClipVisibility = () => {
       if (document.visibilityState !== "visible") return;
       // 隐藏期间复制的内容不补发(安全基线), 只同步可见期间的新变化;
@@ -6700,7 +6817,7 @@ async function refreshStatus() {
               </button>
             </div>
             <div class="tx-devices-list">
-              <div v-for="p in peersSorted" :key="p.id" class="tx-device" :class="{ on: isPeerSelected(p), busy: p.busy, multi: multiSelectMode }">
+              <div v-for="p in peersSorted" :key="p.id" class="tx-device" :class="{ on: isPeerSelected(p), busy: p.busy, multi: multiSelectMode, unreachable: peerState(p) === 'unreachable' }">
                 <button class="tx-device-pick" :title="'发送到 ' + (p.nickname || '设备')"
                         :aria-pressed="multiSelectMode ? isPeerSelected(p) : undefined" @click="pickPeer(p)">
                   <template v-if="mobileTabbed">
@@ -6814,7 +6931,7 @@ async function refreshStatus() {
                 </button>
                 <!-- 桌面壳宽屏的菜单已无剩余项, 不渲染「⋯」; 窄屏仍有「服务中心」入口 -->
                 <button v-if="!isRealDesktop || isNarrow" class="tx-hbtn icon" title="更多" aria-haspopup="true" :aria-expanded="moreOpen ? 'true' : 'false'" @click.stop="toggleMore">⋯</button>
-                <span class="tx-me" :title="'昵称：' + curNick" @click="openNick">{{ avatarFor(curNick) }}</span>
+                <span class="tx-me" :title="'昵称：' + curNick" role="button" tabindex="0" aria-label="修改昵称" @click="openNick" @keydown.enter.prevent="openNick" @keydown.space.prevent="openNick">{{ avatarFor(curNick) }}</span>
               </div>
               <div v-if="moreOpen" class="tx-more" @click.stop>
                 <button v-if="mobileShell" @click="openNick(); moreOpen = false">修改昵称</button>
@@ -6954,7 +7071,7 @@ async function refreshStatus() {
                   <div class="tx-file-col">
                     <div class="tx-name"><span class="nm">{{ curNick }}</span><span class="tm">{{ fmtTime(it.ts) }}</span></div>
                     <div class="tx-groupcard">
-                      <div class="tx-group-head" @click="toggleGroup(it.batch)">
+                      <div class="tx-group-head" role="button" tabindex="0" :aria-expanded="!!expandedGroups[it.batch]" @click="toggleGroup(it.batch)" @keydown.enter.prevent="toggleGroup(it.batch)" @keydown.space.prevent="toggleGroup(it.batch)">
                         <span class="tx-gicon" :class="'tone-' + fileTone(it.items[0] && it.items[0].name)">{{ iconFor(it.items[0] && it.items[0].name) }}</span>
                         <span class="tx-gtitle">
                           <b>{{ it.items.length }} 个文件</b>
@@ -7659,14 +7776,23 @@ async function refreshStatus() {
         <div class="diag-item">
           <span class="diag-no">3</span>
           <div class="diag-body">
-            <b>企业 Wi-Fi 过滤多播</b>
-            <p>如网络禁止多播/广播，可对对方 IP 发一次单播探测。手动发送也需要先发现在线设备，并校验接收方身份。</p>
+            <b>企业 Wi-Fi 过滤多播 / 不同网段</b>
+            <p>如网络禁止多播/广播，可对对方 IP 发一次单播探测；同网段设备也可直接输 <code>#短代码</code>（对方 IP 最后一段，如 #251）。把常用设备加入地址簿后，每次都会自动探测，换网段也能找到。</p>
             <div class="diag-probe">
-              <input v-model="probeIp" placeholder="对方 IP，如 192.168.1.8" inputmode="decimal"
-                     @keydown.enter.prevent="probePeerByIp" />
+              <input v-model="probeIp" placeholder="对方 IP（192.168.1.8）或 #251" inputmode="decimal"
+                     @keydown.enter.prevent="onEnterKey($event, probePeerByIp)" />
               <button class="diag-act" :disabled="probeSending || !running" @click="probePeerByIp">{{ probeSending ? "探测中…" : "单播探测" }}</button>
             </div>
-            <button class="diag-act" @click="diagManualSend">手动发送</button>
+            <div class="diag-probe">
+              <button class="diag-act" :disabled="favBusy" @click="addFavoriteAddr()" title="把输入的 IP:端口 加入地址簿，之后自动单播探测">加入地址簿</button>
+              <button class="diag-act" @click="diagManualSend">手动发送</button>
+            </div>
+            <ul v-if="favoriteAddrs.length" class="diag-favlist" aria-label="地址簿">
+              <li v-for="f in favoriteAddrs" :key="f.ip">
+                <span>{{ f.nickname || f.ip }}<small v-if="f.nickname"> · {{ f.ip }}</small><small> :{{ f.port }}</small></span>
+                <button class="diag-favx" title="从地址簿移除" aria-label="移除" @click="removeFavoriteAddr(f.ip)">×</button>
+              </li>
+            </ul>
           </div>
         </div>
         <div class="diag-item">
@@ -7691,6 +7817,24 @@ async function refreshStatus() {
             <p>确认另一台设备打开了 CC Flash（桌面端或手机 App），并且没有停在本机安全模式。</p>
           </div>
         </div>
+        <div class="diag-item diag-logitem">
+          <span class="diag-no">6</span>
+          <div class="diag-body">
+            <button class="diag-logtoggle" :aria-expanded="diagLogOpen ? 'true' : 'false'" @click="diagLogOpen = !diagLogOpen">
+              <b>发现日志</b><small>{{ discoveryLog.length }} 条</small>
+              <svg :class="{ open: diagLogOpen }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <p>按时间记录首次发现、地址变化、回拨结果与网段扫描，能直接看到"听得到但连不上"是哪一步。</p>
+            <ol v-if="diagLogOpen" class="diag-log" aria-label="发现日志">
+              <li v-for="(l, i) in discoveryLog" :key="i" :class="'k-' + l.kind">
+                <time>{{ fmtTime(l.ts, true).slice(-8) }}</time>
+                <em>{{ { discover: "发现", move: "换址", reachable: "可达", unreachable: "不可达", scan: "扫描", probe: "探测", refresh: "刷新", favorite: "地址簿" }[l.kind] || l.kind }}</em>
+                <span>{{ l.alias ? l.alias + " " : "" }}<i v-if="l.ip">{{ l.ip }}</i> {{ l.msg }}</span>
+              </li>
+              <li v-if="!discoveryLog.length" class="k-empty">暂无记录</li>
+            </ol>
+          </div>
+        </div>
       </div>
       <div class="diag-actions">
         <button class="btn btn-ghost" @click="closeDiagnostics">关闭</button>
@@ -7713,7 +7857,7 @@ async function refreshStatus() {
       </header>
       <div v-if="!sendDialogTarget" class="send-dialog-addr">
         <input class="send-dialog-addr-input" v-model="manualAddr" placeholder="IP 或 IP:端口，例如 10.161.118.123"
-               autocomplete="off" spellcheck="false" @keydown.enter.prevent="submitManualSend" />
+               autocomplete="off" spellcheck="false" @keydown.enter.prevent="onEnterKey($event, submitManualSend)" />
       </div>
       <div v-else class="send-dialog-addr">
         <button class="btn btn-ghost" :disabled="manualSending" @click="discardManualDraft">清空草稿并更换设备</button>
@@ -7801,7 +7945,7 @@ async function refreshStatus() {
       <h4>设置昵称</h4>
       <p style="font-size:12.5px;color:var(--text2)">昵称会显示在消息与文件卡片旁，自动记住。</p>
       <input class="svc-input" v-model="nickDraft" :placeholder="cfg.defaultNick" :maxlength="cfg.nickMax"
-             style="width:100%;box-sizing:border-box;text-align:center" @keydown.enter.prevent="saveNickAndClose" />
+             style="width:100%;box-sizing:border-box;text-align:center" @keydown.enter.prevent="onEnterKey($event, saveNickAndClose)" />
       <div class="dialog-actions" style="margin-top:14px">
         <button class="btn btn-ghost" @click="nickOpen = false">取消</button>
         <button class="btn btn-primary" @click="saveNickAndClose">保存</button>

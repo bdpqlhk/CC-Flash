@@ -525,7 +525,7 @@ a { color: inherit; text-decoration: none; }
             <div class="card">
                 <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg></div>
                 <h3>周边设备</h3>
-                <p>桌面「消息发送」左侧就是周边设备栏：本机共享 + 附近设备 + 刷新，点一台设备即选中发送目标，输入栏切换为直发，时间线追加本机回执。手机 App 收成「发送 / 设备 / 文件 / 设置」四页，底部「设备」页（雷达 + 设备清单 + 手动发送）。点设备或手动发送都会打开统一发送面板（文件 / 文件夹 / 文本 / 剪贴板），拖入即选。浏览器保持原聊天室单页，不做发现、不加标签。</p>
+                <p>桌面「消息发送」左侧就是周边设备栏：本机共享 + 附近设备 + 刷新，点一台设备即选中发送目标，输入栏切换为直发，时间线追加本机回执。手机 App 收成「发送 / 设备 / 文件 / 设置」四页，底部「设备」页（雷达 + 设备清单 + 手动发送）。点设备或手动发送都会打开统一发送面板（文件 / 文件夹 / 文本 / 剪贴板），拖入即选。跨网段自动扫描、收藏即入地址簿持续探测；能听到但连不上的设备标为「无法连接」并拦截误发，故障诊断里有按设备的发现日志。浏览器保持原聊天室单页，不做发现、不加标签。</p>
                 <div class="tags"><span class="tag">设备即目标</span><span class="tag">直发回执</span><span class="tag">浏览器零打扰</span></div>
             </div>
             <div class="card">
@@ -570,7 +570,7 @@ a { color: inherit; text-decoration: none; }
             <div class="pt">
                 <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
                 <h3>数据只在局域网</h3>
-                <p>HTTP 服务只监听你的电脑，文件与消息在局域网内直达 —— 不上云、无账号体系、不经过任何第三方服务器，断外网照样用。可选 6 位访问令牌（指数退避防爆破、本机免输），分享链接为一次性票据，轮换令牌即全部作废。</p>
+                <p>HTTP 服务只监听你的电脑，文件与消息在局域网内直达 —— 不上云、无账号体系、不经过任何第三方服务器，断外网照样用。可选 6 位访问令牌（指数退避防爆破、本机免输），分享链接为一次性票据，轮换令牌即全部作废。设备发现带持久化身份绑定与来源配额；网段扫描只响应本机操作且有间隔；只有已绑定的设备才回拨验证，伪造宣告无法借本机探测内网。</p>
             </div>
             <div class="pt">
                 <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
@@ -641,11 +641,15 @@ a { color: inherit; text-decoration: none; }
             </div>
             <div class="faq-item">
                 <button class="faq-q" onclick="toggleFaq(this)">「附近设备」是什么？<span class="pm">+</span></button>
-                <div class="faq-a"><p>同一 Wi-Fi 下运行的 CC Flash 节点（电脑端、移动 App）会通过 UDP 多播/广播互相发现；桌面在「消息发送」左侧设备栏、手机 App 在底部「设备」页里选择目标，可直接投递消息或文件。投递内容会进入对方的公共聊天与共享目录，同网段设备可见，请勿发送敏感内容。纯浏览器页面没有监听端口，因此不会出现在可发送列表里。</p></div>
+                <div class="faq-a"><p>同一 Wi-Fi 下运行的 CC Flash 节点（电脑端、移动 App）会通过 UDP 多播/广播互相发现；桌面在「消息发送」左侧设备栏、手机 App 在底部「设备」页里选择目标，可直接投递消息或文件。投递内容会进入对方的公共聊天与共享目录，同网段设备可见，请勿发送敏感内容。纯浏览器页面没有监听端口，因此不会出现在可发送列表里。不同网段时 CC Flash 会自动扫描本机与历史设备所在网段；收藏设备会写入地址簿持续探测，换网段也能找到；能听到但连不上的设备标为「无法连接」，点它会直接说明原因。</p></div>
             </div>
             <div class="faq-item">
                 <button class="faq-q" onclick="toggleFaq(this)">手机 App 会把我的文件暴露到 Wi-Fi 吗？<span class="pm">+</span></button>
                 <div class="faq-a"><p>不会。移动 App 始终开放局域网并自动生成本机访问令牌，同网段设备需要配对码才能读写；CC设置不再提供「局域网访问」开关；移动端访问令牌可在设置页关闭（关闭前二次确认）。Android 会用前台服务通知保持传输不被系统冻结。</p></div>
+            </div>
+            <div class="faq-item">
+                <button class="faq-q" onclick="toggleFaq(this)">设备显示「无法连接」是什么意思？<span class="pm">+</span></button>
+                <div class="faq-a"><p>本机能听到对方的发现宣告，但主动连接它的服务失败了 —— 通常是对方开着防火墙、停在安全模式，或网络只允许单向通信。点该设备会直接说明原因，不会发起注定失败的发送；「故障诊断」里的发现日志能看到回拨失败的具体地址与时间。</p></div>
             </div>
         </div>
     </section>

@@ -50,7 +50,29 @@ try {
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
 } catch (e) {}
 
-createApp(App).mount("#app");
+const app = createApp(App);
+// 全局错误兜底: 组件生命周期/watcher 内的同步异常与未处理的 Promise 拒绝不再只落控制台 ——
+// 至少给用户一条可见提示, 并留一条可检索的痕迹(审查 P3)。不中断渲染, 也不做自动上报。
+let lastErrToast = 0;
+function reportRuntimeError(where, err) {
+  const msg = String((err && (err.message || err.reason)) || err || "未知错误").replace(/\s+/g, " ").slice(0, 120);
+  console.error("[ccflash]", where, err);
+  const now = Date.now();
+  if (now - lastErrToast < 3000) return;   // 同一故障风暴只提示一次
+  lastErrToast = now;
+  try {
+    const box = document.createElement("div");
+    box.setAttribute("role", "alert");
+    box.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;max-width:320px;padding:10px 14px;border-radius:8px;background:#2a2f3a;color:#fff;font:12px/1.5 -apple-system,'PingFang SC',sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35)";
+    box.textContent = "界面遇到一个问题，已跳过该操作：" + msg;
+    document.body.appendChild(box);
+    setTimeout(() => box.remove(), 5000);
+  } catch (e) {}
+}
+app.config.errorHandler = (err, _instance, info) => reportRuntimeError("vue:" + info, err);
+window.addEventListener("unhandledrejection", (ev) => reportRuntimeError("promise", ev.reason));
+window.addEventListener("error", (ev) => { if (ev.error) reportRuntimeError("window", ev.error); });
+app.mount("#app");
 
 // PWA 仅浏览器端注册: 桌面/移动壳已有原生 App, 不需要 Service Worker。
 // http://局域网IP 不是安全上下文, 浏览器会直接拒绝注册 —— 这是浏览器策略;

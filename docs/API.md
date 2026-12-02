@@ -31,9 +31,11 @@
 | POST | `/api/share-ticket` | 生成一次性分享链接 | `{name}`；10 分钟、绑定大小/ETag、下载即焚 |
 | POST | `/api/media-session` | 预览媒体短时令牌 | 绑定来源；缩略图/预览 |
 | POST | `/api/hello` | 设备自我介绍 | `{nickname?}`；局域网发现辅助 |
-| GET | `/api/devices` | 周边设备列表 | 仅桌面/移动壳发现 |
+| GET | `/api/devices` | 周边设备列表（每条含 `reachable` 回拨结果；响应另带 `discovery` 状态与 `log` 最近 50 条发现日志） | 仅桌面/移动壳发现 |
 | GET | `/api/receiver-check` | 接收端探测 | 发现/直发前检查 |
-| POST | `/api/discovery/probe` | 主动探测设备 | 局域网 |
+| POST | `/api/discovery/probe` | 主动探测设备：`{ip}` 单播探测指定地址 / `{code:"251"}` 短代码探测本机各 /24 前缀 / `{scan:true}` 三连发+网段扫描。**来源限制**：`code` 与 `scan:true` 只接受本机（回环）来源——非回环 `code` 返回 403「短代码探测仅限本机」，非回环 `scan:true` 静默降级为普通探测；手动扫描 5s 最小间隔 | 局域网（ip）/ 仅本机（code, scan） |
+| GET/POST | `/api/control/favorites` | 手动地址簿：列表 / 新增或更新 `{ip, port?, nickname?}` | 仅本机 |
+| POST | `/api/control/favorites/remove` | 移除地址簿条目 `{ip}` | 仅本机 |
 | GET | `/ws` | WebSocket | 聊天/文件/设备事件；`?pin=` 可选 |
 | GET | `/api/control/status` | 服务状态 | **仅回环** |
 | POST | `/api/control/start` | 启动服务 | **仅回环/壳命令** |

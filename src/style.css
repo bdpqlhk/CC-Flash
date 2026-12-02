@@ -2817,7 +2817,7 @@ button:focus-visible, [role="button"]:focus-visible {
 .tx-device.on { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 35%, var(--card-border)); }
 .tx-device-ava { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center; font-size: 15px; background: var(--card); border: 1px solid var(--card-border); }
 .tx-device-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.tx-device-info b { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-device-info b { font-size: 12px; line-height: 1.35; white-space: normal; overflow: hidden; word-break: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .tx-device-info small { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-device.busy .tx-device-info small { color: var(--warning); }
 .tx-device-fav { flex-shrink: 0; width: 24px; height: 24px; display: grid; place-items: center; color: var(--text3); font-size: 12px; border-radius: 6px; }
@@ -2905,6 +2905,13 @@ button:focus-visible, [role="button"]:focus-visible {
 .tx-device-dot.online { background: var(--success); animation: txDotBreathe 2s ease-in-out infinite; }
 .tx-device-dot.busy { background: var(--warning); }
 .tx-device-dot.away { background: var(--text3); }
+/* 确认制: 能听到宣告但回拨连不上 → 橙色空心, 与"在线/离线"一眼可分 */
+.tx-device-dot.unreachable { background: var(--panel); border-color: var(--warning); box-shadow: inset 0 0 0 2px var(--warning); }
+.tx-device-dot.unreachable { animation: none; }
+.tx-device.unreachable .tx-device-info small { color: var(--warning); }
+.tx-device.unreachable .tx-device-pick { cursor: not-allowed; }
+.tx-radar-dot.unreachable { border-color: var(--warning); background: var(--panel); box-shadow: 0 0 0 2px var(--warning-bg); }
+.tx-radar-dot.unreachable .tx-radar-ping { animation: none; }
 @keyframes txRadarSpin { to { transform: rotate(360deg); } }
 @keyframes txDotBreathe {
     0%, 100% { opacity: .55; box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 35%, transparent); }
@@ -2969,6 +2976,32 @@ button:focus-visible, [role="button"]:focus-visible {
 .diag-probe input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--card-border); background: var(--card); color: var(--text); font: inherit; font-size: 11px; outline: none; }
 .diag-probe input:focus { border-color: var(--accent); }
 .diag-probe .diag-act { margin-top: 0; white-space: nowrap; }
+.diag-body code { padding: 0 4px; border-radius: 4px; background: var(--accent-bg); color: var(--accent-text); font-size: 10px; }
+/* 地址簿列表: 紧凑单行, 右侧 × 移除 */
+.diag-favlist { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.diag-favlist li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 7px; border-radius: 6px; background: var(--card2); font-size: 10.5px; color: var(--text); }
+.diag-favlist li small { color: var(--text3); margin-left: 2px; }
+.diag-favlist li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-favx { flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%; border: none; background: transparent; color: var(--text3); font-size: 14px; line-height: 1; cursor: pointer; }
+.diag-favx:hover { background: var(--danger-bg); color: var(--danger); }
+/* 发现日志: 折叠区, 等宽时间, 按类型着色 */
+.diag-logtoggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: none; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.diag-logtoggle b { font-size: 12px; }
+.diag-logtoggle small { font-size: 10px; color: var(--text3); }
+.diag-logtoggle svg { transition: transform .15s; color: var(--text3); }
+.diag-logtoggle svg.open { transform: rotate(180deg); }
+.diag-log { list-style: none; margin: 6px 0 0; padding: 6px 8px; max-height: 160px; overflow-y: auto; border-radius: 6px; background: var(--card2); font-size: 10px; line-height: 1.7; }
+.diag-log li { display: grid; grid-template-columns: 50px 44px 1fr; gap: 6px; align-items: baseline; color: var(--text2); }
+.diag-log time { color: var(--text3); font-variant-numeric: tabular-nums; }
+.diag-log em { font-style: normal; font-weight: 700; color: var(--text3); }
+.diag-log li.k-discover em, .diag-log li.k-reachable em { color: var(--success); }
+.diag-log li.k-unreachable em, .diag-log li.k-move em { color: var(--warning); }
+.diag-log li.k-scan em, .diag-log li.k-probe em, .diag-log li.k-refresh em { color: var(--accent-text); }
+.diag-log li.k-favorite em { color: var(--danger); }
+.diag-log li span { min-width: 0; word-break: break-all; }
+.diag-log li i { font-style: normal; color: var(--text3); }
+.diag-log li.k-empty { display: block; color: var(--text3); text-align: center; }
+@media (prefers-reduced-motion: reduce) { .diag-logtoggle svg { transition: none; } }
 .diag-actions { display: flex; gap: 10px; margin-top: 0; padding: 12px 20px 20px; border-top: 1px solid var(--card-border); flex: 0 0 auto; }
 .diag-actions .btn { flex: 1; min-height: 38px; justify-content: center; }
 
@@ -4169,16 +4202,19 @@ html[data-android-browser="1"] .tx-head {
 .shell.has-mobile-tabs .m-dev-st { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex-shrink: 0; }
 .shell.has-mobile-tabs .m-dev-st.online { background: var(--accent); }
 .shell.has-mobile-tabs .m-dev-st.busy { background: var(--warning); }
+.shell.has-mobile-tabs .m-dev-st.unreachable { background: var(--panel); box-shadow: 0 0 0 1.5px var(--warning); }
 .shell.has-mobile-tabs .m-dev-st.away { background: var(--text3); }
 .shell.has-mobile-tabs .m-dev-nm { flex: 1; min-width: 0; }
 .shell.has-mobile-tabs .m-dev-nm b {
-    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     font: 14px/1.4 var(--mono);
     letter-spacing: .01em;
     color: var(--text);
-    white-space: nowrap;
+    white-space: normal;
     overflow: hidden;
-    text-overflow: ellipsis;
+    word-break: break-word;
 }
 .shell.has-mobile-tabs .m-dev-nm small {
     display: block;

@@ -48,7 +48,7 @@ CC Flash runs the transfer service on the user's own device and uses the browser
 
 - Product name: CC Flash.
 - Domain: `ccflash.io`.
-- Existing icon: transparent amber-gold circular transfer mark — two opposing arrows with a lightning bolt and Wi-Fi arcs — in `public/logo.png`.
+- Existing icon: transparent amber-gold circular transfer mark — two opposing arrows with a lightning bolt and Wi-Fi arcs — in `public/logo-v20261130.png`.
 - Existing product world: a local signal station with graphite surfaces, amber status accents, mint online states, and monospaced operational labels.
 - Voice: direct, light, and credible. Prefer concrete product behavior over superlatives.
 

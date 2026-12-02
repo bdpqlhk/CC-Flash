@@ -82,6 +82,23 @@ mod server;
 
 /// Windows 下载落盘文件名消毒: 保留设备名/盘符/尾点空格/控制字符都会导致
 /// 写入设备、写到 CWD 或失败但 Finished success=true。
+/// 按字节上限截断文件名并尽量保留扩展名: 不切在 UTF-8 字符中间(否则 String 边界 panic)。
+fn clamp_filename_bytes(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 24 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let stem_max = max.saturating_sub(ext.len()).max(8);
+    let mut cut = stem_max.min(stem.len());
+    while cut > 0 && !stem.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{}", &stem[..cut], ext)
+}
+
 #[cfg(windows)]
 fn sanitize_windows_filename(name: &str) -> String {
     let invalid = |c: char| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
@@ -185,7 +202,8 @@ fn main_window_event(window: &tauri::WebviewWindow, event: &tauri::WindowEvent) 
         // 注意不能只 return 放行关闭: 隐藏的 qr-pet 窗口仍在 Tauri 的窗口表里,
         // 主窗销毁后进程/服务/端口会继续常驻, 而单实例唤窗又找不到 main。
         // 直接 prevent + exit, 让服务与进程一起收尾。
-        #[cfg(target_os = "linux")]
+        // 任何平台: 托盘初始化失败(罕见)时 hide 会让窗口永久不可达且无退出入口,
+        // 关窗即退出比"僵尸进程"更可预期(2026-12-02 深查 P3, 原先只兜 Linux)
         if !TRAY_OK.load(std::sync::atomic::Ordering::Relaxed) {
             api.prevent_close();
             window.app_handle().exit(0);
@@ -561,7 +579,7 @@ pub fn run() {
     // 悬停展开扫码卡由前端 setSize 到 136×190, min 必须同步 96 否则 set_size 被夹紧失效。
     #[cfg(desktop)]
     {
-        let show_qr = std::env::args().any(|a| a == "--show-qr");
+        let show_qr = std::env::args_os().any(|a| a == "--show-qr");
         // 悬浮码是可选功能: 创建失败只禁用悬浮码, 绝不能拖垮主窗启动
         if let Ok(qr) = tauri::WebviewWindowBuilder::new(
             app_handle,
@@ -589,11 +607,6 @@ pub fn run() {
         .accept_first_mouse(true)
         .visible(show_qr)
         .build() {
-        qr.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-            }
-        });
         // 默认停靠: 主屏左侧、窗口中心压工作区边缘线 —— 圆点漏一半在屏内(贴边收拢态)。
         // 仅作"窗口创建时的占位": 前端 Pet 首次落位前窗不 show(见 syncPetVisibility),
         // 挂载后按 pet-dock.json 记忆(含扩展屏显示器锚)落位, 不会在此默认位闪现。
@@ -649,6 +662,9 @@ pub fn run() {
                         // 下载目录之外(C:foo), 并与 Finished success=true 形成假成功
                         #[cfg(windows)]
                         let fname = sanitize_windows_filename(&fname);
+                        // 文件名超 NAME_MAX(常见 255 字节)时落盘必败: 按字节截到 200 并保留扩展名
+                        // (URL 末段由对端/链接完全控制, 2026-12-02 深查 P3)
+                        let fname = clamp_filename_bytes(&fname, 200);
                         let dir = match webview.app_handle().path().download_dir() {
                             Ok(d) => d,
                             // 移动端无系统下载目录概念时退回应用专属目录
@@ -794,7 +810,7 @@ pub fn run() {
                 // 只消灭「空壳先出、内容后蹦」的0.3~0.9s 断层(启动要快准狠)。
                 // 2s 兜底: 前端异常时仍然显示, 宁可空壳也不让窗口永远不可见。
                 // 自启(--hidden)不注册不兜底, 保持隐藏收进托盘(唤窗走 show_main_window, 与此无关)
-                if !std::env::args().any(|a| a == "--hidden") {
+                if !std::env::args_os().any(|a| a == "--hidden") {
                     use std::sync::atomic::Ordering;
                     // shown 状态与托盘唤窗共用 MAIN_SHOWN: 用户若在 2s 内主动收进托盘,
                     // 兜底定时器不会再把他弹回来(旧实现各自维护独立标志)
@@ -879,4 +895,41 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             let _ = (&app, &event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_filename_bytes;
+
+    #[test]
+    fn short_names_untouched() {
+        assert_eq!(clamp_filename_bytes("report.pdf", 200), "report.pdf");
+        assert_eq!(clamp_filename_bytes("", 200), "");
+    }
+
+    #[test]
+    fn long_name_truncated_keeping_extension() {
+        let stem = "a".repeat(300);
+        let out = clamp_filename_bytes(&format!("{stem}.pdf"), 200);
+        assert!(out.len() <= 200);
+        assert!(out.ends_with(".pdf"));   // 最后一个点之后视为扩展名(.tar.gz 会保留 .gz, 符合常规)
+        assert_eq!(out.len(), 200);       // stem 截到 196 字节 + 4 字节扩展名, 正好填满上限
+        assert!(out.starts_with("aaaa"));
+    }
+
+    #[test]
+    fn multibyte_name_never_split_mid_char() {
+        // 300 个中文 = 900 字节; 上限 200 → 切点必须落在字符边界, 结果是合法 UTF-8 且 ≤200 字节
+        let out = clamp_filename_bytes(&"文".repeat(300), 200);
+        assert!(out.len() <= 200);
+        assert!(out.chars().all(|c| c == '文'));
+        assert_eq!(out.chars().count(), 200 / 3);
+    }
+
+    #[test]
+    fn long_extension_is_not_preserved() {
+        // 扩展名超过 24 字节视为无意义, 整体截断
+        let out = clamp_filename_bytes(&format!("x.{}", "e".repeat(60)), 40);
+        assert!(out.len() <= 40);
+    }
 }

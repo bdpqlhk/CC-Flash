@@ -80,8 +80,8 @@ pre code{background:none;color:inherit;padding:0}
 <header class="doc">
 <h1>CC Flash · 技术实现文档</h1>
 <div class="meta">
-<span>文档日期：<b>2026-11-28</b></span>
-<span>应用版本：<b>1.3.0</b>（tag v1.3.0；支持四段 tag vX.Y.Z.W）</span>
+<span>文档日期：<b>2026-12-02</b></span>
+<span>应用版本：<b>1.3.1</b>（tag v1.3.1.2；支持四段 tag vX.Y.Z.W）</span>
 <span>栈：<b>Tauri 2 + Rust(axum) + Vue3 + Vite</b></span>
 <span>平台：<b>macOS 11+ / Windows / Android 已出包；iOS 未交付</b></span>
 </div>
@@ -119,7 +119,7 @@ pre code{background:none;color:inherit;padding:0}
 <li><b>共享剪贴板（v1.2.3 起，2026-11-19 加固）</b>：<code>GET/POST/DELETE /api/clipboard</code>，20,000 字持久化共享槽；系统剪贴板自动同步<b>默认关闭</b>，由 CC设置「系统剪贴板自动同步」开关控制；任何文本（含令牌/验证码）都会同步，不做内容过滤。WS 事件 <code>clipboard:changed</code>，HTTP 4.5s 兜底；浏览器仅在自动同步开启且粘贴进聊天输入框时回传；关闭时粘贴只填充输入框。写入按来源限流。</li>
 <li><b>布局（v1.2.3）</b>：侧栏 176px、设备栏 200px、文件抽屉 320–380px；981–1180px 抽屉改覆盖层。</li>
 <li><b>移动端改为独立节点</b>：Android App 启动本机 HTTP 服务与聊天（iOS 暂无原生包，走 Safari 网页版）；始终开放局域网并自动生成本机访问令牌（同网段设备需配对码；设置页可关闭，关闭前二次确认），CC设置不再提供「局域网访问」开关；移动端只作为独立本机节点，也不再提供「连接电脑」入口。Android 用前台服务（connectedDevice）+ MulticastLock + WifiLock + PARTIAL_WAKE_LOCK 保活/收多播（服务声明 stopWithTask=true，用户划掉最近任务即停止并释放锁；通知文案保持中性，本机服务是否运行以应用内设置页为准），首次启动申请「忽略电池优化」，避免荣耀/华为等省电策略在熄屏后冻结发现与收发，<code>allowBackup=false</code>。</li>
-<li><b>附近设备</b>：IPv4 多播 <code>239.255.42.99:53318</code> + IPv6 link-local <code>ff02::ccf1:53318</code> + 广播，每个节点每 3s 宣告自身；启动/手动刷新主动 probe，正常退出发 bye；最多 64 个 peer、30s TTL；发现端口 53318-53321 自动顺延；新设备与状态变化即时推 <code>devices:changed</code>；<code>/api/hello</code> 不再把浏览器登记为可发送目标；前端只接受私网地址投递，消息/文件落到对方公共聊天/共享目录。</li>
+<li><b>附近设备</b>：IPv4 多播 <code>239.255.42.99:53318</code> + IPv6 link-local <code>ff02::ccf1:53318</code> + 广播，每个节点每 3s 宣告自身；启动/手动刷新主动 probe，正常退出发 bye；最多 64 个 peer、30s TTL；发现端口 53318-53321 自动顺延；新设备与状态变化即时推 <code>devices:changed</code>；<code>/api/hello</code> 不再把浏览器登记为可发送目标；前端只接受私网地址投递，消息/文件落到对方公共聊天/共享目录。<b>发现增强（2026-12-02）</b>：宣告三连发（启动/手动刷新/新网卡入组时 0/500/2000ms）；<b>分级发现</b>——有效报文计数快照，便宜路径后 1s 零确认才升级到网段扫描（自动扫描 60s 最小间隔；手动刷新不受门控）；<b>默认自动网段扫描</b>不加设置项，<code>discovery_scan_ranges()</code> 推断本机网卡真实子网（地址数 &gt;1024 时以本机 IP 为锚点截 /24）∪ peer-cache/地址簿历史 IP 的 /24，去重上限 8 段、排除 169.254；<b>确认制回拨</b>——新设备首次登记或换址时本机用裸 <code>TcpStream</code> 向对方 <code>/api/devices</code> 发最小 GET（1.5s，读到任意 <code>HTTP/1.x</code> 即可达，401/403 也算），结果进 <code>DeviceInfo.reachable</code>，60s 内不重测，前端 <code>peerState</code> 新增 <code>unreachable</code> 态并拦截发送；<b>发现日志</b>环形 200 条随 <code>/api/devices</code> 下发；<b>手动地址簿</b><code>favorites.json</code>（≤32 条）永久参与单播探测与网段推断；<b>短代码</b><code>#251</code> 对本机每个 /24 前缀拼末段数字各发一次 probe。</li>
 <li><b>下载完整性</b>：响应带强 <code>ETag</code>（size+mtime），<code>If-Range</code> 不匹配时忽略 Range 回 200 全量，防止断点续传把同名新文件拼坏。</li>
 <li><b>上传清理</b>：<code>abort_upload</code> 与启动清理由"先删标记后删成品"改为"成品确认消失才删标记"，Windows 句柄占用时保留标记等下次启动，半截文件不会转正。</li>
 <li><b>访问令牌</b>：公网来源全局失败预算（60 次/10 分钟）；局域网来源新增主机级焦油坑——累计 60 次失败后每次 PIN 尝试延迟 1s，200 次后 2s，600 次后 5s（10 分钟窗口，成功即清零），专门抵消“轮换源地址 + 每地址 8 次免费额度”的爆破；分享票据绑定 size/ETag，删除/同名重传即失效；每来源最多 256 张，全局满 2048 时回收最早过期的票而不是让合法分享 503。</li>
@@ -179,7 +179,7 @@ cc-flash/
 ├── docs/                        # 需求/技术/使用说明/历史改动 四份文档
 ├── scripts/release.sh           # 一键发版（升版本/四段 tag/提交/推送/API 兜底）
 ├── .github/workflows/release.yml# 推 v* 标签（支持四段）自动三平台构建并挂 Release
-├── public/logo.png              # 应用 logo
+├── public/logo-v20261130.png    # 应用 logo（版本化 URL，避免 SW/浏览器缓存旧图）
 └── src-tauri/
     ├── Cargo.toml               # axum/tokio/chrono/fs2/tauri2 …（应用版本前三段来源）
     ├── tauri.conf.json          # 窗口 1180×840(最小560×520)；桌面壳 visible:false 防自启闪窗，移动壳初始可见
@@ -264,7 +264,7 @@ if-addrs 枚举全部网卡 → 排除隧道类(utun/tun/tap/wg/ppp/vethernet/do
 <tr><td>GET</td><td><code>/api/info</code></td><td>服务信息</td><td>{ip, port, running, <b>version</b>, <b>config</b>, <b>pinEnabled</b>, <b>openLan</b>, uiTheme, uiMode}——网页端状态轮询用，config 见第 10 节；pinEnabled 只表示"是否开启访问令牌"（不下发码值），openLan 供移动端判断实际监听状态（不再提供「局域网访问」开关）</td></tr>
 <tr><td>POST</td><td><code>/api/hello</code></td><td>本机昵称上报</td><td>仅回环来源用于更新 UDP 广播昵称；远程浏览器不再登记为"可发送设备"（没有监听端口，旧实现会生成不可达的 ip:端口）</td></tr>
 <tr><td>POST</td><td><code>/api/discovery/probe</code></td><td>主动探测</td><td>桌面/手机 App 手动刷新或启动时调用：向 IPv4 多播 + IPv6 link-local 多播发 probe，收到 probe 的设备立即单播回自身宣告；每来源 30 次/分钟限流，浏览器不调用</td></tr>
-<tr><td>GET</td><td><code>/api/devices</code></td><td>附近设备</td><td>仅返回 UDP 多播/广播发现到的节点（真实监听端口）：30s TTL、上限 64 条；同一源 IP 只保留最新 id；在线态广播 1s 合并，peer-cache 写盘 5s 去抖；快照按 <code>ip:port</code> 再去重；设备 id 持久化在 <code>discovery-id</code>（重启不变，收藏不丢）；id→IP/token 另存 <code>peer-bindings.json</code>（TOFU，在线期间拒绝换 IP，90s 无宣告才允许 DHCP 迁移，与 30s 内存 TTL 同量级）；IPv4 公网接口不参与多播/广播；Windows 的 IPv6 组播出口改用 <code>if-addrs</code> 的接口索引（FriendlyName 不能传给 <code>if_nametoindex</code>）；空令牌 announce 不能覆盖已有令牌，空令牌 <code>bye</code> 不再放行；报文端口限 <code>1024-65535</code>；昵称剥离控制字符/RTL 覆写；服务未运行/未绑定端口时不广播本机；浏览器页面不会出现</td></tr>
+<tr><td>GET</td><td><code>/api/devices</code></td><td>附近设备</td><td>仅返回 UDP 多播/广播发现到的节点（真实监听端口）：30s TTL、上限 64 条；同一源 IP 只保留最新 id；在线态广播 1s 合并，peer-cache 写盘 5s 去抖；快照按 <code>ip:port</code> 再去重；设备 id 持久化在 <code>discovery-id</code>（重启不变，收藏不丢）；id→IP/token 另存 <code>peer-bindings.json</code>（TOFU，在线期间拒绝换 IP，90s 无宣告才允许 DHCP 迁移，与 30s 内存 TTL 同量级）；IPv4 公网接口不参与多播/广播；Windows 的 IPv6 组播出口改用 <code>if-addrs</code> 的接口索引（FriendlyName 不能传给 <code>if_nametoindex</code>）；空令牌 announce 不能覆盖已有令牌，空令牌 <code>bye</code> 不再放行；报文端口限 <code>1024-65535</code>；昵称剥离控制字符/RTL 覆写；服务未运行/未绑定端口时不广播本机；浏览器页面不会出现；<b>2026-12-02 起</b>每条附带 <code>reachable</code>（null=未测/不适用，true/false=回拨结果），响应另带 <code>log</code>（最近 50 条发现日志：ts/kind/ip/alias/msg）</td></tr>
 <tr><td>GET</td><td><code>/api/clipboard</code></td><td>读取共享剪贴板</td><td>{text, updatedAt, from}；共享槽上限 20,000 字，持久化；空文本表示已清空。POST/DELETE 受 clip_admit 240/min 限流（GET 走 NOISY 不记日志），受访问令牌与同源 / 私网校验保护</td></tr>
 <tr><td>POST</td><td><code>/api/clipboard</code></td><td>发布共享剪贴板</td><td>JSON {text}；消毒 / 截断到 20,000 字后写槽并广播 <code>clipboard:changed</code>；桌面 / 手机 App 可见时自动轮询本地剪贴板并调用本接口</td></tr>
 <tr><td>DELETE</td><td><code>/api/clipboard</code></td><td>清空共享剪贴板</td><td>清槽后广播 <code>clipboard:changed</code>；关闭「系统剪贴板自动同步」时前端自动调用（2026-11-27 起，避免敏感文本滞留共享槽）</td></tr>
@@ -273,6 +273,9 @@ if-addrs 枚举全部网卡 → 排除隧道类(utun/tun/tap/wg/ppp/vethernet/do
 <tr><td>POST</td><td><code>/api/control/stop</code></td><td>停止</td><td>—</td></tr>
 <tr><td>GET</td><td><code>/api/control/logs</code></td><td>拉日志（结构化 {ts,level,loc,msg}，前端按 loguru 形态渲染：全量时间戳 / INFO·SUCCESS·WARNING·ERROR 着色 / 来源 文件:行 / 贴底跟随）</td><td>desktop 每 2s 轮询（仅服务中心页在台前时）</td></tr>
 <tr><td>POST</td><td><code>/api/control/logs/clear</code></td><td>清日志</td><td>清空后写入「日志已清空」标记</td></tr>
+<tr><td>GET/POST</td><td><code>/api/control/favorites</code></td><td>手动地址簿：GET 列表；POST <code>{ip, port?, nickname?}</code> 新增或更新（校验私网/链路本地、端口 1024-65535、≤32 条），成功后立即向该地址发一次单播 probe</td><td>仅本机；持久化 <code>favorites.json</code>，地址永久参与单播探测与网段推断</td></tr>
+<tr><td>POST</td><td><code>/api/control/favorites/remove</code></td><td>移除地址簿条目 <code>{ip}</code></td><td>仅本机</td></tr>
+<tr><td>POST</td><td><code>/api/discovery/probe</code>（扩展）</td><td>新增 <code>{"code":"251"}</code>：对本机每个 /24 前缀拼末段数字各发一次单播 probe；<code>{scan:true}</code> 改为宣告三连发 + 立即探测 + 跳过零确认门控的网段扫描；无 scan 时走分级门控。<b>来源限制（第 8 轮深查 P2-1）</b>：<code>code</code> 与 <code>scan:true</code> 只接受回环来源，非回环 <code>code</code> 403、非回环 <code>scan:true</code> 降级为普通探测；手动扫描 5s 最小间隔（自动 60s）</td><td>短代码候选排除 loopback/169.254/本机 IP</td></tr>
 <tr><td>GET</td><td><code>/favicon.ico</code></td><td>图标</td><td>—</td></tr>
 <tr><td>GET</td><td><code>/*</code>（fallback）</td><td>静态页面</td><td>rust_embed 嵌入的 ../dist；<b>缺失的 <code>assets/</code> 或带点路径返回 404 JSON</b>，不回退 SPA index（避免把坏资源请求伪装成 200 页面）</td></tr>
 <tr><td colspan="4" class="small">全局：CorsLayer::permissive（桌面壳跨源调用 API）；日志中间件（见第 7 节）内嵌 <b>browser_origin_guard</b>：Host 限 IP/localhost（<b>已移除 *.local</b>，挡 DNS 重绑定），带 Origin <b>精确匹配</b>放行自身与 WebView（tauri://localhost、http(s)://tauri.localhost——子串匹配可被 tauri.localhost.evil.com 绕过）；v1.2.2 起还放行"两侧都是私网 IP"的局域网 Origin（附近设备互发），公网域名永不命中；<b>/api/control/* 仅限回环来源</b>，且拒绝 <code>Sec-Fetch-Site: cross-site/same-site</code>（防 <code>&lt;a ping&gt;</code> 停服/清日志）。<b>fallback 静态页在 layer 之前注册</b>，因此同样经过中间件与 Host 校验；静态响应补 <code>X-Content-Type-Options: nosniff</code>、<code>X-Frame-Options: SAMEORIGIN</code>、<code>Referrer-Policy: no-referrer</code> 与 <code>Content-Security-Policy: frame-ancestors 'self'</code>（防点击劫持）；日志单行剥 CR/LF + 400 字符截断，静态资源不写请求日志</td></tr>
@@ -413,7 +416,7 @@ safe_rel_path → safe_join_existing → file_op_lock 内复查在途 → 删除
 噪音豁免(GET): NOISY_GET_PATHS 常量数组(config.rs) · /favicon.ico
                = /api/chat · /api/info · /api/files · /api/control/logs
                (与前端 config.js 轮询路径一一对应, 前端调整轮询需同步)
-输出: "GET /path?q → 200 1.5 KB 12ms ← 10.161.x.x (Mac Chrome-2569·Mac)"
+输出: "GET /path?q → 200 1.5 KB 12ms ← 10.161.x.x (Mac Chrome-B·Mac)"
 </pre>
 <h3>7.3 设备识别 <code>device_kind(ua)</code></h3>
 <p>UA 关键字映射：iPhone / iPad / Android / MicroMessenger→微信内置 / Macintosh→Mac / Windows / Linux，均未命中→「未知设备」。昵称存在时显示 <code>{昵称}·{设备}</code>。</p>
@@ -472,7 +475,7 @@ safe_rel_path → safe_join_existing → file_op_lock 内复查在途 → 删除
 <tr><td><code>chatMsgs / displayMsgs / seenChat / chatCount / unread</code></td><td>聊天（3s 轮询兜底；<code>mdChat</code> 渲染 Markdown；清空显示 = clearedAt 截断，新消息自动恢复）</td></tr>
 <tr><td><code>chatInput / chatInputEl / quoting</code></td><td>多行输入（textarea 随内容长高，最高 160px 后内部滚动；空内容/发送后回落单行）/ 引用回复快照；桌面 Enter 发送、Shift+Enter 换行，触屏 Enter 换行、点发送按钮提交，IME 组字期间 Enter 不发送</td></tr>
 <tr><td><code>previewName / previewKind / previewUrl / previewText</code></td><td>应用内预览全屏层（图片 / 视频 / 音频 / PDF / 文本；Esc 或「关闭」返回；文本 &gt;2MB 直接提示下载）</td></tr>
-<tr><td><code>nickInput / curNick / autoNick</code></td><td>昵称（localStorage 记忆；自动昵称 = 系统+浏览器-随机4位）</td></tr>
+<tr><td><code>nickInput / curNick / autoNick</code></td><td>昵称（localStorage 记忆；自动昵称 = 设备名-随机字母 A-Z）</td></tr>
 <tr><td><code>refreshing / offline</code></td><td>手动刷新旋转态 / 浏览器端与服务失联标志（连续 2 次状态请求失败置位）</td></tr>
 <tr><td><code>selected / sortBy / currentPage</code></td><td>批量选择 / 排序 / 分页</td></tr>
 <tr><td><code>theme / qrData / qrShow / toasts / copied</code></td><td>皮肤 / 二维码（本地 canvas 生成，由 <code>watch [shareUrl, running]</code> 单源驱动）/ 提示 / 复制成功态</td></tr>
@@ -723,6 +726,8 @@ npm run tauri build
 <li><b>移动端：</b>PDF 预览先申请媒体会话令牌（失败回退一次性票据），再交系统浏览器 / 外部打开；失败提示「请下载后查看」，不再暴露无鉴权直链。Android <code>MainActivity.onResume</code> 重新 <code>startLocalService()</code>。</li>
 <li><b>HTTP / WS 加固（v1.2.3 复核）</b>：文件列表跳过符号链接与非普通文件；上传内容超过 <code>X-File-Size</code> 声明立即 413 并回滚；聊天 / 剪贴板 / 票据 / hello 的 JSON body 分别限制 256 / 128 / 16 / 16 KB；WS 所有发送加 5s 超时，慢客户端不会长期占用连接许可。</li>
 <li><b>发现增强（v1.2.3 复核）</b>：启动/手动刷新/WS 重连发 <code>probe</code>，对端 500ms 内单播回包；<code>POST /api/discovery/probe</code> 支持可选 <code>{"ip":"192.168.1.8"}</code> 对指定局域网 IP 做单播探测（多播/广播被交换机或防火墙拦截时的兜底）；发现 id 相同但来源 IP 不是本机时按正常设备处理（整机镜像/克隆配置不再互相忽略）；缓存最近 32 个设备 IP，多播被过滤时向历史地址发单播 probe（每 30s 一次 + 手动刷新）；雷达区域本身可点击触发主动扫描（圆点仍只负责选择目标），扫描中雷达加速旋转约 600ms；空设备状态按 macOS / Windows 显示本地网络 / 防火墙指引，并可打开系统设置；启动即宣告；正常停止发 <code>bye</code>；TTL 30s；前端 3s 轮询；发现端口 53318-53321 自动顺延；新增 IPv6 link-local 多播 <code>ff02::ccf1</code>（53318-53321），link-local 地址带 <code>%网卡</code> zone。</li>
+<li><b>第 8 轮全量三遍深查（2026-12-02）</b>：五路并行全读 ~28,000 行（server.rs 两段 / App.vue 两段 / 平台层）→ 逐条亲验 → 跨边界接口一致性 + 六端功能矩阵 + 对抗裁决 + 漏网（style.css 全文）。<b>抓到的最大问题是本轮自己引入的</b>：移动壳收藏设备调 <code>/api/control/favorites</code> 必 403（<code>mobile_client_only()</code> 在移动构建恒真），地址簿在 Android/iOS 完全不可用——我只在 macOS 桌面验证，<b>桌面通过 ≠ 端上通过</b>，涉及 <code>/api/control/*</code> 的前端调用必须在移动构建单独验。其余 P1：三处单行输入框 Enter 无 IME 守卫（中文用户按回车选词会提交半截拼音）。P2：网段扫描接口 PIN 未开时对局域网零认证且手动模式绕过间隔（实测非回环两次间隔 2s 均 200），本轮把范围从 /24 扩到 ≤8 段等于放大 8 倍——改为 <code>code</code>/<code>scan</code> 仅回环来源 + 手动 5s 间隔；Esc 关配对框绕过 <code>snoozePin</code>；导出/导入黑名单缺 vimrc/fish/systemd/PowerShell profile 与 pgpass/kdbx/浏览器 Login Data。<b>亲验剔掉的误报</b>：手动发送 <code>endpointKey(null)</code> 其实有 catch；<code>?pin=</code> 不进日志（中间件只记 path）；<code>.cargo/config.toml</code> 被子串匹配覆盖。<b>对抗裁决降级的</b>：回拨端口扫描（60s 节流 + 同 IP 单 id → ~1 端口/分钟）、<code>bind_dualstack</code> 竞态（后果仅 v6 失联）、移动壳 <code>lanIp="--"</code>（<code>running</code>/<code>lanIp</code> 同步赋值）。<b>测试工具经验</b>：Playwright 用 <code>new KeyboardEvent('keydown', {isComposing:true, keyCode:229})</code> 可验证 IME 守卫；Vue dev 实例 <code>setupState</code> 直接注入 <code>needPin</code>/<code>pinSnoozeUntil</code> 可验证 Esc 语义；黑盒探测<b>绝不能对真实服务发控制接口的 POST</b>（曾误停正式版服务）。</li>
+<li><b>发现增强（v1.3.2，2026-12-02，参考 LocalSend 1.19 设计）</b>：企业网多 VLAN 下电脑 <code>10.161.118.x</code> 与手机 <code>10.161.119.x</code> 不同 /24，组播 TTL=1 不跨三层，旧实现只扫本机 /24 永远找不到对方。本轮把网段来源改为自动推断（本机子网 ∪ 历史设备 /24），用有效报文计数做分级门控（零确认才扫、60s 间隔），启动/手动刷新/新网卡入组/每 60s 四个触发点；真实环境启动后零确认 → 扫 4 段 → 命中另一 /24 的 Xiaomi 并回拨成功。<b>踩坑</b>：大网段（/22）截 /24 时第一版用网段起始地址做基准，推断出扫 <code>10.161.116.0/24</code> 而本机在 118 段——必须以本机 IP / 历史 IP 为锚点（<code>scan_range_for</code> 已加单测）；<code>169.254.x.x</code> 是 awdl/bridge 自分配地址，扫描与短代码候选都要排除；<b>确认制</b>回拨用裸 <code>TcpStream</code> 手写 3 行 HTTP 而不引入 reqwest（不加依赖、不受系统代理影响），IPv6 link-local 无 zone 时不判死；<b>测试工具坑</b>：dev 版 WebView 经多次 HMR 后合成点击事件对部分按钮失效，fresh 重启后正常；Playwright 伪装 <code>__TAURI_INTERNALS__</code> 可在 Chromium 里完整验证前端逻辑，但浏览器端 <code>apiBase</code> 为空不会拉 <code>/api/devices</code>，日志渲染要用 Vue dev 实例 <code>setupState</code> 直接注入。</li>
 </ul>
 <h3>A.3.1 2026-11-19 ~ 11-20 全量深查修复</h3>
 <table>
@@ -734,7 +739,7 @@ npm run tauri build
 <tr><td>并发与限流</td><td>上传/下载在全局许可外增加单来源配额（4 / 8，IPv6 /64 聚合）；下载流每块 45s 空闲超时；聊天/开票/探测限流改为固定窗口（不再"突发 60 次后整窗封禁"）；失败请求日志按来源限流。</td></tr>
 <tr><td>数据安全</td><td>共享目录/端口/局域网/设备缓存偏好改用原子写 + fsync；聊天历史损坏改名 <code>.bad-*</code> 保留；启动清理对"无声明大小"的上传残留改名 <code>.incomplete</code> 保留而非删除；旧共享目录迁移失败回退旧目录并告警；聊天/剪贴板落盘移出 async worker 并按序号串行。</td></tr>
 <tr><td>网络</td><td><code>lan_ip()</code> 扩充虚拟网卡过滤（VirtualBox/VMware/Hyper-V/ZeroTier/WireGuard 等），link-local 降为末位候选；IPv6 link-local probe 回包保留 scope id；UDP 设备 id 不允许跨 IP 覆盖（防身份劫持）。</td></tr>
-<tr><td>协议/发布</td><td><code>Content-Disposition</code> 使用 basename + 完整百分号编码，并附 ASCII <code>filename=</code> 兜底；浏览器版静态页下发完整脚本级 CSP；分享票据 TTL 改单调时钟；缺少证书时 publish 仅告警并发布未签名包，更新检查包含 prerelease 但标注风险；Android 16/17 运行时申请本地网络权限并在拒绝时提示；Android 前台服务超时先发通知；熄屏保活增加 WifiLock / PARTIAL_WAKE_LOCK，并在首次启动申请忽略电池优化。</td></tr>
+<tr><td>协议/发布</td><td><code>Content-Disposition</code> 使用 basename + 完整百分号编码，并附 ASCII <code>filename=</code> 兜底；浏览器版静态页下发完整脚本级 CSP；分享票据 TTL 改单调时钟；缺少证书时 publish 仅告警并发布未签名包，更新检查包含 prerelease 但标注风险；Android 17+（API 37）运行时申请本地网络权限、拒绝时弹窗可跳设置（Android 16 及以下 LNP 未强制，不发起申请，避免系统把未强制权限判为拒绝而误报“未授权”）；Android 前台服务超时先发通知；熄屏保活增加 WifiLock / PARTIAL_WAKE_LOCK，并在首次启动申请忽略电池优化。</td></tr>
 <tr><td>构建瘦身</td><td>前端移除未引用资源、生产包 drop console/debugger；Rust 显式 <code>lto=fat / strip / opt-level=z / panic=abort / debug=false / incremental=false</code>，构建脚本单独优化；重新统计 dist 与二进制体积。</td></tr>
 </table>
 <h3>A.4 已知边界</h3>
@@ -817,7 +822,7 @@ npm run tauri build
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>幂等重试</b></td><td style="border:1px solid #dfe3ea;padding:8px">聊天 <code>clientId</code> 服务端去重；上传 <code>X-Upload-Id</code> 记录完成结果，<code>/api/upload_status</code> 供重试前查询；上传行重试命中直接恢复完成，不产生 <code>xxx(1)</code>；直发文件重试同样先查对端完成状态。</td></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>数据完整性</b></td><td style="border:1px solid #dfe3ea;padding:8px"><code>file-history.json</code> 损坏保留 <code>.bad-*</code>；聊天/文件/剪贴板写盘失败写 ERROR 日志；Windows <code>write_secret_atomic</code> 先备份目标再替换、失败回滚；悬浮球导入在 FAT/exFAT/SMB 上的 rename 回落改为 <code>create_new</code> + 复制，不再覆盖并发同名文件。</td></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>直发与剪贴板</b></td><td style="border:1px solid #dfe3ea;padding:8px">多选文本/文件部分失败保留草稿与未成功目标，已成功设备不再重复发送；400/413/500/507 解析服务端错误并汇总；直发文本支持引用；剪贴板所有发布路径统一受自动同步开关约束；桌面共享文件抽屉内拖拽固定上传本机；手动发送拖拽支持文件夹递归；失败/取消上传行不再屏蔽同名远端文件卡。</td></tr>
-<tr><td style="border:1px solid #dfe3ea;padding:8px"><b>平台与发版</b></td><td style="border:1px solid #dfe3ea;padding:8px">Android 16/17 本地网络权限被拒弹 Toast 指引；下载响应补 ASCII <code>filename=</code>；更新检查包含 prerelease 并在弹框标注未签名风险；<code>release.sh</code> 把四段 tag 映射为三段写入 macOS <code>CFBundleVersion</code>（<code>M.N.(P×100+B)</code>，如 1.2.9.2 → 1.2.902，符合 Apple 1-3 段整数规范；CI prepare 同步断言）；Windows “在文件夹中显示”不再把 explorer 退出码 1 报成失败。</td></tr>
+<tr><td style="border:1px solid #dfe3ea;padding:8px"><b>平台与发版</b></td><td style="border:1px solid #dfe3ea;padding:8px">Android 17+ 本地网络权限被拒弹窗（去设置/稍后）指引，Android 16 及以下不申请该权限；下载响应补 ASCII <code>filename=</code>；更新检查包含 prerelease 并在弹框标注未签名风险；<code>release.sh</code> 把四段 tag 映射为三段写入 macOS <code>CFBundleVersion</code>（<code>M.N.(P×100+B)</code>，如 1.2.9.2 → 1.2.902，符合 Apple 1-3 段整数规范；CI prepare 同步断言）；Windows “在文件夹中显示”不再把 explorer 退出码 1 报成失败。</td></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>仍属已知边界</b></td><td style="border:1px solid #dfe3ea;padding:8px">发现协议未引入公钥签名，TOFU 只能降低抢注窗口，不能替代强身份认证；Windows NSIS 仍使用 WebView2 引导器，离线/受限网络需预装运行时；Windows 文件版本仍为三段应用版本，macOS <code>CFBundleVersion</code> 以三段映射承载四段构建号。</td></tr>
 </table>
 </div>

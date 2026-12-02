@@ -43,5 +43,8 @@ jobs:
       - name: 前端生产构建
         run: npm run build
 
+      - name: Rust clippy（零警告门禁；2026-12-02 深查后本地已达 0）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
+
       - name: Rust 单测（串行，避免上传闸并发误报）
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1

@@ -9,7 +9,9 @@ mkdir -p "$OUT/assets" "$OUT/public"
 
 cp -R "$ROOT/docs/site/." "$OUT/"
 cp -R "$ROOT/docs/assets/." "$OUT/assets/"
-cp "$ROOT/public/logo.png" "$OUT/public/logo.png"
+cp "$ROOT/public/logo-v20261130.png" "$OUT/public/logo-v20261130.png"
+cp "$ROOT/public/icon-192-v20261130.png" "$OUT/public/icon-192-v20261130.png"
+cp "$ROOT/public/icon-512-v20261130.png" "$OUT/public/icon-512-v20261130.png"
 cp "$OUT/官网页面.html" "$OUT/index.html"
 
 # Root-level pages are copied from docs/site and need the repository-only ".." removed.

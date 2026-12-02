@@ -5,7 +5,7 @@
 ## 品牌 Logo 与应用图标
 
 - `assets/brand/ccflash-logo-1024.png`：透明底品牌母版（项目所有者提供的 Logo，1024×1024，供切图/文档使用）。
-- `public/logo.png`、`public/icon-192.png`、`public/icon-512.png`、`src-tauri/assets/favicon.png`：Web/PWA/favicon 资源。
+- `public/logo-v20261130.png`、`public/icon-192-v20261130.png`、`public/icon-512-v20261130.png`、`src-tauri/assets/favicon.png`：Web/PWA/favicon 资源（版本化文件名用于规避 Service Worker/浏览器缓存旧图）。
 - `src-tauri/icons/`：macOS `.icns`、Windows `.ico`、Android/iOS 图标与 Windows Tile 资源；由母版生成并做透明/限色压缩。
 - 品牌资产由项目所有者确认用于本项目；**不属于 MIT 代码许可**，Fork 请更换，见 [TRADEMARK.md](TRADEMARK.md)。
 
@@ -16,7 +16,6 @@
 - `src-tauri/dmg-assets/volume-icon.icns`：DMG 卷图标。
 - `src-tauri/dmg-assets/应用程序打不开怎么办.rtf`：安装帮助文档正文（随 DMG 分发的版本，TextEdit 原生打开）。
 - `src-tauri/dmg-assets/应用程序打不开怎么办.doc`：帮助文档的可编辑源文件（不随 DMG 分发）。
-- `src-tauri/dmg-assets/damaged-help.html`：帮助文档的 HTML 源稿。
 - 安装窗美术为项目品牌资产，不属于 MIT 代码许可。
 
 ## 文档截图

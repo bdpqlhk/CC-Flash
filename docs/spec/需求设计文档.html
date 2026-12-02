@@ -84,8 +84,8 @@ pre code{background:none;color:inherit;padding:0}
 <header class="doc">
 <h1>CC Flash · 需求设计文档</h1>
 <div class="meta">
-<span>文档日期：<b>2026-11-28</b></span>
-<span>状态：<b>已实现，应用版本 1.3.0（tag v1.3.0），macOS 11+ / Windows / Android 已出包；iOS 未交付</b></span>
+<span>文档日期：<b>2026-12-02</b></span>
+<span>状态：<b>已实现，应用版本 1.3.1（tag v1.3.1.2），macOS 11+ / Windows / Android 已出包；iOS 未交付</b></span>
 <span>技术栈：<b>Tauri 2 + Rust(axum) + Vue3</b></span>
 </div>
 </header><div class="doc-status" style="margin:16px 0 20px;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.0 · 2026-11-29</span></div><p style="margin:0 0 4px">已按最新代码校对。最近更新：2026-11-29 收尾复查（第 6 次全量三遍法：聊天 id 高水位落盘串行化、浏览器静态 CSP 收紧、断点查询/状态/取消按来源限 2、已消费票据满额回收最早过期、前端可执行黑名单对齐后端；本轮未发现新 P0/P1）；此前：2026-11-29 三次全量审查修复（访问令牌局域网焦油坑、落盘快照定序、删除引用缓存、票据预取节流、上传标记原子化、Android opener/stopWithTask、Windows IPv6 索引、TOFU 90s）；此前：2026-11-29 二次三遍复审修复（v4-mapped 连接桶、20 万字符气泡、引用直发/截断/删除、浏览器更新 CSP、发送方 pref、文件卡归属、票据预算、移动服务启停、安装窗应用目录/卷图标）；此前桌面增强六项、全量审查修复与安装包瘦身见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-29</b> 二次三遍复审：v4-mapped 连接桶、20 万字符气泡限高、直发引用标记/截断、浏览器更新 CSP、发送方 pref、文件卡归属、票据复用预算、移动服务启停、安装窗应用目录与卷图标等；详见 2026-11-29 记录。</li><li><b>2026-11-28</b> 安装窗与品牌统一（界面/文档 CC Flash、安装窗应用名 CC-Flash.app（显示名 CC Flash））；三遍全量深查修复：发版链路与 Android versionName、20 万字符上限、消息归属、传输历史落盘、跨站投递/引用伪造/票据重放、iPad 输入与 iPhone 下载等；详见 2026-11-28 记录。</li><li><b>2026-11-27</b> 拍板项执行：v1.2.9.2 恢复 prerelease、CFBundleVersion 三段映射、CI 测试门禁与钉 1.99.1、单来源连接上限、幂等账本落盘、空目录剪枝、测试临时目录隔离、悬浮球主题实时跟随。</li><li><b>2026-11-27</b> 二轮三遍深查修复：设备重启 10 分钟发现黑洞、悬浮球导入完整性标记、上传 size=0 绕检、诊断脱敏补删除/票据、Esc 确认框挂起、平板宽屏行操作、关闭剪贴板同步清槽、发布门禁与私钥守卫加固。</li><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="../history/整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div>
@@ -160,7 +160,7 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td>FR-05</td><td>上传前磁盘空间预检（按声明大小 + 256MB 安全余量），空间不足明确拒绝；<b>流式落盘每 64MB 复查剩余</b>，低于余量即中止——size=0/谎报大小的请求体也无法灌满磁盘；单次上传总时长上限 6 小时、空闲 120s 中止，<b>连续 60s 增量不足 128KB 也中止</b>，慢速滴流不能长期占用连接；服务端上传/下载/WS 并发闸 16/32/64；<b>下载断点续传</b>：Range 206/416 语义完整，浏览器断下自动续传；看门狗 45s 无进展中止，总时长上限 24h（旧 2h 会中断持续推进的大文件）。<b>上传断点续传</b>随 v1.1.8 整文件直传决策移入后期规划（中断的半截文件立即清理，目录不残留残缺文件）</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-06</td><td>分享 = 复制链接（全平台统一，含温馨提示话术）；开启访问令牌时链接携带<b>一次性票据</b>——仅授权下载该文件、10 分钟有效，接收方免输配对码；断点续传可从 &gt;0 位置 Range 继续，复用预算按文件大小计（关闭令牌时链接为直连地址）；关闭令牌或轮换配对码时未使用票据全部作废，无效票据按来源 IP 限流；点「分享」立即完成复制</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-10</td><td rowspan="4">聊天室</td><td>局域网实时聊天（WebSocket 推送即时到达，断开降级 3s 轮询），与文件卡片同处「传输」时间线；消息保留最近 200 条；页面可见且窗口聚焦时自动已读，浏览器标签标题同步未读</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
-<tr><td>FR-11</td><td>昵称可自定义（≤20 字，自动记忆）；未设置时自动生成「系统+浏览器-随机数」昵称；头像由昵称哈希映射 emoji</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-11</td><td>昵称可自定义（≤20 字，自动记忆）；未设置时自动生成「设备名-随机字母 A-Z」昵称；头像由昵称哈希映射 emoji</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-12</td><td>消息支持<b>轻量 Markdown</b>（标题、列表、引用、分割线、围栏代码块；行内代码、链接、粗体、斜体、删除线），URL 自动识别为可点击链接（先整体转义防 XSS，桌面端点击走系统浏览器）；输入框为多行 textarea（自动长高，桌面 Enter 发送 / Shift+Enter 换行，手机 Enter 换行、点发送提交）</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-13</td><td>「清空数据」仅清空本窗口显示，不影响服务端与他人；新消息到达后自动恢复</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-20</td><td rowspan="7">服务控制</td><td>一键启动/停止（桌面与移动 App 均可；移动端始终开放局域网并自动生成本机访问令牌（可在设置页关闭，关闭前二次确认），启用后对所有来源（含本机网卡 IP）校验；端口可指定，被占用自动顺延（首选段 +1…+20，再扫 1688–1707）；停止服务会先中止并回滚在途上传，不会出现"停服后文件被启动清理误删"；切换访问令牌只踢旧 WS，不再把在途上传当停服回滚；移动端为独立本机节点</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
@@ -233,7 +233,7 @@ pre code{background:none;color:inherit;padding:0}
 <h2><span class="no">5</span>聊天室模块</h2>
 <ul>
 <li><b>收发</b>：新消息经 WebSocket 推送即时到达（断开时降级 3 秒轮询）；服务端保留最近 200 条；昵称截取前 20 字，单条消息上限 200000 字（超过返回 400 并提示，不静默截断）；历史另有 200 万字符总量预算；</li>
-<li><b>昵称</b>：可手动输入并记忆；未设置时自动生成（如 <code>Mac Chrome-2569</code>：系统 + 浏览器 + 随机 4 位数，存 localStorage）；</li>
+<li><b>昵称</b>：可手动输入并记忆；未设置时自动生成（如 <code>Mac Chrome-B</code>：设备名 + 随机字母 A-Z，存 localStorage）；</li>
 <li><b>头像</b>：昵称哈希 → 24 个 emoji 池映射，同昵称恒定同头像；</li>
 <li><b>未读</b>：侧栏「传输」角标 / 浏览器标签标题显示未读数（99+ 封顶）；传输页可见且窗口聚焦时自动清零；聊天上翻时底部出现「N 条新消息」胶囊；新文件只在文件夹按钮点绿点；</li>
 <li><b>Markdown</b>：块级（围栏代码块、标题、无序/有序列表、引用、分割线）与行内（代码、链接、粗体、斜体、删除线）渲染；先整体 HTML 转义再生成标签（防 XSS）；桌面窗口点击链接用系统浏览器打开；</li>
@@ -528,6 +528,7 @@ pre code{background:none;color:inherit;padding:0}
 <li><b>手机三个内容页信号台（设置页独立）</b>：发送 / 设备 / 文件按 dir-2 改造为读数式界面（TARGET·UDP·MANIFEST 页头、刻度雷达盘、DEVICES/PORT/LINK 状态格、RSSI 设备行、manifest 序号 + 进度条 + 虚线投放区、方形输入与琥珀发送键）；仅作用于移动壳，桌面端与浏览器保持原布局；HISTORY 改为底部 sheet。</li>
 <li><b>发布与平台加固</b>：未签名/未公证桌面版公开发布并标记 prerelease，更新检查仍会提示但在弹框标注风险；Windows 用 Import-PfxCertificate + certificateThumbprint 签名；安装包使用 WebView2 引导器（Win10/11 通常已自带）；Android 改用 connectedDevice 前台服务（不受 dataSync 6h 配额）；服务端连接数上限 128 + 请求头 10s 超时、body 闸门按来源限流、共享目录与 start/stop 生命周期锁。</li>
 <li><b>设备多选与熄屏保活</b>：附近设备支持「多选」同时发送，文本与拖入文件依次投递到每台设备；点设备只选中，不再自动弹出「发送到设备」面板（面板仅由「手动发送」打开）；Android 前台服务增加 WifiLock / PARTIAL_WAKE_LOCK，并在首次启动申请忽略电池优化，减少熄屏后被厂商省电策略冻结导致「桌面端找不到手机 / 发送超时」。</li>
+<li><b>跨网段发现与确认制（2026-12-02）</b>：附近设备默认自动扫描本机与历史设备所在网段（不需要用户配置），只在组播/广播/单播心跳零确认时才扫，解决公司网络把电脑与手机分到不同子网时互相看不到的问题；新设备出现后本机主动回拨对方服务，连不上的标为「无法连接」（橙色空心点、不可选为发送目标、点卡片直接说明原因），避免「列表里有、点发送失败」；收藏设备同时写入地址簿，换网段后仍自动探测到；诊断弹窗支持 <code>#短代码</code>（对方 IP 末段）快速探测、地址簿增删、按设备的发现日志（首次发现 / 换址 / 可达 / 不可达 / 扫描 / 探测），用户不用抓包就能看出是哪一步不通。</li>
 <li><b>安全</b>：PIN 变更踢 WS、移动端立即同步 accessPin、PIN 按稳定设备 id 记忆、body 前置许可与上限、已消费票据拒绝整包 Range 重放。</li>
 </ul>
 <p class="small" style="text-align:center;padding:6px 0 20px">CC Flash · 需求设计文档 · 2026-11-26 · 与《技术实现文档》《保姆级使用说明》配套阅读</p>
@@ -561,7 +562,7 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>失败卡片</b></td><td style="border:1px solid #dfe3ea;padding:8px">本机失败/取消的上传行不得屏蔽另一台设备成功上传的同名文件卡片；完成/在途行才参与同名去重。</td></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>安全</b></td><td style="border:1px solid #dfe3ea;padding:8px">在线设备的 id 不能被另一 IP 无条件顶替；空令牌不能覆盖已有令牌/删除条目；单来源不能占满 WS、文件列表、断点查询与 body 许可。</td></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>数据持久化</b></td><td style="border:1px solid #dfe3ea;padding:8px">文件历史损坏保留 <code>.bad</code>；聊天/文件/剪贴板写盘失败在日志中可见；Windows 原子写失败不删除唯一副本。</td></tr>
-<tr><td style="border:1px solid #dfe3ea;padding:8px"><b>平台</b></td><td style="border:1px solid #dfe3ea;padding:8px">Android 拒绝本地网络权限时明确提示；中文文件名在旧内核下载时仍有可读兜底名；未签名预发布更新提示带风险说明；Windows 定位文件不再误报失败。</td></tr>
+<tr><td style="border:1px solid #dfe3ea;padding:8px"><b>平台</b></td><td style="border:1px solid #dfe3ea;padding:8px">Android 17+ 拒绝本地网络权限时明确提示；Android 16 及以下不申请（避免误报）；中文文件名在旧内核下载时仍有可读兜底名；未签名预发布更新提示带风险说明；Windows 定位文件不再误报失败。</td></tr>
 </table>
 <p style="color:#5a6474;font-size:13px;margin:12px 0 0">已知边界：发现身份为 TOFU 绑定，不是公钥签名；同一设备离线超过 90s 后允许换 IP（与 30s 内存 TTL 同量级）。完全抵御主动代理/抢注需要后续引入设备密钥签名。</p>
 </div>

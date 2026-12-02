@@ -1,0 +1,139 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-02 附近设备发现增强 + 第 8 轮全量三遍深查修复</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}img{max-width:100%;border:1px solid #dfe3ea;border-radius:6px;margin:6px 0}</style></head><body>
+<p style="margin:0 0 4px">本文记录 2026-12-02 的「附近设备发现增强」：参考 LocalSend 1.19 的发现设计，为 CC Flash 补上跨网段自动扫描、分级发现、确认制回拨、手动地址簿、短代码与发现日志。应用版本号仍为 1.3.1，本轮改动<b>未提交、未发版</b>。同日下午追加第 8 轮全量三遍深查（第九节）：P1 ×2 / P2 ×4 / P3 ×23，修复 27 条。</p>
+<ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-12-01</b> 第 7 轮三遍深查修复、安装窗布局与图标、README 重写。</li></ul><a href="整个过程历史改动记录_2026-12-01.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-12-01 完整改动记录 →</a>
+
+<h1>CC Flash · 2026-12-02 附近设备发现增强</h1>
+<div class="meta">范围：<code>src-tauri/src/server.rs</code>（+707/−58）、<code>src/App.vue</code>（+158/−20）、<code>src/style.css</code>（+34）；文档 11 份同步。门禁：<code>cargo check</code> 零警告、<code>cargo test</code> 63/63（+7）、<code>npm run build</code> 通过（前端产物 328.48 kB，低于改前 328.96 kB）、<code>node --test</code> 32/32。</div>
+<div class="callout"><b>结论</b>企业网多 VLAN 下电脑（<code>10.161.118.43/22</code>）与手机（<code>10.161.119.48</code>）不同 /24，组播 TTL=1 不跨三层，旧实现只扫本机 /24 永远找不到对方。本轮改为<b>默认自动网段扫描</b>（不加设置项）+ <b>分级发现</b>（零确认才扫），真实环境 dev 版启动后零确认 → 自动扫 4 段 → 命中另一 /24 的 Xiaomi 17 Pro 并回拨成功。自测 11 项通过，抓到并修复 1 个网段推断 bug。</div>
+
+<h2>一、起因与对比</h2>
+<p>前一天排查「桌面端附近设备找不到」：桌面 <code>10.161.248.159/24</code>、手机 <code>10.161.118.251</code>，traceroute 3 跳、ARP 无条目，确认三层隔离；<code>send_subnet_probes</code> 只扫本机 /24，<code>send_unicast_probes</code> 只打 peer-cache 已知 IP，新设备/清过数据的设备永远进不了缓存。随后对 LocalSend 1.19.0（Rust 核心，协议 v2.2）与 localSendExt 做了逐项对比，整理出可借鉴清单 14 项；用户拍板先做「可配置网段扫描」改为<b>默认自动 CIDR 扫描</b>，再落第一批（地址簿 / 三连发 / 分级发现 / 短代码）与第三批（确认制 / 回拨 / 发现日志）。</p>
+
+<h2>二、功能改动</h2>
+<table>
+<tr><th>#</th><th>功能</th><th>后端</th><th>前端</th></tr>
+<tr><td>1</td><td><b>默认自动网段扫描</b></td><td><code>discovery_scan_ranges()</code>：本机网卡真实子网（地址数 &gt;1024 时以本机 IP 为锚点截 /24）∪ peer-cache/地址簿历史 IP 的 /24；去重上限 8 段、排除 loopback/169.254；<code>send_subnet_probes</code> 改用它</td><td>无新 UI（用户不配置）</td></tr>
+<tr><td>2</td><td><b>分级发现</b></td><td><code>DISCOVERY_CONFIRMATIONS</code> 有效报文计数；<code>scan_if_silent(manual)</code>：快照 → 1s → 零确认且距上次扫描 ≥60s 才扫；触发点：启动、手动刷新（<code>scan:true</code>，不受门控）、新网卡入组、广播线程每 60s</td><td>雷达刷新仍传 <code>scan:true</code></td></tr>
+<tr><td>3</td><td><b>宣告三连发</b></td><td><code>announce_burst()</code>：0/500/2000ms 三份；启动、手动刷新、rejoin 发现新接口时</td><td>—</td></tr>
+<tr><td>4</td><td><b>手动地址簿</b></td><td><code>favorites.json</code>（≤32 条，<code>ui_pref_dir</code>）；<code>unicast_targets()</code> = peer-cache ∪ 地址簿；<code>GET/POST /api/control/favorites</code>、<code>POST …/remove</code>（仅本机）；校验私网/链路本地、端口 1024-65535，成功后立即单播探测</td><td>☆ 收藏 = 置顶 + 写地址簿；诊断弹窗第 3 项「加入地址簿」按钮 + 列表（× 移除）</td></tr>
+<tr><td>5</td><td><b>短代码</b></td><td><code>POST /api/discovery/probe {code:"251"}</code> → <code>short_code_targets</code> 对本机每个 /24 前缀拼末段数字各发一次 probe</td><td>诊断弹窗输入 <code>#251</code></td></tr>
+<tr><td>6</td><td><b>确认制 / 回拨</b></td><td><code>DeviceInfo.reachable: Option&lt;bool&gt;</code>；新设备首次登记或换址时 <code>schedule_reach_check</code> → 裸 <code>TcpStream</code> 向对方 <code>/api/devices</code> 发最小 GET（1.5s，读到 <code>HTTP/1.</code> 即可达）；每设备 60s 内不重测；结果写回并 <code>schedule_devices_presence</code></td><td><code>peerState</code> 新增 <code>unreachable</code>；橙色空心点；状态文字「无法连接 · 看诊断」；<code>pickPeer</code> 拦截并 toast 说明原因；<code>peerAvailable</code> 排除</td></tr>
+<tr><td>7</td><td><b>发现日志</b></td><td>环形 200 条 <code>DiscoveryLog{ts,kind,ip,alias,msg}</code>，<code>/api/devices</code> 附带最近 50 条；kind：discover/move/reachable/unreachable/scan/probe/refresh/favorite</td><td>诊断弹窗第 6 项折叠列表，七类标签着色</td></tr>
+</table>
+
+<h2>三、真实环境验证（macOS dev 版 + Playwright）</h2>
+<table>
+<tr><th>#</th><th>用例</th><th>结果</th></tr>
+<tr><td>V1</td><td>启动后 <code>/api/devices.log</code> 记录 <code>[scan] 便宜路径零确认，扫描 4 个网段</code></td><td>通过</td></tr>
+<tr><td>V2</td><td>跨 /24 真实设备 Xiaomi 17 Pro（<code>10.161.119.48</code>）被扫到，<code>[discover] → [reachable]</code>，<code>reachable=true</code></td><td>通过（真实命中）</td></tr>
+<tr><td>V3</td><td>模拟 UDP announce 注入 port 19999 的设备 → <code>reachable=false</code>，日志 <code>[unreachable] 回拨 … 失败</code></td><td>通过</td></tr>
+<tr><td>V4</td><td>设备列表橙色空心点 + 「无法连接」文字；雷达点橙色空心</td><td>通过（截图）</td></tr>
+<tr><td>V5</td><td>点击不可达设备 → toast「可被发现但无法连接（对方防火墙 / 安全模式 / 单向网络过滤）」，不弹发送面板</td><td>通过（截图）</td></tr>
+<tr><td>V6</td><td>诊断弹窗第 3 项新文案、<code>#短代码</code> 代码样式、输入框 placeholder</td><td>通过（截图）</td></tr>
+<tr><td>V7</td><td>「加入地址簿」点击 → 列表显示「小米 · 10.161.119.48 :1688」，<code>favorites.json</code> 写入，日志 <code>[favorite]</code> + 立即 <code>[probe]</code></td><td>通过（截图）</td></tr>
+<tr><td>V8</td><td><code>#251</code> → 单播探测 → 日志 <code>[probe] 短代码 #251 → 探测 10.161.118.251</code></td><td>通过</td></tr>
+<tr><td>V9</td><td>发现日志展开：七类标签着色、时间列单行、地址簿标签不截断（Playwright 量测 timeH=17、emClip=false）</td><td>通过（截图）</td></tr>
+<tr><td>V10</td><td>× 移除地址簿 → 后端 <code>{"favorites":[]}</code>，文件 <code>[]</code>，列表消失</td><td>通过</td></tr>
+<tr><td>V11</td><td>周期分级兜底：12:14、12:20 两次 <code>[scan]</code>（设备过期后零确认才扫）</td><td>通过</td></tr>
+</table>
+<p class="small">未实机验证：Windows / Android 端的 <code>unreachable</code> 样式只做了 CSS 适配（<code>.m-dev-st.unreachable</code>），未在真机跑。</p>
+
+<h2>四、自测中发现并修复</h2>
+<table>
+<tr><th>#</th><th>位置</th><th>问题</th><th>修复</th></tr>
+<tr><td>B1</td><td><code>discovery_scan_ranges</code></td><td>大网段（/22）截 /24 时用网段起始地址做基准：本机 <code>10.161.118.43/22</code> 推断出扫 <code>10.161.116.0/24</code>，漏掉自己所在的 118 段</td><td><code>nets</code> 改存锚点 IP（本机 / 历史），抽出 <code>scan_range_for(network, mask, anchor)</code>，单测 <code>scan_range_uses_anchor_ip_for_large_networks</code> 锁住 /22、/24、/25、/32 四种</td></tr>
+<tr><td>B2</td><td>扫描网段 / 短代码候选</td><td>包含 <code>169.254.50.0</code>（awdl/bridge 自分配 link-local），扫它只是白发包</td><td>本机接口与历史 IP 均加 <code>is_link_local()</code> 排除</td></tr>
+<tr><td>B3</td><td>设备卡片状态文字</td><td>200px 窄栏下「可发现但无法连接 · 看故障诊断」被截断</td><td>缩短为「无法连接 · 看诊断」</td></tr>
+<tr><td>B4</td><td>发现日志列表</td><td>时间列 52px 放不下「月日 时分秒」导致换行；「地址簿」三字在 38px 列被截断</td><td>日志为进程内存态不跨天，时间只显示 <code>HH:MM:SS</code>（列 50px）；类型列 44px</td></tr>
+<tr><td>B5</td><td>「加入地址簿」按钮</td><td>渲染时输入为空即 disabled，WebKit 对 disabled→enabled 的按钮在合成事件下不重新 hit-test</td><td>改为只在忙时禁用，空输入由函数内 toast 提示；符合「单击即生效、有可见反馈」基线</td></tr>
+</table>
+
+<h2>五、自查瘦身（2 遍）</h2>
+<table>
+<tr><th>遍</th><th>内容</th><th>量化</th></tr>
+<tr><td>第 1 遍</td><td><code>use std::io</code> 合并进顶部 <code>use</code> 块；<code>unix_ms</code> 改用已导入的 <code>SystemTime/UNIX_EPOCH</code>；<code>discovery_scan_ranges</code> 两次 <code>get_if_addrs()</code> 合并为一次；<code>favorite_targets() -> Vec<(String,u16)></code> 精简为 <code>favorite_ips() -> Vec<String></code>（port 从未用到）；广播线程去掉多余的一层 <code>thread::spawn</code></td><td>server.rs −222 字符</td></tr>
+<tr><td>第 2 遍</td><td><code>fmtLogTime</code> 删除，<code>fmtTime(ts, withSec)</code> 加可选参数复用；<code>parseFavAddr</code> 复用 <code>parseManualTarget</code>（同一套 <code>[v6]:port</code> / <code>%25</code> / 局域网校验）</td><td>App.vue −511 字符；前端产物 328.96 → 328.48 kB</td></tr>
+<tr><td>无收益项</td><td>无新增依赖、资源、编译配置；<code>parse_tcp_target</code> / <code>is_lan_peer_str</code> / 控制接口三处 <code>split('%')</code> 各 1 行，抽函数收益为负</td><td>—</td></tr>
+</table>
+
+<h2>六、测试工具经验（回写技术实现文档经验表）</h2>
+<ul>
+<li>dev 版 WebView 经多次 HMR 后，CGEvent / AX 合成点击对部分按钮只触发 blur 不触发 <code>click</code>；fresh 重启后同一坐标正常。排 UI 问题前先重启 dev 版，不要在 HMR 污染状态下下结论。</li>
+<li>Playwright 用 <code>add_init_script</code> 伪装 <code>window.__TAURI_INTERNALS__</code> 可在 Chromium 里完整跑桌面端逻辑（vite 已配 <code>/api</code> 代理到 1688），适合验证按钮 enabled 态与点击链路；但浏览器端 <code>apiBase</code> 为空串不会拉 <code>/api/devices</code>，要验日志/设备渲染需经 <code>document.querySelector('#app').__vue_app__._instance.setupState</code> 直接注入。</li>
+<li>模拟「能听到但连不上」的设备：从本机真实 IP（非 127.0.0.1，收包线程会丢 loopback）向 <code>:53318</code> 发一条 <code>port</code> 指向关闭端口的 announce，id 用 16 位 hex、不能与本机 <code>discovery-id</code> 相同；用 <code>t=bye</code> 带同 token 可即时清理。</li>
+</ul>
+
+<h2>七、文档同步清单</h2>
+<p><code>README.md</code> / <code>README.en.md</code>（功能描述）、<code>CHANGELOG.md</code>、<code>docs/README.md</code>（索引）、<code>docs/spec/技术实现文档.html</code>（功能段 / API 表 +2 行 / 经验表）、<code>docs/spec/需求设计文档.html</code>、<code>docs/guides/保姆级使用说明.html</code>（本轮更新章节）、<code>docs/FAQ.md</code>（+2 问）、<code>docs/API.md</code>、<code>src/Intro.vue</code>（FAQ + 周边设备段）、<code>docs/design/软件介绍页设计稿.html</code>。</p>
+
+<h2>八、未完成 / 风险</h2>
+<ul>
+<li>Windows / Android 端 <code>unreachable</code> 样式未实机验证（仅 CSS 适配）。</li>
+<li>回拨探测每设备 60s 一次，64 台设备满载时每分钟 64 次轻量 TCP 连接，局域网可接受；公网接口已由 <code>is_lan_peer</code> 排除。</li>
+<li>未提交、未发版；等用户指令。</li>
+</ul>
+<h2>九、第 8 轮全量三遍深查与修复（同日下午）</h2>
+<div class="callout"><b>方法</b>五路并行全量通读 ~28,000 行（<code>server.rs</code> 1-6000 / 6000-12073、<code>App.vue</code> 1-4200 / 4200-8080 + 全部模块 + <code>style.css</code>、<code>lib.rs</code> + Android/iOS 原生 + CI/脚本）→ 逐条按行号亲验 → 跨边界接口一致性（27 处 HTTP / 23 个 Tauri 命令 / 9 类 WS 事件 / 常量）+ 六端功能矩阵 + 对抗裁决 + 漏网（<code>style.css</code> 5197 行全文）。另对正式版做黑盒探测（安全头 / Host / Origin / 路径穿越 / Range / 畸形 JSON）。<b>结论：无 P0；P1 ×2、P2 ×4、P3 ×23，修复 27 条。</b></div>
+<table>
+<tr><th>编号</th><th>级别</th><th>位置</th><th>问题</th><th>修复</th><th>验证</th></tr>
+<tr><td>P1-1</td><td>P1</td><td><code>App.vue:7918/7830/7753</code></td><td>昵称 / 手动发送地址 / 诊断 IP 三处单行输入框 <code>@keydown.enter</code> 无 IME 守卫，中文用户按回车选词会提交半截拼音并关闭弹框</td><td>统一 <code>onEnterKey(e, fn)</code>（<code>isComposing || keyCode===229</code> 则不提交）</td><td>Playwright：<code>isComposing:true</code> 不关闭、普通 Enter 提交</td></tr>
+<tr><td>P1-2</td><td>P1</td><td><code>App.vue:3878/3814/3837</code> ↔ <code>server.rs:9649</code></td><td><b>本轮引入</b>：移动壳收藏设备调 <code>POST /api/control/favorites</code>，后端 <code>mobile_client_only()</code> 对移动构建的 <code>/api/control/*</code> 一律 403 → 地址簿在 Android/iOS 完全不可用</td><td>中间件对 <code>favorites</code> 三条路由豁免移动端限制，保留回环 + <code>Sec-Fetch-Site</code> 门控</td><td>桌面门控五项（回环 200 / 非回环 403 / 其他控制接口 403 / WebView 放行 / 跨站 403）；Android 真机未验</td></tr>
+<tr><td>P2-1</td><td>P2</td><td><code>server.rs:918-947</code></td><td>网段扫描接口 PIN 未开时对局域网零认证，手动模式绕过间隔；实测非回环 <code>scan:true</code> 两次间隔 2s 均 200。本轮把范围从 /24 扩到 ≤8 段 = 放大 8 倍</td><td><code>code</code> / <code>scan:true</code> 仅接受回环来源（非回环 code 403、scan 降级）；手动 5s / 自动 60s 最小间隔</td><td>dev 版四项：非回环 scan 无 scan 日志、非回环 code 403、回环连打两次只扫一次、候选排除 169.254</td></tr>
+<tr><td>P2-2</td><td>P2</td><td><code>server.rs:7791</code></td><td><code>export_path_blocked</code> 缺 <code>.vimrc/.gvimrc/.exrc/.emacs/.emacs.d/.config/emacs/.config/nvim/.config/fish/.config/systemd/user/.tmux.conf/.bash_aliases/.xprofile/.xinitrc</code>、PowerShell 两处 profile 目录、<code>/etc/profile.d/</code>（前提 webview XSS，纵深）</td><td>补齐 13 项</td><td>单测 <code>export_blocklist_covers_login_exec_configs</code></td></tr>
+<tr><td>P2-3</td><td>P2</td><td><code>server.rs:8006</code></td><td><code>pet_import_source_blocked</code> 缺 <code>.pgpass</code>、Bitwarden/1Password/KeePassXC、浏览器 <code>Login Data</code>/<code>Cookies</code>/<code>logins.json</code>/<code>key4.db</code>（同前提）</td><td>目录 + 文件名双重匹配</td><td>单测 <code>pet_import_blocklist_covers_credential_stores</code></td></tr>
+<tr><td>P2-4</td><td>P2</td><td><code>App.vue:6046</code></td><td>Esc 关配对框 <code>needPin=false</code> 直置，绕过 <code>snoozePin</code> 的 60s 免打扰，2.5s 后又弹——「Esc 关不掉」</td><td>Esc 改调 <code>snoozePin()</code></td><td>Playwright：Esc 后 <code>pinSnoozeUntil</code> 距今 60s + toast</td></tr>
+<tr><td>P3 后端 ×11</td><td>P3</td><td>—</td><td>回拨被伪造 announce 借用做端口探测（本轮新增）；绑定表/地址簿写盘失败静默（本轮新增）；IPv6 宣告侧未过滤公网 GUA（本轮新增）；<code>bind_dualstack</code> 自检 accept 竞态误回落纯 IPv4；<code>delete_file</code> 的 <code>active_uploads</code> 键永不命中（死防线）；票据消费跳过审计日志；<code>reveal_path_cmd</code> iOS 走 <code>xdg-open</code>；<code>push_log_lvl</code> 锁内 O(2000) 双扫描；票据路径 Range 超界 401 而主路径 clamp；ZIP 字段无断言；<code>open_lan</code> 注释与行为矛盾</td><td>回拨仅对 TOFU 已绑定设备执行；写失败 <code>push_log_err/warn</code>；v6 侧 <code>is_lan_peer</code> 过滤；自检 300ms 内循环等探针；死防线改注释说明真实保护；补票据审计日志；iOS 显式 Unsupported；<code>ROUTINE_LOG_COUNT</code> 计数器；<code>range_ticket_len</code> clamp；<code>debug_assert!</code>；注释对齐「移动端始终开放」</td><td><code>range_ticket_len</code> 单测加 clamp 断言；其余靠编译 + 代码审查</td></tr>
+<tr><td>P3 前端 ×12</td><td>P3</td><td>—</td><td><code>submitPin</code> 走 <code>GET ?pin=</code>（实测未进日志，口径不一致）；上传 XHR 429 靠文案 <code>/并发/</code> 判定；<code>shareFile</code> 移动壳 <code>lanIp="--"</code> 无守卫；<code>loadFiles</code> 1.5s 复核无 epoch；<code>chatHtml</code> 缓存 key 直接 <code>.length</code>；<code>app-toast</code>/<code>mq</code> 监听无清理；剪贴板 1200ms 裸 setTimeout；手动发送 <code>endpointKey(null)</code> 提示不准；浏览器端剪贴板死分支注释；两处非按钮元素无 ARIA；<code>main.js</code> 无全局 errorHandler</td><td>改 <code>X-Access-Pin</code> 头；读 <code>pinRequired</code> 字段；<code>lanIp</code> 守卫回落 <code>apiBase</code>；复核加 epoch；<code>String(x || "")</code>；补 <code>setupDisposed</code>/<code>onUnmounted</code>；加卸载守卫；先 parse 判空；注释对齐；<code>role=button tabindex=0</code> + 键盘；Vue errorHandler + unhandledrejection + error（3s 节流 toast）</td><td>build 通过 / node --test 32/32</td></tr>
+<tr><td>P3 平台 ×7</td><td>P3</td><td>—</td><td>托盘失败兜底只 cfg linux；<code>env::args()</code> 非 UTF-8 panic；下载文件名无长度上限；qr-pet 重复 <code>CloseRequested</code>；<code>file_paths.xml</code> 死配置；CI 无 clippy；<code>.m-files-local</code> 死 CSS</td><td>全平台兜底；<code>args_os()</code>；<code>clamp_filename_bytes</code>（字节截断保扩展名不切 UTF-8）；删重复注册；删文件；CI 加 <code>clippy --lib -- -D warnings</code>（本地清零 16 条）；CSS 保留（模板有引用）</td><td><code>clamp_filename_bytes</code> 单测 ×4；clippy 本地 0 警告</td></tr>
+</table>
+<h3>亲验 / 对抗后剔除或降级</h3>
+<ul>
+<li><b>误报</b>：手动发送 <code>endpointKey(null)</code>「无 catch 静默中止」——4521 行有 catch；<code>.cargo/config.toml</code> 不在黑名单——子串匹配 <code>/.cargo/config</code> 已覆盖。</li>
+<li><b>实测排除</b>：<code>?pin=</code> 进日志——中间件 <code>path = uri().path()</code> 不含 query，探测值未出现在日志。</li>
+<li><b>降级</b>：回拨端口扫描（60s 节流 + 同 IP 单 id → ~1 端口/分钟）；<code>bind_dualstack</code> 竞态（后果仅 v6 失联）；移动壳 <code>lanIp="--"</code>（<code>running</code>/<code>lanIp</code> 同步赋值）；<code>loadFiles</code> 复核（触发面极窄）。</li>
+<li><b>不改（设计决策）</b>：<code>panic=abort</code>（体积考量，两路后端确认无外部可触发 unwrap）；<code>REQUEST_IGNORE_BATTERY_OPTIMIZATIONS</code>（侧载）；浏览器端剪贴板默认关（隐私保守）；<code>run_blocking</code> 10s 超时语义（改异步查询涉及控制面协议）；PIN 设置持锁落盘（低频，改动涉及并发语义）；Android <code>onDestroy</code> 停 Rust 服务（Kotlin 无 Rust 句柄，需架构调整）。</li>
+</ul>
+<h3>黑盒探测记录（正式版 v1.3.1.1）</h3>
+<p>安全头齐全（CSP / X-Frame-Options / nosniff / Referrer-Policy）；Host 伪造 <code>evil.com</code> → 400、<code>cc.local</code> → 400；Origin <code>evil.com</code> → 403；路径穿越 8 种形态全部 400/404；Range 边界（<code>bytes=-1</code> 206 / <code>bytes=999999999999-</code> 416 / 无效语法回退 200 全量，RFC 允许）；畸形 JSON 400/422、Content-Type 不符 415。<b>失误</b>：探测中对 <code>POST /api/control/stop</code> 从回环发了一次，把正式版服务停了，重启后 1s 恢复——控制接口写操作绝不进黑盒探测。</p>
+<h3>门禁</h3>
+<p><code>cargo check</code> 零警告 · <code>cargo clippy --lib -- -D warnings</code> 零警告（本地清零 16 条既有）· <code>cargo test</code> <b>69/69</b>（+6）· <code>npm run build</code> 通过 · <code>node --test</code> 32/32 · Android / iOS 目标编译预检因本机无 NDK / iOS SDK 未做，依赖 CI。</p>
+<h3>本轮自检</h3>
+<ul>
+<li>P1-2 是本轮「地址簿」引入的：验证只做了 macOS 桌面，没按「桌面通过 ≠ 端上通过」单独验 Android/iOS。</li>
+<li>P2-1 是本轮放大的既有问题：设计时只考虑了「本机用户手动刷新」这一个调用方，没把「局域网其他设备也能调这个接口」纳入威胁模型。</li>
+<li>跨边界接口（HTTP / Tauri / WS / 常量）核对全部一致，无字段 / 状态码漂移。</li>
+</ul>
+<h3>文档同步</h3>
+<p><code>README.md</code> / <code>README.en.md</code>（门禁命令）、<code>CHANGELOG.md</code>、<code>docs/README.md</code>、<code>docs/TESTING.md</code>（clippy + 新增测试 + 端上验证纪律）、<code>docs/SECURITY-MODEL.md</code>（发现 / 控制面 / 黑名单）、<code>docs/API.md</code>、<code>docs/spec/技术实现文档.html</code>（API 表 + 经验表）、<code>docs/guides/保姆级使用说明.html</code>、<code>src/Intro.vue</code>（安全段 + FAQ）、<code>docs/design/软件介绍页设计稿.html</code>。介绍页五屏通读：结构 / 配色 / 对齐符合基线，排版未动。</p>
+
+<h2>十、追加修复：附近设备名称完整展示 + Android 本地网络权限误报（同日晚）</h2>
+<h3>1. 附近设备名称被截断</h3>
+<p>现象：桌面设备栏 200px 宽，名称、状态与右侧收藏/历史按钮挤压后，名称区仅剩约 94px；`.tx-device-info b` 为单行 `nowrap + ellipsis`，`Xiaomi 17 Pro M-1731` 显示为 `Xiaomi 17 Pro…`。</p>
+<ul>
+<li>桌面/窄窗设备栏：名称改为最多 3 行（`-webkit-line-clamp:3` + `word-break:break-word`），状态行仍单行；最长 20 字符昵称在 94px 宽度下可完整显示。</li>
+<li>手机 App 设备页：`.m-dev-nm b` 改为最多 2 行；393px 宽单行显示，320px 宽两行完整显示。</li>
+<li>验证：Playwright 注入 `Xiaomi 17 Pro M-1731` 与 20 字符中文名，1180×840 / 980×700 / 393×852 / 320×700 四档均 `scrollHeight == clientHeight`、无截断、无横向溢出；真实 Tauri 窗口（1180×840）截图确认显示完整两行。</li>
+</ul>
+<h3>2. 手机 App 安装后提示“未授予本地网络权限”</h3>
+<p>根因：`MainActivity.kt` 在 `Build.VERSION.SDK_INT &gt;= 36` 时就申请 `ACCESS_LOCAL_NETWORK`。按 Android 官方口径，Android 16（API 36）本地网络默认开放，临时以 `NEARBY_WIFI_DEVICES` 做组门禁，`ACCESS_LOCAL_NETWORK` 不是可单独授予的运行时权限；此时 `requestPermissions` 会直接返回 <code>DENIED</code>，触发误报。实测该 Xiaomi 17 Pro 在桌面附近设备里仍在线、UDP 发现与 1688 回拨均正常（其服务返回 401 配对码即证明局域网可达），权限实际未拦截。</p>
+<ul>
+<li>权限申请门槛改为 Android 17+（`SDK_INT &gt;= 37`），并在申请前 `checkSelfPermission`，已授予不重复请求；低版本写一条 `Log.i` 便于取证。本地网络与通知权限改为分两次申请（部分 ROM 同批只弹第一个框，第二个直接回 DENIED）。</li>
+<li>Android 17+ 真拒绝时，长 Toast（会被系统截断）改为 `AlertDialog`：说明影响，提供“去设置”（跳应用详情页）与“稍后”。</li>
+<li>AndroidManifest 注释同步为“Android 17+ 运行时权限；Android 16 及以下不要申请”。</li>
+<li>本机无 JDK 17 / Android SDK platform 37，Kotlin 编译与真机验证依赖 CI 构建新 APK；未在本轮声称端上通过。</li>
+</ul>
+<h3>3. 自动昵称后缀改为 A-Z</h3>
+<p>自动昵称由「设备名-4 位随机数（1000-9999）」改为「设备名-单个大写字母 A-Z」，例如 <code>Xiaomi 17 Pro Max-O</code>、<code>Mac Chrome-V</code>。</p>
+<ul>
+<li>设备名截断上限从 15 字放宽到 18 字（后缀 <code>-A</code> 只占 2 字），<code>Xiaomi 17 Pro Max</code> 不再被截成 <code>Xiaomi 17 Pro M</code>。</li>
+<li>旧版自动昵称（以 <code>-1234</code> 结尾）在首次启动时一次性迁移为新格式，并按更长的设备名重新取基名；用户手动设置的昵称（<code>lft-nick</code>）保持不变。</li>
+<li>UA-CH 异步补型号时保留原字母后缀；用户改过昵称则不再自动覆盖。</li>
+<li>验证 4/4：Android 壳设备名生成、旧数字后缀迁移、手动昵称优先、浏览器 UA 兜底；<code>/api/hello</code> 上报的昵称与界面一致。release 版本实机 localStorage 已迁移为 <code>Mac-H</code>，手动昵称 <code>hank-li-Mac</code> 仍优先显示。</li>
+</ul>
+
+<h3>4. 验证与产物</h3>
+<p><code>npm run build</code> 通过（CSS 169.25 kB）；桌面壳 16 状态 × 2 尺寸 32/32 通过；设备名四档断言通过；真实 debug 与 release 窗口截图均确认名称完整换行。重建 release 并重做安装窗：DMG <b>2,589,609 B</b>（UDBZ，UDZO 3,185,654 B），挂载五项资源齐全，release 冒烟服务在跑；产物上 p1 桌面浏览器 22/22、p2 手机+iPad 13/13。工作树仍未提交/未发版。</p>
+
+<div class="small">CC Flash · 2026-12-02 · 附近设备发现增强 + 第 8 轮全量三遍深查 + 设备名/Android 权限/自动昵称 A-Z 追加修复</div>
+</body></html>

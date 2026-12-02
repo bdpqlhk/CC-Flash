@@ -1,10 +1,13 @@
 package com.ccflash.app
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -14,6 +17,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private val reqLocalNetwork = 0xCCF1
+  private val reqNotifications = 0xCCF2
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -34,22 +40,36 @@ class MainActivity : TauriActivity() {
     }
     startLocalService()
     ensureBatteryOptimizationExemption()
-    // 运行时权限: 通知(Android 13+) + 本地网络(Android 16/17 的 LNP)。
-    // 本地网络权限缺失时, 连接电脑地址、UDP 多播发现、上传下载会被系统拦截,
-    // 表现为"一直连不上"; 拒绝也不崩溃, 用户可在系统设置里补授权。
-    val perms = mutableListOf<String>()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-    }
-    if (Build.VERSION.SDK_INT >= 36) {
+    // 运行时权限: 本地网络(仅 Android 17+/API 37 的 LNP) → 通知(Android 13+)。
+    // 关键: Android 16 及以下本地网络默认开放, ACCESS_LOCAL_NETWORK 并不是可单独授予的
+    // 运行时权限(Android 16 临时用 NEARBY_WIFI_DEVICES 做组门禁)。在这些系统上调用
+    // requestPermissions 会被立即判 DENIED, 造成"装完就提示未授权"的误报——实测此时
+    // 多播发现/UDP/HTTP 仍全部可用。只有 Android 17 起该权限才真正生效并需要运行时申请。
+    // 两个权限分开申请: 同一批申请在部分 ROM 上只会弹第一个框, 第二个直接回 DENIED。
+    if (Build.VERSION.SDK_INT >= 37) {
       // 字符串形式: 低版本 compileSdk 下没有该常量也不影响编译
-      perms.add("android.permission.ACCESS_LOCAL_NETWORK")
-    }
-    if (perms.isNotEmpty()) {
-      try {
-        requestPermissions(perms.toTypedArray(), 0)
-      } catch (_: Throwable) {
+      val localNet = "android.permission.ACCESS_LOCAL_NETWORK"
+      if (checkSelfPermission(localNet) != PackageManager.PERMISSION_GRANTED) {
+        try {
+          requestPermissions(arrayOf(localNet), reqLocalNetwork)
+        } catch (_: Throwable) {
+          requestNotificationsIfNeeded()
+        }
+      } else {
+        requestNotificationsIfNeeded()
       }
+    } else {
+      Log.i("CCFlash", "skip ACCESS_LOCAL_NETWORK request: SDK ${Build.VERSION.SDK_INT} < 37 (LNP not enforced)")
+      requestNotificationsIfNeeded()
+    }
+  }
+
+  private fun requestNotificationsIfNeeded() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+    try {
+      requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), reqNotifications)
+    } catch (_: Throwable) {
     }
   }
 
@@ -59,19 +79,43 @@ class MainActivity : TauriActivity() {
     grantResults: IntArray
   ) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-    if (requestCode != 0) return
-    for (i in permissions.indices) {
-      if (permissions[i] == "android.permission.ACCESS_LOCAL_NETWORK" &&
-        grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
-        // 拒绝后系统会拦掉局域网连接/发现, 界面只会表现为"连不上";
-        // 首次拒绝必须明确告知用户去哪里补授权。
-        Toast.makeText(
-          this,
-          "未授予本地网络权限：附近设备发现与电脑连接将不可用，请到系统设置 → 应用 → CC Flash → 权限中开启",
-          Toast.LENGTH_LONG
-        ).show()
-        return
+    when (requestCode) {
+      reqLocalNetwork -> {
+        for (i in permissions.indices) {
+          if (permissions[i] == "android.permission.ACCESS_LOCAL_NETWORK" &&
+            grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED) {
+            // Android 17 拒绝后系统会拦掉局域网连接/发现, 界面只会表现为"连不上";
+            // 必须明确告知用户去哪里补授权(Toast 长文案会被系统截断, 改用可点"去设置"的弹窗)。
+            showLocalNetworkDeniedNotice()
+            return
+          }
+        }
+        requestNotificationsIfNeeded()
       }
+      reqNotifications -> Unit
+    }
+  }
+
+  private fun showLocalNetworkDeniedNotice() {
+    try {
+      AlertDialog.Builder(this)
+        .setTitle("需要本地网络权限")
+        .setMessage("未授予「本地网络」权限，附近设备发现与电脑连接将不可用。请到系统设置 → 应用 → CC Flash → 权限中开启。")
+        .setPositiveButton("去设置") { _, _ ->
+          try {
+            startActivity(
+              Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            )
+          } catch (_: Throwable) {
+            Toast.makeText(this, "请在系统设置中为 CC Flash 开启本地网络权限", Toast.LENGTH_LONG).show()
+          }
+        }
+        .setNegativeButton("稍后", null)
+        .setOnDismissListener { requestNotificationsIfNeeded() }
+        .show()
+    } catch (_: Throwable) {
+      Toast.makeText(this, "未授予本地网络权限，请在系统设置中为 CC Flash 开启", Toast.LENGTH_LONG).show()
+      requestNotificationsIfNeeded()
     }
   }
 

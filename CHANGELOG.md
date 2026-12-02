@@ -7,6 +7,22 @@
 
 ## 最近版本
 
+### 2026-12-02（已发版 v1.3.1.2，prerelease/未签名）
+
+- 🖥 **附近设备名称完整展示**：桌面设备栏名称由单行省略改为最多 3 行、手机设备页 2 行，20 字符昵称不再被截断。
+- 🤖 **Android 本地网络权限误报修复**：仅在 Android 17+（API 37）申请 `ACCESS_LOCAL_NETWORK`，Android 16 及以下不再申请（此前会被系统直接判 DENIED，装完即误报“未授予本地网络权限”）；与通知权限分开申请，真实拒绝时改为可“去设置”的弹窗。
+- 🏷 **自动昵称后缀改为 A-Z**：`设备名-随机字母`（如 `Xiaomi 17 Pro Max-O`），设备名上限 15→18 字；旧数字后缀自动迁移，手动昵称优先不变。
+- 📦 **安装包继续瘦身**：`icon.icns` 349,479→114,316 B（−67.3%）、卷图标 26,112→9,606 B（−63.2%），最终 DMG 约 2.59 MB（UDBZ）。
+- 🔎 附近设备发现增强（参考 LocalSend 1.19 设计）：**默认自动网段扫描**——不加设置项，后端自动推断本机网卡真实子网 + peer-cache/地址簿历史设备所在 /24（最多 8 段、每段 ≤1024 地址、排除 169.254），**分级发现**只在组播/广播/单播心跳 1s 零确认时才扫（自动扫描 60s 最小间隔），解决企业多 VLAN 下电脑与手机互相看不到的问题；真实环境实测启动后扫到另一 /24 的 Xiaomi 17 Pro。
+- 📡 **宣告三连发**（0/500/2000ms）在启动、手动刷新、新网卡入组时触发；**确认制回拨**：新设备首次登记时本机向对方 `/api/devices` 发轻量 HTTP 探测，失败标为「无法连接」（橙色空心点），点卡片直接拦截并提示原因；**发现日志**（环形 200 条，随 `/api/devices` 下发最近 50 条）记录首次发现/换址/可达/不可达/扫描/探测/刷新/地址簿，诊断弹窗第 6 项按类型着色展示。
+- ⭐ **手动地址簿**（`favorites.json`，≤32 条，`/api/control/favorites` 仅本机）：收藏设备 = 置顶 + 写入地址簿，之后永久参与单播探测；**`#短代码`**：诊断弹窗输入 `#251` 对本机每个 /24 前缀拼末段数字各探一次。
+- 🛠 自测中修复 1 个 bug：大网段（/22）截 /24 时误用网段起始地址，推断出扫 `10.161.116.0/24` 而漏掉本机所在的 118 段；改为以本机/历史 IP 为锚点，加单测锁住。
+- ✅ 门禁：`cargo check` 零警告；`cargo test` 63/63（新增 7 条）；`npm run build` 通过，前端产物 328.48 kB（低于改前 328.96 kB）；`node --test` 32/32。真实环境（macOS dev 版 + Playwright）验证 11 项通过，详见历史改动记录。
+- 🔍 **第 8 轮全量三遍深查**（五路并行全读 ~28,000 行 → 逐条亲验 → 跨边界/六端矩阵/对抗裁决）：无 P0；**P1 ×2、P2 ×4、P3 ×23**，修复 27 条，6 条为设计决策不改（`panic=abort`、电池优化权限、浏览器端剪贴板默认关、`run_blocking` 超时语义、PIN 设置锁内落盘、Android `onDestroy` 停 Rust 服务需架构调整）。
+- 🐛 **P1-2（本轮引入）** 移动壳收藏设备调 `POST /api/control/favorites` 必 403（`mobile_client_only()` 对移动构建的 `/api/control/*` 一律拒绝），地址簿在 Android/iOS 完全不可用——中间件对 `favorites` 三条路由豁免，保留回环 + 跨站门控。**P1-1** 昵称/手动发送地址/诊断 IP 三处输入框 Enter 无 IME 守卫，中文用户按回车选词会提交半截拼音——统一走 `onEnterKey(e, fn)`。**P2** Esc 关配对框绕过 `snoozePin` 改为同语义；网段扫描/短代码限本机来源 + 手动 5s 间隔（实测非回环 `scan:true` 两次间隔 2s 均 200 的放大面已关）；导出黑名单补 vimrc/emacs/fish/systemd/PowerShell profile 等 13 项；导入黑名单补 pgpass/Bitwarden/1Password/KeePassXC/浏览器 Login Data 与 Cookies。
+- 🛠 **P3**：回拨验证仅对 TOFU 已绑定设备执行；绑定表/地址簿写盘失败加错误日志；IPv6 宣告侧过滤公网 GUA；`bind_dualstack` 自检 300ms 内循环等探针（真实客户端抢连不再误回落纯 IPv4）；删除接口的 `active_uploads` 死防线改为注释说明真实保护机制；票据消费补审计日志；`reveal_path_cmd` iOS 显式 Unsupported；日志入队 O(2000) 扫描改计数器；票据路径 Range 超界 end 与主路径同样 clamp；ZIP 打包字段加 debug_assert；`open_lan` 注释与"移动端始终开放"行为对齐；前端：PIN 走 `X-Access-Pin` 头不再拼 URL、上传 XHR 429 改读 `pinRequired` 字段不靠文案、`shareFile` 移动壳 `lanIp="--"` 守卫、`loadFiles` 1.5s 复核加 epoch、`chatHtml` 缓存 key 防御式取值、`app-toast`/`mq` 监听补 `setupDisposed`/`onUnmounted` 清理、剪贴板延迟启动加卸载守卫、手动发送空目标先判空、两处非按钮元素补 role/tabindex/键盘、`main.js` 全局 errorHandler（Vue errorHandler + unhandledrejection + error，3s 节流 toast）；平台：托盘失败兜底全平台、`env::args` → `args_os`、下载文件名按字节截断保留扩展名、qr-pet 重复 `CloseRequested` 删除、`file_paths.xml` 死配置删除。
+- ✅ 门禁升级：`cargo clippy --lib -- -D warnings` 本地 0 警告并加入 CI；`cargo test` **69/69**（+6）；`node --test` 32/32。真实验证：dev 版 P2-1 四项（非回环降级/403、回环 5s 间隔、候选排除 169.254）通过；Playwright P1-1（IME Enter 不提交、普通 Enter 提交）与 P2-4（Esc 后 60s 免打扰 + toast）通过；P1-2 门控组合五项（回环 200/非回环 403/其他控制接口 403/WebView 放行/跨站 403）通过，Android 真机未验。
+
 ### 2026-12-01（已发版 v1.3.1.1，prerelease/未签名）
 
 - 🔍 第 7 轮三遍全量深度检查（后端 11,367 行 + 壳/Android/CI/脚本 + 前端关键路径）：未发现 P0/P1，修复 12 条 P2。

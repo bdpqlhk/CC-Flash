@@ -3,7 +3,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <!-- Android 16+ 本地网络保护(LNP): 连接电脑局域网地址/UDP 多播需要. 低版本忽略该权限 -->
+    <!-- Android 17+(API 37) 本地网络保护(LNP): 局域网连接/UDP 多播的运行时权限.
+         Android 16 及以下 LNP 未强制(临时用 NEARBY_WIFI_DEVICES 做组门禁), 运行时不要申请,
+         否则 requestPermissions 会直接返回 DENIED, 造成"装完就提示无权限"的误报. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- 接收 UDP 多播(附近设备发现)必须持有 WifiManager.MulticastLock, 见 MainActivity.kt -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
