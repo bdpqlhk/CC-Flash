@@ -1,0 +1,100 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</h1>
+<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本仍为 1.3.1 / 最新 tag v1.3.1.2，本轮改动<b>未提交、未发版</b>。</div>
+<div class="callout"><b>结论</b>六轮审查未发现 P0（无无需前置条件的匿名远程 RCE / 任意文件读写 / 路径穿越）；确认 7 项 P1、约 20 项 P2，以及若干 P3。全部代码级问题已修复，并做 3 遍全功能自测（run-selftest 3 轮 p1/p2/p3）、3 遍产物瘦身、p4 八档视口 3 遍与 3 遍收尾深查；剩余风险集中在真机/平台运行验证与少量需要原生对话框能力的设计项。</div>
+
+<h2>一、审查方法（6 轮）</h2>
+<ul>
+<li><b>第 1 轮</b>：HTTP/API/认证/文件/聊天/WebSocket/安全（server.rs 5999–11050 等）。</li>
+<li><b>第 2 轮</b>：UDP 发现/TOFU/服务生命周期/持久化（server.rs 1–5999、10023–10810）。</li>
+<li><b>第 3 轮</b>：前端桌面/共享逻辑（App.vue 1–4330、4534–6699）。</li>
+<li><b>第 4 轮</b>：前端模板/移动壳/浏览器/CSS（App.vue 6699–8351、style.css 全量）。</li>
+<li><b>第 5 轮</b>：平台/Android/iOS/CI/发版/依赖（lib.rs、gen/android、release.yml、scripts）。</li>
+<li><b>第 6 轮</b>：六端矩阵、跨边界契约、对抗与运行时 PoC；逐条亲验子审查行号。</li>
+</ul>
+
+<h2>二、P1 修复</h2>
+<table>
+<tr><th>#</th><th>问题</th><th>修复</th></tr>
+<tr><td>P1-1</td><td>TOFU 绑定静默 90s 后任意 token 可跨 IP 接管</td><td>发现令牌持久化到 <code>discovery-token</code>；跨 IP 迁移必须 token 一致；在线期间只保留 link-local v6→IPv4 例外；新增 stale 迁移单测</td></tr>
+<tr><td>P1-2</td><td>回拨探测端口轮换绕过 60s 节流，每包起线程/内网连接放大</td><td>时间戳在 spawn 前原子占位；端口抖动不再重置；全局 8 路探测配额；只回拨私网；线程创建失败复位；失败日志按来源限流</td></tr>
+<tr><td>P1-3</td><td>符号链接 + inline MIME 不一致导致同源存储型 XSS</td><td>下载的 MIME/inline 判定使用 canonical 真实相对名；所有下载响应加 <code>X-Content-Type-Options: nosniff</code>；运行时 PoC 从 <code>text/html inline</code> 变为 <code>attachment</code>，正常图片/文本仍 inline</td></tr>
+<tr><td>P1-4</td><td>IPv6 link-local 直发被地址正则误杀</td><td>移除字符正则，交给 <code>isLanHost</code>（支持 <code>%zone</code>）；<code>formatHost</code> 把 <code>%</code> 编码为 <code>%25</code></td></tr>
+<tr><td>P1-5</td><td>上传队列 401 后继续跑，整批文件逐个失败</td><td><code>uploadPinPaused</code> 队列级暂停；配对成功/关闭令牌后恢复；失败行不再无限打码</td></tr>
+<tr><td>P1-6</td><td>iOS Safari + 访问令牌下载在 await 后丢用户激活，静默失败却提示成功</td><td>点击手势内同步预留空白窗，拿到票据后导航；异常关闭窗口并明确提示</td></tr>
+<tr><td>P1-7</td><td>PR CI 只验证 Linux，平台构建问题到发版才暴露</td><td>CI 增加 macOS/Windows <code>cargo check</code> 矩阵与前端 <code>node --test</code>；Android 仍由 release 构建（本地无 NDK）</td></tr>
+</table>
+
+<h2>三、P2 修复（重点）</h2>
+<ul>
+<li><b>安全/命令面</b>：导出/导入黑名单补父目录 canonical（符号链接/8.3 短名）与 <code>.config/git</code>、<code>.cargo/credentials</code>、<code>.gradle</code>、<code>.android</code>、<code>.claude</code>、<code>.codex</code>、浏览器 profile 等；共享目录高风险判定加入 <code>.ssh/.gnupg/.aws/.kube/.config/*</code>、Keychains、LaunchAgents/Daemons 与系统目录；分享票据 generation 检查移入锁内，<code>RecentTicket</code> 增加 generation；<code>devices:changed</code> 1s 合并；设备表满额先清过期、再淘汰最旧；</li>
+<li><b>生命周期/平台</b>：<code>.ccimport-*.ccpart</code> 过期清理；托盘/退出先 <code>stop()</code> 再 flush；<code>flush_persistents</code> 补 peer-bindings/peer-cache/favorites；Windows 用 socket2 显式 <code>set_only_v6(false)</code> 并对 v4-mapped 回环自检折回（macOS 实测恢复双栈监听）；Android 前端停止/启动时通过 <code>CCDevice</code> JS 接口同步停/启保活服务；capability 拆出 pet 窗最小权限；</li>
+<li><b>前端</b>：429 按 <code>pinRequired</code> 区分配对锁定/普通限流；票据预取改串行，陈旧 PIN 首个 401 即停；待确认回执随会话重置/清空消息清理；共享目录切换 IPC 异常恢复服务；<code>control_status_cmd</code> 统一超时；取消发送保留 AbortError；昵称/自动昵称双写 Rust pref；缩略图令牌失败短退避重试；<code>loadSharedClip/refreshPeers</code> 在途互斥；截断列表不误报新增且完整↔截断切换重建基线；移动端停止/重启推进 sessionEpoch；空 apiBase 与 <code>lanIp="--"</code> 统一守卫；</li>
+<li><b>多端</b>：Android App 文件夹入口明确提示（wry 无目录选择）；iOS Safari 18.4+ 放行 webkitdirectory、iOS App 仍提示；Android 纯浏览器 PDF 改下载；iOS 复制兜底框 16px；手机文件页补刷新入口；</li>
+<li><b>工程</b>：<code>api-push.sh</code> 增加 main 分支检查与二进制 keystore/证书魔数扫描；Gradle Wrapper 固定 SHA-256；macOS 启动时用当前 exe 重写 LaunchAgent；DMG 图标注入失败直接失败；iOS 实验脚本 ATS 改为 <code>NSAllowsLocalNetworking</code>；删除含本机绝对路径的 diagram <code>.motion.json</code> 并加入 .gitignore。</li>
+</ul>
+
+<h2>四、自测（修复后 2 遍）</h2>
+<ul>
+<li><b>第 1 遍</b>：<code>.selftest/run-selftest.sh</code> 3 轮 p1/p2/p3 全 0 失败（桌面浏览器 / 手机+iPad / API 边界）；p4 UX <b>19/19</b>。</li>
+<li><b>第 2 遍</b>：再次 run-selftest 3 轮全 0；p4 <b>19/19</b>。</li>
+<li><b>门禁</b>：<code>cargo test</code> <b>74/74</b>（新增 stale TOFU 等）、<code>cargo clippy --lib -- -D warnings</code> 0、<code>npm run build</code> 通过（JS 338.42 kB）、<code>node --test</code> 全通过、<code>tauri build --debug --no-bundle</code> 通过（capability/配置校验）。</li>
+<li><b>运行时 PoC</b>：符号链接 <code>.png → .html</code> 的 <code>?inline=1</code> 由 <code>text/html inline</code> 变为 <code>text/html + nosniff + attachment</code>；正常 <code>.png/.txt</code> 仍 <code>inline</code>；macOS dev 恢复 <code>[::]</code> 双栈监听。</li>
+</ul>
+
+<h2>五、3 遍收尾深查发现并修复的额外问题</h2>
+<ul>
+<li>IPv6 正则允许 <code>%</code> 却仍不允许 zone 的接口名（<code>%en0</code> 的 <code>n</code>）——直接移除正则，交 <code>isLanHost</code>。</li>
+<li>文件列表从“截断”切到“完整”的第一份快照会误报新增——增加 <code>wasTruncated</code>，两种截断态都跳过新增 diff。</li>
+<li>iOS 预留空白窗在 <code>authedDownloadUrl</code> reject 时未关闭——补 try/catch 关闭。</li>
+<li>iOS App（wry）与 Safari 18.4 的目录选择能力不同——移动壳内仍提示，仅浏览器 18.4+ 放行。</li>
+<li>双栈自检把 <code>::ffff:127.0.0.1</code> 当非 loopback——折回 v4 后判定，macOS 实测恢复双栈。</li>
+</ul>
+
+<h2>六、同日后续变更：移除手动 CIDR，默认自动 /16</h2>
+<p>按用户要求移除「CC设置 → 跨网段扫描」及所有 CIDR 配置，改为默认自动全量扫描：每个本机私网 IPv4 取所在 /16（覆盖同 LAN 的不同 VLAN/网段，如 10.161.118/119/248），历史设备仍取 /24；合计地址上限 131068，单飞，每批 200 台/批间 100ms，大网段自动间隔 1800 秒、小网段 60 秒，手动刷新 5 秒但仍受单飞限制。同步删除前端设置卡片/移动设置行、Tauri 配置命令、`scan-cidrs.json`、扫描 UI 自测与相关单测。</p>
+<p>真实验证：dev 环境启动后自动扫描 <code>10.161.0.0/16</code> 与历史 /24，发现本机 /22 之外的 <code>10.161.18.46</code>（Windows Edge）并回拨成功；设置页桌面/移动两分支均不再渲染扫描入口；<code>cargo test</code> 71/71（复验后 72/72）、clippy 0、p4 19/19、run-selftest 两遍各 3 轮全 0。大网段连续扫描风险用 1800s 间隔、非阻塞探测与 <code>DISCOVERY_SCAN_RUNNING</code> 单飞收敛。</p>
+
+<h2>七、剩余风险 / 未验证</h2>
+<ul>
+<li>Android/iOS 真机未验证（WI-FI、权限、后台、保活、文件选择器）；iOS 当前只交付 Safari，无 IPA。</li>
+<li>Windows/macOS 平台结论为代码/配置级；未在 Windows 真机跑双栈、PE 版本资源与安装包。</li>
+<li>导出/保存与共享目录的 <code>force</code> 仍信任渲染层参数；完整“原生对话框一次性 token”需产品/平台改造，本轮只补齐黑名单与父目录 canonical。</li>
+<li>Android 保活停/启通过 <code>CCDevice</code> JS 桥接，需真机确认 WebView 注入与 <code>stopService</code> 行为。</li>
+<li>签名发布只公证/装订 DMG，<code>.app</code> 本体未装订；离线首次启动风险未真机验证。</li>
+<li>发现 token 仍在 UDP 宣告中明文传输：能嗅探局域网的攻击者理论上可重放通过 TOFU 校验；完整防护需设备签名身份或用户确认迁移，本轮只提高无嗅探攻击的门槛。</li>
+<li>上传超时/超大小等未认证 warn 尚未全部接入 <code>log_admit</code>（回拨路径已接入）；极端洪泛仍可挤占日志环，属残余 P3。</li>
+<li>工作树未提交、未发版。</li>
+</ul>
+
+<h2>八、全功能自测 3 遍 + 产物瘦身 3 遍 + 全端 UX 深查（2026-12-03）</h2>
+<p>按「所有功能点至少 3 遍、所有产物至少瘦身 3 遍、不能改业务逻辑」执行 <code>.selftest/run-all.sh</code>：阶段 1 的 <code>run-selftest.sh</code> 自动跑 3 轮 p1 桌面浏览器 / p2 手机+iPad / p3 API 边界，全部 0 失败；p4 八档视口 UX 连续 3 遍均 <b>19/19</b>。</p>
+<h3>产物瘦身（macOS 本地产物）</h3>
+<table><tr><th>产物/资源</th><th>结果</th></tr>
+<tr><td>Pass1 基线</td><td>release 构建 + 自定义安装窗 DMG + 体积清单；DMG 校验通过</td></tr>
+<tr><td>Pass2 卷图标</td><td>原版 <b>9,606 B</b>；iconutil 重建 30,692 B、PIL 限色 RGBA 29,773 B，均未更小，保留原版（备份在 /tmp）</td></tr>
+<tr><td>Pass3 DMG 格式</td><td>UDBZ <b>2,598,104 B</b> vs UDZO 3,193,927 B，保留更小的 UDBZ；挂载内容五项齐全、卷/文档自定义图标位校验通过</td></tr>
+<tr><td>安装窗资源</td><td>background.png 1120×840 4-bit <b>7,294 B</b>；doc-icon.icns <b>4,355 B</b>；帮助 RTF 5,327 B；均为安装窗实际资源</td></tr>
+<tr><td>应用产物</td><td>App 目录 4,252 KB；主二进制 <b>4,234,752 B</b>；icon.icns 114,316 B</td></tr></table>
+<p>瘦身只改 DMG 打包格式/资源筛选，未改任何业务代码；<code>git status</code> 无 dmg-assets/icons 变更，Pass3 重新打开 release .app 冒烟服务就绪。</p>
+<h3>全端 UX 深查</h3>
+<ul>
+<li>p4 八档视口 1280/1180/1000/900/768/560/393/320：无横向溢出、输入栏在视口内、触屏输入 16px；连续 3 遍全过。</li>
+<li>移除「跨网段扫描」后重新截图桌面 1180 与移动 393 设置页：无空卡片/空行、无扫描入口（文本引用为 0）、卡片间距一致；移动端底部导航与安全区正常。</li>
+<li>release 桌面窗口 1180×840 截图：侧栏/设备栏/时间线/输入栏对齐，无遮挡；自动 /16 扫描实际发现本机 /22 之外的 <code>10.161.18.46</code> 并回拨成功。</li>
+<li>安装窗：560×420、图标 104、应用/应用程序/帮助文档位置与背景同比例；<code>verify-dmg.sh</code> 校验卷图标与文档图标位。当前会话 Finder 无法新开窗口，安装窗像素截图未能获取，以布局参数与挂载校验为准。</li>
+</ul>
+<h3>未验证</h3>
+<ul><li>Windows/Android/iOS 产物未在本地构建/真机验证（本机只构建 macOS aarch64）；Windows/Android 需 CI。</li><li>Finder 安装窗视觉截图受当前 GUI 会话限制；资源文件、布局脚本与 verify-dmg 均通过。</li></ul>
+
+<h3>复验补记（发现专项 3 轮 + 本轮新修 3 项）</h3>
+<p>在最终产物上补跑：全功能 3 轮 <b>177/177</b>；发现专项 3 轮 <b>40/40</b>（发现状态、日志去重、地址簿增删、单播/短代码探测、WS <code>devices:changed</code>/<code>devices:presence</code>、bye 即时移除）；p4 八档视口 3 遍均 <b>19/19</b>；<code>cargo test</code> <b>72/72</b>、clippy 0。</p>
+<table><tr><th>编号</th><th>问题</th><th>修复</th></tr>
+<tr><td>P0</td><td><code>broadcast_devices_changed</code> 误写成调用 <code>schedule_devices_changed</code>，形成每秒自我递归线程链，且 <code>devices:changed</code> 永不发出</td><td>改为 <code>broadcast_event("devices:changed")</code>，新增回归单测</td></tr>
+<tr><td>P2</td><td>已绑定设备每 3s 心跳都写一条伪「地址变为同一地址」日志，200 条环形日志被刷满</td><td>只在首次发现/真实换址时写日志；心跳不再写</td></tr>
+<tr><td>P1</td><td><code>/16</code> 扫描对不可达地址阻塞 <code>sendto</code>，ARP 队列满后整轮卡死、单核 100% 超过 4 分钟</td><td>探测 socket 非阻塞（缓冲满即丢弃）；实测单轮约 <b>294s</b>，服务全程可用；大网段自动扫描间隔 300s→<b>1800s</b> 控制占空比，手动刷新不受限</td></tr></table>
+<p>真实网络验证：自动/手动扫描均记录 5 个网段（本机 /16 + 历史 /24），发现本机 /22 之外的 <code>10.161.18.46</code> 且回拨成功；地址簿原有条目（<code>10.161.119.48</code> 小米）未被测试清理。</p>
+
+<div class="small">CC Flash · 2026-12-03 · 全仓六轮深度审查与健壮性修复</div>
+</body></html>

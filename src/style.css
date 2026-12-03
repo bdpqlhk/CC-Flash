@@ -3881,6 +3881,7 @@ html[data-android-app="1"] .shell.has-mobile-tabs > .main { padding-top: 0; }
 .m-mode-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .m-mode-btn { min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--text3); font: 500 11px/1 var(--mono); letter-spacing: .04em; cursor: pointer; }
 .m-mode-btn.on { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.m-mode-btn:disabled { opacity: .45; cursor: default; }
 .m-token { display: block; margin: 7px 0 0; padding: 0; border: 0; background: none; color: var(--accent-text); font: 400 26px/1.15 "Songti SC", "Noto Serif SC", serif; letter-spacing: .18em; cursor: pointer; }
 .m-token:active { opacity: .65; }
 .m-token-off { color: var(--text3); font: 400 13px/1.4 var(--mono); letter-spacing: .08em; cursor: default; }

@@ -178,3 +178,4 @@ ehthumbs.db
 .site-build/
 .site-pages/
 .site-dist/
+docs/assets/diagrams/*.motion.json

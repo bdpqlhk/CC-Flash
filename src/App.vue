@@ -169,6 +169,7 @@ async function initMobileLocal() {
       if (d && d.running && d.port) {
         const addr = `127.0.0.1:${d.port}`;
         serverAddr.value = addr;
+        port.value = d.port;
         // 移动端开启访问令牌后 loopback 也校验: 本机壳通过 Tauri 拿码并自动附加,
         // 同机其他 App 没有这条通道(拿不到码)。
         if (typeof d.pin === "string" && d.pin) accessPin.value = d.pin;
@@ -193,11 +194,16 @@ function retryMobileLocal() {
 async function controlMobile(action) {
   if (!mobileShell || mobileControlBusy.value) return false;
   mobileControlBusy.value = true;
+  // 停止/重启也要推进会话代际: 旧服务的迟到 loadFiles/loadChat 不能写进新会话。
+  if (action !== "start") resetSessionState();
   ++bootGeneration;
   try {
     if (action !== "start") {
       await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止本机服务失败");
       running.value = false;
+      // Android 保活服务不会因 Rust HTTP 停止而自动结束, 会继续持有 Wake/Wifi/Multicast
+      // 锁。前端通过 WebView JS 接口同步停掉它(仅在 Android App 存在该接口)。
+      try { window.CCDevice?.stopKeepAlive?.(); } catch (e) {}
     }
     serverAddr.value = "";
     offline.value = false;
@@ -205,6 +211,7 @@ async function controlMobile(action) {
     mobileStopped.value = action === "stop";
     if (mobileStopped.value) return true;
     await checkedCommand(tauriInvoke, "control_start_cmd", {}, "启动本机服务失败");
+    try { window.CCDevice?.startKeepAlive?.(); } catch (e) {}
     if (!await initMobileLocal()) return false;
     showToast(action === "restart" ? "本机服务已重启" : "本机服务已启动");
     return true;
@@ -221,8 +228,10 @@ const startMobileService = () => controlMobile("start");
 const restartMobileService = () => controlMobile("restart");
 /* 会话级缓存全部重置: 本机服务重启/断线重连后不得把旧会话数据带进新连接 */
 let sessionEpoch = 0;   // 每次会话重置/断线重连自增: 旧请求的迟到响应直接丢弃
+const uploadPinPaused = ref(false);   // 401 后暂停上传队列, 配对成功后恢复
 function resetSessionState() {
   sessionEpoch++;
+  uploadPinPaused.value = false;
   loadingFiles = false;
   loadingChat = false;
   statusRefreshing = false;
@@ -244,6 +253,7 @@ function resetSessionState() {
   // Keep the intended recipient of any retained draft; rediscovery must
   // verify it again. Resetting to [] here would redirect Retry to the room.
   directReceipts.value = [];
+  pendingPeerOutcomes.value = [];
   selected.value = new Set();
   knownFileNames = null;
   chatMsgs.value = [];
@@ -420,6 +430,8 @@ async function submitPin() {
       statusFail = 0;
       offline.value = false;
       showToast("配对成功");
+      uploadPinPaused.value = false;
+      pumpUploadQueue();
       refreshStatus(); loadFiles(); loadChat(); connectWs();
     } else if (r.status === 429) showToast("尝试过于频繁，请稍后再试", "error");
     else showToast("配对码不正确", "error");
@@ -491,6 +503,7 @@ async function toggleAccessPin() {
       if (mobileShell) accessPin.value = pinEnabled.value ? (d.pin || "") : "";
       clearShareTicketCache();   // 服务端已轮换/清空票据
       clearAccessPinIfOff(pinEnabled.value);
+      if (!pinEnabled.value) { uploadPinPaused.value = false; pumpUploadQueue(); }
       showToast(pinEnabled.value ? `访问令牌已开启：${d.pin}` : "访问令牌已关闭");
     } else showToast(d.error || "设置失败", "error");
   } catch (e) { showToast("设置失败，请重试", "error");
@@ -1207,7 +1220,13 @@ async function applyShareDir(path) {
     }
     return res;
   };
-  const d = await tauriInvoke("set_share_dir_cmd", { path });
+  let d;
+  try {
+    d = await tauriInvoke("set_share_dir_cmd", { path });
+  } catch (e) {
+    // IPC 异常/超时: 服务已按上面的流程停止, 必须走 finish() 恢复, 不能停在停止态。
+    return finish({ ok: false, error: "设置失败：" + (e?.message || e) });
+  }
   if (!d.dangerous) {
     if (!d.ok) return finish(d);
     clearShareTicketCache();   // 服务端已清空旧目录票据
@@ -1224,7 +1243,12 @@ async function applyShareDir(path) {
     confirmText: "仍然共享", danger: true,
   });
   if (!yes) return finish({ ok: false, cancelled: true });
-  const d2 = await tauriInvoke("set_share_dir_cmd", { path, force: true });
+  let d2;
+  try {
+    d2 = await tauriInvoke("set_share_dir_cmd", { path, force: true });
+  } catch (e) {
+    return finish({ ok: false, error: "设置失败：" + (e?.message || e) });
+  }
   if (!d2.ok) return finish(d2);
   clearShareTicketCache();
   if (wasRunning) {
@@ -1368,6 +1392,7 @@ function rowDblClick(e, f) {
 function openFeedback() { openExternal(FEEDBACK_URL); }
 function openBrowser() {
   if (!running.value) { showToast("服务未启动", "error"); return; }
+  if (lanActive.value && lanIp.value === "--") { showToast("地址还没同步好，稍后再试", "error"); return; }
   // 安全模式只监听回环: 用局域网 IP 打开自己的网页会连不上
   const base = lanActive.value ? shareUrl.value : `http://127.0.0.1:${port.value}`;
   openExternal(base);
@@ -2055,7 +2080,10 @@ function copyText(text, okMsg) {
 /* IPv6 字面量在 URL 中必须加方括号: http://[fd00::1]:1688 */
 function formatHost(h) {
   const s = String(h || "");
-  return s.includes(":") && !s.startsWith("[") ? `[${s}]` : s;
+  if (!s.includes(":")) return s;
+  if (s.startsWith("[")) return s;
+  // IPv6 link-local 的 zone(%en0)在 URL 中必须写成 %25en0, 否则浏览器不认。
+  return `[${s.replace(/%25/gi, "%").replace(/%/g, "%25")}]`;
 }
 const shareUrl = computed(() => `http://${formatHost(lanIp.value)}:${port.value}`);
 /* 地址栏宽度贴合内容: 宽屏不留大片空白; 窄屏(换行后)由 CSS 改为撑满整行 */
@@ -2063,7 +2091,7 @@ const shareUrl = computed(() => `http://${formatHost(lanIp.value)}:${port.value}
 // 停服清空避免残留旧码; await 结果落地前校验地址未再变, 丢弃乱序的过期结果
 async function syncQr() {
   // 安全模式(仅 127.0.0.1)下二维码指向局域网 IP 但没人能打开, 不生成误导性二维码
-  if (!running.value || !lanActive.value) { qrData.value = ""; return; }
+  if (!running.value || !lanActive.value || lanIp.value === "--") { qrData.value = ""; return; }
   const url = shareUrl.value;
   try {
     const qrToDataURL = await loadQrLib();
@@ -2083,7 +2111,7 @@ function copyUrl() {
   }
   // 浏览器首刷前 lanIp 还是占位 "--": 此刻复制出来的是 http://--:port 无效地址
   // (shareFile 对此有回落保护, copyUrl 之前漏了)
-  if (!isDesktop && lanIp.value === "--") { showToast("地址还没同步好，稍等两秒再复制", "error"); return; }
+  if (lanIp.value === "--") { showToast("地址还没同步好，稍等两秒再复制", "error"); return; }
   const text = `📡 局域网访问地址\n${shareUrl.value}${TIP_COPY_URL}`;
   copyText(text, "链接和提示已复制，发给同一局域网的小伙伴即可打开");
   copied.value = true;
@@ -2207,7 +2235,7 @@ let reloadQueued = false;   // 在途时又收到刷新请求(如删除后) → 
 let reloadQueuedManual = false;
 async function loadFiles(manual = false) {
   // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
-  if (isRealDesktop && !running.value) return;
+  if (isDesktop && (!running.value || !apiBase.value)) return;
   if (loadingFiles) {
     reloadQueued = true;
     // 在途时点"刷新": 立即给转圈反馈, 补拉按 manual 处理(F3-6)
@@ -2244,6 +2272,7 @@ async function loadFiles(manual = false) {
     // 打断输入框光标的绘制 —— 静默期应零重绘
     const nextFiles = d.files || [];
     const truncated = !!d.truncated;   // 服务端只返回前 FILES_LIST_MAX 条: 不能据此判定"已删除"
+    const wasTruncated = filesTruncated.value;
     filesTruncated.value = truncated;
     const filesSig = JSON.stringify(nextFiles.map(f => [f.name, f.size, f.modified]));
     if (filesSig !== loadFiles._sig) {
@@ -2260,7 +2289,12 @@ async function loadFiles(manual = false) {
       const selfNames = new Set(uploads.value
         .filter(u => u.status === "done" || u.status === "uploading" || u.status === "waiting")
         .map(u => uploadName(u)).filter(Boolean));
-      const added = nextFiles.filter(f => !knownFileNames.has(f.name) && !selfNames.has(f.name));
+      // 列表被截断(>5000 文件)时不能做"上一轮没有、这一轮有"的新增判定:
+      // 旧文件进入返回窗口会被误报成新消息, 与下方删除判定保持同一 truncated 规则。
+      // 截断→完整的第一份快照也不能做新增 diff: 旧文件只是之前没返回, 不是新文件。
+      const added = (truncated || wasTruncated)
+        ? []
+        : nextFiles.filter(f => !knownFileNames.has(f.name) && !selfNames.has(f.name));
       if (added.length) {
         // 上传响应可能晚于 WS 广播: 同名自动改名的 final 名这时还没回写本机队列,
         // 1.5s 后按最新队列复核, 避免自己的文件在时间线里再出现一张"远端"卡片
@@ -2429,12 +2463,23 @@ async function mediaUrl(name, inline = true) {
   if (!t) return "";
   return `${apiBase.value}${API.download(name)}?${inline ? "inline=1&" : ""}media=${encodeURIComponent(t)}`;
 }
+const thumbRetryCount = Object.create(null);
 async function loadThumb(name) {
   if (!name || !isThumbable(name) || thumbSrcs.value[name]) return;
   // 移动壳本机服务尚未就绪时 apiBase 为空, 此时生成的相对 URL 必然 404
   if (isDesktop && !apiBase.value) return;
   const url = await mediaUrl(name, true);
-  if (!url) return;
+  if (!url) {
+    // 媒体令牌获取失败(瞬时断网/服务重启)后列表不变就不会再触发 loadThumb:
+    // 短退避重试 3 次, 避免缩略图永久空白(2026-12-03 深查 P2)。
+    const n = (thumbRetryCount[name] || 0) + 1;
+    if (n <= 3 && !thumbSrcs.value[name]) {
+      thumbRetryCount[name] = n;
+      setTimeout(() => { if (!thumbSrcs.value[name]) loadThumb(name); }, 3000 * n);
+    }
+    return;
+  }
+  delete thumbRetryCount[name];
   thumbSrcs.value = { ...thumbSrcs.value, [name]: url };
 }
 function retryThumb(name) {
@@ -2452,8 +2497,8 @@ function retryThumb(name) {
   loadThumb(name);
 }
 function prefetchShareTicket(name) {
-  if (!(accessPin.value || pinCode.value || pinEnabled.value)) return;   // 未开 pin 不需要票据
-  shareTicketCache.prefetch(name).catch(() => {});
+  if (!(accessPin.value || pinCode.value || pinEnabled.value)) return Promise.resolve();
+  return shareTicketCache.prefetch(name).catch(() => {});
 }
 function onDocShareHover(e) {
   // 合并页 DOM: 分享按钮/文件名在 .tx-frow[data-file] 内; 旧 .fb-share/.file-row 已不存在
@@ -2475,8 +2520,15 @@ function prefetchPageTickets(force = false) {
   const now = Date.now();
   if (!force && now - lastPagePrefetchAt < 5000) return;
   lastPagePrefetchAt = now;
-  // 每页只预取可见的 10 个；每个名字 prefetchShareTicket 内部还会去重
-  for (const f of pageFiles.value.slice(0, 10)) prefetchShareTicket(f.name);
+  // 每页只预取可见的 10 个；每个名字 prefetchShareTicket 内部还会去重。
+  // 串行而不是一次并发 10 个: 陈旧 PIN 时首个 401 就能停住, 不会把 10 个
+  // 失败请求一次性打进服务端失败计数, 把本机 IP 锁死 15s+ 指数退避。
+  void (async () => {
+    for (const f of pageFiles.value.slice(0, 10)) {
+      if (needPin.value || !(accessPin.value || pinCode.value || pinEnabled.value)) break;
+      await prefetchShareTicket(f.name);
+    }
+  })();
 }
 
 /* 浏览器旧页面/图片预览仍使用 PIN；壳内走回环豁免。 */
@@ -2560,6 +2612,13 @@ async function previewFileWeb(name) {
   if (serviceDown()) { showToast("服务已停止，无法预览", "error"); return; }
   markFileViewed(name);
   const kind = previewKindOf(name);
+  // Android 纯浏览器(非 App)的 Chrome 不内建 PDF 查看器, iframe 可能整块空白:
+  // 直接走下载, 不用一个没有错误兜底的 iframe。
+  if (!mobileShell && /Android/.test(navigator.userAgent) && kind === "pdf") {
+    showToast("Android 浏览器请下载后查看 PDF", "success");
+    downloadFileWeb(name);
+    return;
+  }
   // 移动壳(Android/iOS WebView)没有 PDF 渲染器: 交系统浏览器; 桌面壳的
   // WKWebView/WebView2 有内建 PDF 查看器, 统一走应用内 iframe。
   if (mobileShell && kind === "pdf") {
@@ -2658,8 +2717,27 @@ async function retryPreview() {
   else previewErr.value = "加载失败";
 }
 async function downloadFileWeb(name) {
-  const url = await authedDownloadUrl(name);
-  if (!url) { showToast("下载凭证生成失败，请重试", "error"); return; }
+  // iOS Safari + 访问令牌: 开票是网络 await, 程序化 <a download> 会丢用户激活被
+  // 静默拦截。这里在点击手势内同步打开一个空白窗, 拿到票据后再导航它。
+  const iosPinWindow = isIOSFamily && !isDesktop &&
+    !!(accessPin.value || pinCode.value || pinEnabled.value);
+  let iosWin = null;
+  if (iosPinWindow) {
+    try { iosWin = window.open("", "_blank"); } catch (e) { iosWin = null; }
+  }
+  let url = "";
+  try {
+    url = await authedDownloadUrl(name);
+  } catch (e) {
+    try { iosWin?.close(); } catch (_) {}
+    showToast("下载凭证生成失败，请重试", "error");
+    return;
+  }
+  if (!url) {
+    try { iosWin?.close(); } catch (e) {}
+    showToast("下载凭证生成失败，请重试", "error");
+    return;
+  }
   const base = name.split("/").pop() || name;   // download 属性不带子目录路径(部分移动端拒收)
   // 桌面浏览器: HEAD 预检后直接交浏览器原生流式下载。
   // 旧逻辑 ≤1GB 会把整个文件 fetch 进内存(blob)才触发保存 —— 500MB 在 Wi-Fi 上要
@@ -2682,9 +2760,18 @@ async function downloadFileWeb(name) {
     return;
   }
   // iOS Safari: HEAD 预检与 GET+blob 都会把下载推到 await 之后, 丢失用户激活,
-  // 可能静默不下载却提示"已下载"。iOS 直接点锚点, 交给浏览器下载管理器流式落盘
-  // (ticket 仍是下载地址; 无令牌时 authedDownloadUrl 只经过微任务, 激活仍有效)。
+  // 可能静默不下载却提示"已下载"。无令牌时 authedDownloadUrl 只经过微任务,
+  // 直接点锚点即可; 有令牌时用上面同步预留的窗口导航, 保留用户激活。
   if (isIOSFamily && !isDesktop) {
+    if (iosWin) {
+      try {
+        iosWin.location.href = url;
+        showToast("已开始下载，请在浏览器下载列表中查看");
+        return;
+      } catch (e) {
+        try { iosWin.close(); } catch (_) {}
+      }
+    }
     if (nativeDownload(url, base)) {
       showToast("已开始下载，请在浏览器下载列表中查看");
       return;
@@ -2831,6 +2918,9 @@ const UPLOAD_CONCURRENCY = 3;
 let upActive = 0;
 const upQueue = [];
 function pumpUploadQueue() {
+  // 401 后暂停队列: 继续跑只会把剩余文件逐个打成 error, 并反复清码/弹框。
+  // 配对成功或关闭访问码后由调用方复位并重新泵送。
+  if (uploadPinPaused.value) return;
   while (upActive < UPLOAD_CONCURRENCY && upQueue.length) {
     const fn = upQueue.shift();
     upActive++;
@@ -2899,9 +2989,34 @@ function pickFiles(localOnly = false) {
 }
 // 移除上传条目(失败行不自动清理, 否则只能刷新页面才能清掉)
 function removeUpload(id) { uploads.value = uploads.value.filter(u => u.id !== id); }
+function iosSupportsDirectory() {
+  // iOS/iPadOS Safari 18.4+ 开始支持 input webkitdirectory; 旧版仍不支持。
+  const m = navigator.userAgent.match(/OS (\d+)[._](\d+)/) || navigator.userAgent.match(/Version\/(\d+)\.(\d+)/);
+  if (!m) return false;
+  const major = Number(m[1]), minor = Number(m[2]);
+  return major > 18 || (major === 18 && minor >= 4);
+}
+function folderPickBlocked() {
+  // Tauri iOS/Android WebView 的选择器由 wry 实现, 与 Safari 18.4+ 的原生
+  // webkitdirectory 支持不是一回事; 移动壳内一律提示, 只放行 iOS Safari 18.4+。
+  if (isDesktop && isIOSFamily) {
+    showToast("iOS App 暂不支持选择文件夹，请多选文件", "error");
+    return true;
+  }
+  if (!isDesktop && isIOS && !iosSupportsDirectory()) {
+    showToast("iOS 18.4 以下不支持选择文件夹，请用「文件」多选", "error");
+    return true;
+  }
+  // Android Tauri WebView 的 wry 文件选择器只支持普通多选, 不能返回目录树;
+  // 放行会让目录结构静默丢失, 明确提示而不是假装支持。
+  if (mobileShell && /Android/.test(navigator.userAgent)) {
+    showToast("Android App 暂不支持选择文件夹，请多选文件", "error");
+    return true;
+  }
+  return false;
+}
 function pickDir() {
-  // iOS Safari/WebView 不支持 webkitdirectory: 按钮保留可见(与其它端一致), 点击给出明确说明
-  if (isIOS) { showToast("iOS 浏览器不支持选择文件夹，请用「文件」多选", "error"); return; }
+  if (folderPickBlocked()) return;
   openPinnedChooser("dirInput", "composer");
 }
 function filterUploadDepth(list) {
@@ -3268,6 +3383,7 @@ function startUpload(file, id, name, stat) {
           if (xhrPinRequired && accessPin.value === sentPin) {
             dropAccessPin();
             needPin.value = true;
+            uploadPinPaused.value = true;
           }
           it.status = "error";
           it.xhr = null;
@@ -3284,6 +3400,9 @@ function startUpload(file, id, name, stat) {
       xhr.onerror = () => {
         const it = stat(); if (it?.status !== "uploading") return finish();
         it.status = "error";
+        // 网络失败后 XHR 已结束, 必须清空; 否则用户点"取消"会走中断+回执查询,
+        // 把 error 行改成无法删除的 unknown 卡片(2026-12-03 深查 P2)。
+        it.xhr = null;
         updateWakeLock();
         showToast("上传失败: " + name, "error");
         trimUploads();
@@ -4002,7 +4121,9 @@ function currentPlatform() {
 function peerPinOf(p) { return (peerPins.value[peerKey(p)] || "").trim(); }
 async function freshDestination(p, signal, byAddress = false) {
   const epoch = sessionEpoch, base = apiBase.value;
-  if ((isDesktop && !base) || serviceDown() || !/^[0-9a-f:.]+$/i.test(p.ip) || !isLanHost(p.ip) ||
+  // 地址合法性只交给 isLanHost: 它支持 IPv6 zone(fe80::1%en0), 正则写死字符集
+  // 会把 %en0 的接口名误杀, IPv6-only 局域网直发全失败(2026-12-03 深查 P1)。
+  if ((isDesktop && !base) || serviceDown() || !isLanHost(p.ip) ||
       !Number.isInteger(p.port) || p.port < 1024 || p.port > 65535) throw new Error(identityError);
   const r = await apiFetch(base + "/api/devices", { signal, redirect: "error", cache: "no-store" }, 8000);
   const data = r.ok && await r.json();
@@ -4020,8 +4141,17 @@ async function verifyDestination(p, signal) {
     await freshDestination(p, ctl.signal);
     await checkReceiver(peerBase(p), p.id, ctl.signal);
     if (ctl.signal.aborted || epoch !== sessionEpoch || base !== apiBase.value || serviceDown()) throw new Error(identityError);
-  } catch (_) { throw new Error(identityError); }
-  finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
+  } catch (e) {
+    // 用户主动取消/超时应保留 AbortError 语义: 旧实现一律改写成 identityError,
+    // 调用方的 `e.name === "AbortError"` 分支永远走不到, 取消后反被提示
+    // "目标已更改/离线"(2026-12-03 深查 P2)。
+    if (ctl.signal.aborted || signal?.aborted) {
+      const err = new Error("AbortError");
+      err.name = "AbortError";
+      throw err;
+    }
+    throw new Error(identityError);
+  } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }
 function receiptPreview(text) {
   const s = String(text || "");
@@ -4074,8 +4204,13 @@ async function directSendText(p, text, opts = {}) {
       throw new Error("peer-pin");
     }
     if (r.status === 403) throw new Error("peer-forbidden");
-    // 限流窗内正确码也会返回 429(服务端刻意不区分对错): 单独提示, 不误报离线
-    if (r.status === 429) throw new Error("peer-pin-locked");
+    // 429 既可能是配对码锁定, 也可能是对方聊天/上传限流: 看服务端 pinRequired,
+    // 不能一律告诉用户"配对码错误次数过多"(2026-12-03 深查 P2)。
+    if (r.status === 429) {
+      let pinRequired = true;
+      try { const d = await r.json(); pinRequired = d && d.pinRequired === true; } catch (_) {}
+      throw new Error(pinRequired ? "peer-pin-locked" : "peer-rate-limited");
+    }
     if (!r.ok) {
       let msg = "";
       try {
@@ -4100,6 +4235,7 @@ async function directSendText(p, text, opts = {}) {
     else if (e?.message === identityError || e?.message === "消息回执无效") showToast(e.message, "error");
     else if (e?.message === "peer-pin") showToast("配对码不正确，请重新输入后发送", "error");
     else if (e?.message === "peer-pin-locked") showToast("配对码错误次数过多，已被对方临时限流，请稍后再试", "error");
+    else if (e?.message === "peer-rate-limited") showToast("对方请求过于频繁，请稍后再试", "error");
     else if (e?.message === "peer-forbidden") showToast("浏览器端跨设备发送需对方开启访问令牌；可使用桌面/手机 App", "error");
     else if (e?.serverError) showToast(`发送失败：${e.serverError}`, "error");
     else if (/^HTTP \d+$/.test(String(e?.message || ""))) showToast(`发送失败：${e.message}`, "error");
@@ -4295,6 +4431,7 @@ async function refreshPeers() {
   if (!isDesktop && !PREVIEW_MOBILE) { peers.value = []; return; }
   // 浏览器端 apiBase 为空表示相对路径; 移动壳服务未就绪时才跳过
   if (serviceDown() || (isDesktop && !apiBase.value)) { peers.value = []; return; }
+  if (peersRefreshing.value) return;   // 半开网络下避免 3s 心跳叠出多个 30s 请求
   const epoch = sessionEpoch;   // 切换电脑后旧服务的迟到列表不得写回新会话
   const seq = ++peersSeq;
   peersRefreshing.value = true;
@@ -4434,7 +4571,7 @@ const sendDialogReady = computed(() => {
 });
 function pickManualFiles() { openPinnedChooser("manualFileInput", "dialog"); }
 function pickManualFolder() {
-  if (isIOS) { showToast("iOS 不支持选择文件夹，请改用「文件」多选", "error"); return; }
+  if (folderPickBlocked()) return;
   openPinnedChooser("manualDirInput", "dialog");
 }
 function pickManualPhotos() { openPinnedChooser("manualPhotoInput", "dialog"); }
@@ -4625,7 +4762,7 @@ async function restartServiceForLan() {
       running.value = false;
       if (!await _restartForDirSwitch()) return false;
     } else return false;
-    const status = await tauriInvoke("control_status_cmd");
+    const status = await invokeWithTimeout("control_status_cmd", {}, 5000);
     if (status.running !== true || status.lanActive !== true) {
       throw new Error("局域网监听未就绪，请检查服务状态");
     }
@@ -4749,6 +4886,7 @@ const sharedClipSaving = ref(false);
 let sharedClipLoadSeq = 0;
 async function loadSharedClip() {
   if ((isDesktop && !apiBase.value) || serviceDown()) return;
+  if (sharedClipLoading.value) return;
   const epoch = sessionEpoch;   // 切换电脑后旧服务的剪贴板不得落到新会话
   const seq = ++sharedClipLoadSeq;
   sharedClipLoading.value = true;
@@ -5038,6 +5176,7 @@ const autoNick = ref((() => {
     const nativeName = nativeDeviceName();
     const next = `${autoNickBase(nativeName || uaAndroidModel())}-${randomNickSuffix()}`;
     localStorage.setItem(LS.nickAuto, next);
+    saveTextPref("auto-nick", next);
     return next;
   } catch (e) { return cfg.value.defaultNick; }
 })());
@@ -5057,6 +5196,7 @@ try {
     autoNick.value = next;
     if (!nickInput.value.trim() || nickInput.value === old) nickInput.value = next;
     try { localStorage.setItem(LS.nickAuto, next); } catch (e) {}
+    saveTextPref("auto-nick", next);
   };
   // 壳内设备名最准确; 没有再退到 UA-CH / UA。
   const nativeName = nativeDeviceName();
@@ -5074,7 +5214,11 @@ try {
   apply(uaAndroidModel());
 })();
 function saveNick() {
-  try { localStorage.setItem(LS.nick, clampNick(nickInput.value.trim())); } catch (e) {}
+  const n = clampNick(nickInput.value.trim());
+  try { localStorage.setItem(LS.nick, n); } catch (e) {}
+  // WKWebView localStorage 可能只驻内存: 与 sender-id/PIN 一样双写 Rust pref,
+  // 否则重启后自定义昵称丢失(2026-12-03 深查 P2)。
+  saveTextPref("nick", n);
 }
 /* 聊天文本链接化: 先转义防 XSS, 再把 URL 包成可点击链接(桌面走系统浏览器) */
 function escHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
@@ -5183,6 +5327,7 @@ function clearChatDisplay() {
   // 清空后 loadChat 永远不来, 只设标记会表现为"点了清空没反应"(轮询时代的回归)
   chatMsgs.value = [];
   directReceipts.value = [];
+  pendingPeerOutcomes.value = [];
   remoteFiles.value = [];
   // 列表已空: 分页偏移与"新消息"胶囊一并归零, 否则空列表仍显示"加载更早"
   timelineStart.value = 0;
@@ -5194,7 +5339,7 @@ let reloadChatQueued = false;
 let chatRecoveredOffline = false;   // 断网恢复后首拉: 历史消息不应全部计为未读
 async function loadChat() {
   // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
-  if (isRealDesktop && !running.value) return;
+  if (isDesktop && (!running.value || !apiBase.value)) return;
   // 在途互斥 + 补拉(与 loadFiles 对齐): 刷屏时每个 chat:new 都触发全量拉取,
   // 后发先至的旧响应会覆盖新数据 → 消息回闪
   if (loadingChat) { reloadChatQueued = true; return; }
@@ -6179,6 +6324,23 @@ onMounted(() => {
       } catch (e) {}
       if (isQrPetWindow) { petPrefsReady = true; syncPetVisibility(); }
     })();
+    // 昵称/自动昵称与 sender-id 同样是"WKWebView localStorage 可能不落盘"的配置:
+    // localStorage 为空时回读 Rust pref, 避免重启后身份变回匿名。
+    if (isDesktop) {
+      (async () => {
+        try {
+          const r = await tauriInvoke("load_text_pref_cmd", { key: "nick" });
+          if (r?.ok && typeof r.value === "string" && r.value && !localStorage.getItem(LS.nick)) {
+            nickInput.value = clampNick(r.value);
+          }
+          const a = await tauriInvoke("load_text_pref_cmd", { key: "auto-nick" });
+          if (a?.ok && typeof a.value === "string" && a.value && !localStorage.getItem(LS.nickAuto)) {
+            autoNick.value = a.value;
+            if (!localStorage.getItem(LS.nick) && !nickInput.value.trim()) nickInput.value = a.value;
+          }
+        } catch (e) {}
+      })();
+    }
     // Pet 窗: 恢复吸附记忆(无记忆=默认屏幕左侧中部) + 监听移窗做最近边吸附。
     // onMoved 在拖拽期间持续触发, 防抖 140ms 静默后才真正贴边 —— 拖到哪都会吸回边缘。
     if (isQrPetWindow) {
@@ -7175,6 +7337,7 @@ async function refreshStatus() {
               </div>
               <div class="m-files-acts">
                 <span class="m-count">{{ String(stats.count).padStart(2, "0") }}</span>
+                <button class="m-head-act" title="刷新文件列表" aria-label="刷新文件列表" @click="loadFiles(true)">↻</button>
                 <button v-if="stats.count" class="m-head-act" @click="mobileFileSelect = !mobileFileSelect">{{ mobileFileSelect ? "完成" : "选择" }}</button>
               </div>
             </div>
@@ -8092,7 +8255,7 @@ async function refreshStatus() {
       <h4>复制失败</h4>
       <p style="font-size:12.5px;color:var(--text2)">请手动选择下面的内容复制（点「全选」后按 Ctrl/Cmd+C）：</p>
       <textarea class="svc-input" readonly :value="copyFallbackText"
-                style="width:100%;box-sizing:border-box;height:120px;resize:none;margin-top:6px;font-size:12px"></textarea>
+                style="width:100%;box-sizing:border-box;height:120px;resize:none;margin-top:6px"></textarea>
       <div class="dialog-actions">
         <button class="btn btn-ghost" @click="selectCopyFallback">全选</button>
         <button class="btn btn-primary" @click="copyFallbackShow = false">关闭</button>

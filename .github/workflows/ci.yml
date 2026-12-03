@@ -48,3 +48,30 @@ jobs:
 
       - name: Rust 单测（串行，避免上传闸并发误报）
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
+
+      - name: 前端纯函数单测
+        run: node --test src/*.test.js
+
+  # PR 平台门禁: Linux 通过不代表 Windows/macOS 能编译。Windows 的 PE 版本资源、
+  # macOS 的 Info.plist/窗口能力、平台 cfg 分支只在 release tag 才暴露会让发版卡住。
+  platform-check:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: 安装前端依赖
+        run: npm ci
+      - name: Rust 平台编译检查
+        run: cargo check --manifest-path src-tauri/Cargo.toml

@@ -560,6 +560,16 @@ pub fn run() {
             // 显式标注参数类型, 避免移动端编译时推断失败(E0282)
             #[cfg(not(desktop))]
             let _ = app;
+            // macOS 升级后 .app 文件名变化(CC-Flash.app → CC Flash.app)时, 旧
+            // LaunchAgent plist 仍指向已删除路径; is_enabled 只查 plist 存在,
+            // 设置页会显示"已开启"但登录不启动。启动时用当前 exe 重写一次。
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                if matches!(app.autolaunch().is_enabled(), Ok(true)) {
+                    let _ = app.autolaunch().enable();
+                }
+            }
             // Android/iOS: 注入 app 专属目录作本地服务共享目录 —— 移动进程 $HOME 无效;
             // 注入的是 app_data_dir(父目录): share=父/CC-Flash, pref=父/.ccflash-*
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -742,7 +752,7 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
-                    "quit" => app.exit(0),
+                    "quit" => { let _ = server::stop(); app.exit(0); },
                     "show" => show_main_window(app),
                     "copy-address" => { let _ = copy_access_address(app); },
                     "enable-lan" => {
@@ -884,6 +894,8 @@ pub fn run() {
             // 退出前同步落盘: 聊天/文件/剪贴板保存有 300ms 合并窗口,
             // 直接结束进程会把最后一条留在内存里。
             if matches!(&event, tauri::RunEvent::ExitRequested { .. }) {
+                // 先优雅停服(发 bye、回收在途上传/staging), 再补持久化快照。
+                let _ = server::stop();
                 server::flush_persistents();
             }
             // macOS: 关窗收到托盘后点程序坞图标 → applicationShouldHandleReopen 触发,

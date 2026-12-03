@@ -156,13 +156,13 @@ build_ios() {
     npm run tauri ios init || die "ios init 失败"
     warn "已生成 src-tauri/gen/apple —— 真机签名需在 Xcode 中为两个 target 选择 Developer Team"
   fi
-  # 局域网 HTTP 客户端所需 Info.plist 权限: 本地网络用途说明 + ATS 放行明文。
+  # 局域网 HTTP 客户端所需 Info.plist 权限: 本地网络用途说明 + ATS 仅放行本地网络。
   # 没有这两项时 iOS 14+ 会拦掉对电脑地址的请求, 表现为"连不上"。
   if [[ -x /usr/libexec/PlistBuddy ]]; then
     while IFS= read -r plist; do
       /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'CC Flash 需要访问局域网以连接电脑端文件服务'" "$plist" 2>/dev/null || true
       /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$plist" 2>/dev/null || true
-      /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$plist" 2>/dev/null || true
+      /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$plist" 2>/dev/null || true
     done < <(find src-tauri/gen/apple -name Info.plist -type f 2>/dev/null)
   fi
   warn "iOS 尚未交付: Info.plist 本地网络权限已自动补, 但仍需 Apple 开发者账号签名、"

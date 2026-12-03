@@ -130,6 +130,18 @@ class MainActivity : TauriActivity() {
   }
 
   private inner class DeviceNameBridge {
+    /** 前端停止本机 HTTP 服务时同步停掉保活服务, 释放 CPU/Wi-Fi/Multicast 锁。 */
+    @JavascriptInterface
+    fun stopKeepAlive() {
+      try { stopService(Intent(this@MainActivity, LocalServerService::class.java)) } catch (_: Throwable) {}
+    }
+
+    /** 前端重新启动 HTTP 服务时恢复保活(Android 13+ 需通知权限, 失败静默降级)。 */
+    @JavascriptInterface
+    fun startKeepAlive() {
+      try { startLocalService() } catch (_: Throwable) {}
+    }
+
     @JavascriptInterface
     fun getDeviceName(): String {
       try {

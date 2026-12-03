@@ -33,7 +33,7 @@
 | POST | `/api/hello` | 设备自我介绍 | `{nickname?}`；局域网发现辅助 |
 | GET | `/api/devices` | 周边设备列表（每条含 `reachable` 回拨结果；响应另带 `discovery` 状态与 `log` 最近 50 条发现日志） | 仅桌面/移动壳发现 |
 | GET | `/api/receiver-check` | 接收端探测 | 发现/直发前检查 |
-| POST | `/api/discovery/probe` | 主动探测设备：`{ip}` 单播探测指定地址 / `{code:"251"}` 短代码探测本机各 /24 前缀 / `{scan:true}` 三连发+网段扫描。**来源限制**：`code` 与 `scan:true` 只接受本机（回环）来源——非回环 `code` 返回 403「短代码探测仅限本机」，非回环 `scan:true` 静默降级为普通探测；手动扫描 5s 最小间隔 | 局域网（ip）/ 仅本机（code, scan） |
+| POST | `/api/discovery/probe` | 主动探测设备：`{ip}` 单播探测指定地址 / `{code:"251"}` 短代码探测本机各 /24 前缀 / `{scan:true}` 三连发+网段扫描。**来源限制**：`code` 与 `scan:true` 只接受本机（回环）来源——非回环 `code` 返回 403「短代码探测仅限本机」，非回环 `scan:true` 静默降级为普通探测；手动扫描 5s 最小间隔。手动刷新 `{scan:true}` 会触发一轮自动 /16 网段扫描；不存在用户 CIDR 配置或相关 HTTP 端点，非回环来源仍降级为普通探测 | 局域网（ip）/ 仅本机（code, scan） |
 | GET/POST | `/api/control/favorites` | 手动地址簿：列表 / 新增或更新 `{ip, port?, nickname?}` | 仅本机 |
 | POST | `/api/control/favorites/remove` | 移除地址簿条目 `{ip}` | 仅本机 |
 | GET | `/ws` | WebSocket | 聊天/文件/设备事件；`?pin=` 可选 |

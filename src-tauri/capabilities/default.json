@@ -3,8 +3,7 @@
   "identifier": "default",
   "description": "主窗口默认权限",
   "windows": [
-    "main",
-    "qr-pet"
+    "main"
   ],
   "permissions": [
     "clipboard-manager:allow-read-text",

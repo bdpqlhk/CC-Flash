@@ -90,12 +90,12 @@ fi
 # fileicon 会重建全部尺寸把 fork 撑到 ≈875KB, 仅作兜底。
 if command -v Rez >/dev/null 2>&1 && command -v SetFile >/dev/null 2>&1; then
   python3 "$ROOT/scripts/embed-doc-icon.py" "$ASSETS/doc-icon.icns" "$STAGE/应用程序打不开怎么办.rtf" \
-    || echo "⚠ 图标注入失败, doc 使用系统默认图标"
+    || { echo "✘ 图标注入失败(doc 使用系统默认图标), 与 verify-dmg.sh 的强校验冲突" >&2; exit 1; }
 elif command -v fileicon >/dev/null 2>&1; then
   fileicon set "$STAGE/应用程序打不开怎么办.rtf" "$ASSETS/doc-icon.icns" >/dev/null \
-    || echo "⚠ fileicon 设置失败(doc 用系统默认图标; 注意 fileicon 体积更大)"
+    || { echo "✘ fileicon 设置失败(doc 用系统默认图标), 与 verify-dmg.sh 的强校验冲突" >&2; exit 1; }
 else
-  echo "⚠ 缺少 Rez/SetFile(Xcode CLT), doc 使用系统默认图标"
+  echo "✘ 缺少 Rez/SetFile(Xcode CLT), 无法写入 doc 自定义图标(verify-dmg.sh 会失败)" >&2; exit 1
 fi
 # 源目录里的 .background 是隐藏目录, hdiutil 会带上; 布局信息写进 .DS_Store
 

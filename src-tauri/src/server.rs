@@ -34,7 +34,7 @@ use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU16};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Read, Write},
@@ -50,7 +50,9 @@ use crate::config::{
     APP_VERSION, CHAT_MAX, CHAT_PREVIEW_CHARS, CHAT_TOTAL_MAX_CHARS, CHUNK_HINT, DEFAULT_NICK,
     DEFAULT_PORT, FILES_LIST_MAX, LOG_LINE_MAX, MSG_MAX_CHARS, NICK_MAX_CHARS, NOISY_GET_PATHS,
     PIN_ENABLED_PREF_FILE, PIN_PREF_FILE, POLL_CHAT_MS, POLL_FILES_MS, POLL_LOGS_MS,
-    POLL_STATUS_MS, PORT_PREF_FILE, PORT_PROBE_EXTRA, PORT_RANGE_END, REQ_LOG_MAX, SHARE_DIR_NAME,
+    POLL_STATUS_MS, PORT_PREF_FILE, PORT_PROBE_EXTRA, PORT_RANGE_END, REQ_LOG_MAX,
+    DISCOVERY_SCAN_BATCH_HOSTS, DISCOVERY_SCAN_BATCH_PAUSE_MS, DISCOVERY_SCAN_TOTAL_MAX_HOSTS,
+    SHARE_DIR_NAME,
     SHARE_DIR_NAME_LEGACY, SHARE_PREF_FILE, TICKET_FAIL_FREE, TICKET_FAIL_WINDOW_SECS,
     UPLOAD_FREE_CHECK_BYTES, UPLOAD_FREE_RESERVE_BYTES, UPLOAD_IDLE_TIMEOUT_SECS, UPLOAD_MAX_DEPTH,
     UPLOAD_MAX_DURATION_SECS, UPLOAD_PART_META_SUFFIX, UPLOAD_PART_SUFFIX, UPLOAD_PART_TTL_SECS,
@@ -488,14 +490,36 @@ fn is_self_discovery_packet(id: Option<&str>, src_ip: std::net::IpAddr) -> bool 
     id == Some(discovery_id()) && is_local_source(src_ip)
 }
 
-/// 本次进程的发现会话令牌: announce 携带, bye 必须匹配。
-/// 每进程轮换, 不落盘; 老版本对端没有 tok 时按兼容处理(允许空令牌)。
+/// 本次安装的发现身份令牌: announce 携带, bye/TOFU 迁移必须匹配。
+/// 持久化到 app_config_dir/discovery-token: 跨 IP 迁移要求 token 一致后,
+/// 进程重启/换 Wi-Fi 不能靠 90 秒静默绕过绑定(2026-12-03 深查 P1)。
+/// 旧版本没有该文件时生成一次并落盘; 空令牌按旧版兼容(仅同 IP 轮换放行)。
 fn discovery_token() -> &'static str {
     static TOKEN: OnceLock<String> = OnceLock::new();
     TOKEN.get_or_init(|| {
+        let file = if cfg!(test) {
+            None
+        } else {
+            ui_pref_dir().map(|d| d.join("discovery-token"))
+        };
+        if let Some(p) = &file {
+            if let Ok(s) = std::fs::read_to_string(p) {
+                let t = s.trim().to_string();
+                if t.len() == 16
+                    && t.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return t;
+                }
+            }
+        }
         let mut bytes = [0u8; 8];
         fill_random(&mut bytes);
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        if let Some(p) = &file {
+            let _ = write_secret_atomic(p, token.as_bytes());
+        }
+        token
     })
 }
 
@@ -553,7 +577,7 @@ fn peer_cache() -> &'static Mutex<Vec<String>> {
         Mutex::new(
             saved
                 .into_iter()
-                .filter(|s| !s.trim().is_empty())
+                .filter(|s| is_lan_peer_str(s.trim()))
                 .take(32)
                 .collect(),
         )
@@ -620,6 +644,8 @@ static DISCOVERY_CONFIRMATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic
 
 /// 网段扫描最小间隔: 扫描是向 /24 内每台主机发 UDP probe, 不能跟随 3s 心跳狂发。
 static DISCOVERY_LAST_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 自动全量扫描单飞: /16 一轮实测约 5 分钟, 手动刷新/启动/60s 兜底不能在扫描未结束时叠加。
+static DISCOVERY_SCAN_RUNNING: AtomicBool = AtomicBool::new(false);
 const DISCOVERY_SCAN_MIN_GAP_MS: u64 = 60_000;
 /// 手动刷新(用户点按钮)的最小间隔: 比自动扫描短得多, 但不能为零 —— 接口在 PIN 未开时
 /// 对局域网零认证, 不设间隔就是一台设备每秒往整段子网打上万 UDP 包的放大器(审查 P2-1)。
@@ -678,43 +704,95 @@ fn parse_tcp_target(ip: &str, port: u16) -> Option<std::net::SocketAddr> {
 }
 
 
+/// 回拨并发上限: 伪造源/端口轮换最多占这么多 TCP 探测, 不再每包起线程。
+const REACH_MAX_INFLIGHT: usize = 8;
+static REACH_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+struct ReachPermit;
+impl Drop for ReachPermit {
+    fn drop(&mut self) {
+        REACH_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// 回拨调度: 同一设备 60s 内只测一次; 结果写回设备表并即时推送在线态。
+/// 时间戳在起线程前原子占位, 端口抖动不再绕过节流(2026-12-03 深查 P1)。
 fn schedule_reach_check(id: String, ip: String, port: u16) {
     // 测试进程不向局域网发 TCP 回拨: ingest 单测用 192.168.x.x 假地址, 不应产生真实连接
     if cfg!(test) {
         return;
     }
-    {
-        let map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_f64();
-        if map.get(&id).is_some_and(|d| now - d.reach_checked_at < 60.0 && d.reach_checked_at > 0.0) {
+    let Some(addr) = parse_tcp_target(&ip, port) else { return };
+    // 只回拨私网/链路本地: 伪造公网来源不能借本机做公网连接。
+    if !is_lan_peer(addr.ip()) {
+        return;
+    }
+    if REACH_INFLIGHT.fetch_add(1, Ordering::SeqCst) >= REACH_MAX_INFLIGHT {
+        REACH_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    let now = now_f64();
+    let reserved = {
+        let mut map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = map.get_mut(&id) else {
+            REACH_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
             return;
+        };
+        if d.reach_checked_at > 0.0 && now - d.reach_checked_at < 60.0 {
+            false
+        } else {
+            // 占位必须在 spawn 前: 旧实现等线程结束才写, 端口轮换可无限重开。
+            d.reach_checked_at = now;
+            true
+        }
+    };
+    if !reserved {
+        // 没有起线程, 归还全局配额(上面的 Some 分支若提前 return 也会 Drop 掉 permit 前手动减)。
+        REACH_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    let permit = ReachPermit;
+    let probe_id = id.clone();
+    let probe_ip = ip.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ccflash-reach".into())
+        .spawn(move || {
+            let _permit = permit;
+            let ok = probe_peer_reachable(&probe_ip, port);
+            let alias = {
+                let mut map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+                let Some(d) = map.get_mut(&probe_id) else { return };
+                d.reachable = Some(ok);
+                d.nickname.clone()
+            };
+            discovery_log_push(
+                if ok { "reachable" } else { "unreachable" },
+                &probe_ip,
+                &alias,
+                if ok {
+                    format!("回拨 {probe_ip}:{port} 成功，可发送")
+                } else {
+                    format!("回拨 {probe_ip}:{port} 失败：能听到它但连不上（对方防火墙/安全模式/单向过滤）")
+                },
+            );
+            if !ok && log_admit(addr.ip()) {
+                push_log_warn(format!(
+                    "设备 {alias} ({probe_ip}:{port}) 可听到宣告但无法连接，请检查对方防火墙或安全模式"
+                ));
+            }
+            schedule_devices_presence();
+        });
+    if spawned.is_err() {
+        // 线程创建失败(资源耗尽): 复位时间戳让下一包重试, 且不能留 in-flight 计数。
+        // permit 已被失败的 spawn 丢弃, 计数已归还。
+        if let Some(d) = multicast_peers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&id)
+        {
+            d.reach_checked_at = 0.0;
         }
     }
-    std::thread::spawn(move || {
-        let ok = probe_peer_reachable(&ip, port);
-        let alias = {
-            let mut map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
-            let Some(d) = map.get_mut(&id) else { return };
-            d.reachable = Some(ok);
-            d.reach_checked_at = now_f64();
-            d.nickname.clone()
-        };
-        discovery_log_push(
-            if ok { "reachable" } else { "unreachable" },
-            &ip,
-            &alias,
-            if ok {
-                format!("回拨 {ip}:{port} 成功，可发送")
-            } else {
-                format!("回拨 {ip}:{port} 失败：能听到它但连不上（对方防火墙/安全模式/单向过滤）")
-            },
-        );
-        if !ok {
-            push_log_warn(format!("设备 {alias} ({ip}:{port}) 可听到宣告但无法连接，请检查对方防火墙或安全模式"));
-        }
-        schedule_devices_presence();
-    });
 }
 
 /// 发现日志(环形 200 条): 按时间记录首次发现/地址变化/回拨结果/网段扫描/手动动作,
@@ -874,7 +952,11 @@ fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
         if v4.ip.is_loopback() || v4.ip.is_link_local() || !is_lan_peer(std::net::IpAddr::V4(v4.ip)) || v4.netmask.octets() == [0, 0, 0, 0] {
             continue;
         }
-        push_net(&mut nets, u32::from(v4.ip) & u32::from(v4.netmask), u32::from(v4.netmask), u32::from(v4.ip));
+        // 默认全量扫描本机所在 /16: 覆盖同 LAN 的不同 VLAN/网段(如 10.161.118/119/248),
+        // 不再要求用户手填 CIDR。真实掩码小于 /16 时也按 /16 扫; 大于 /16 时同样
+        // 只扫所在的 /16, 避免误扫整个 /8。
+        let ip = u32::from(v4.ip);
+        push_net(&mut nets, ip & 0xffff_0000, 0xffff_0000, ip);
     }
     // 历史设备所在的 /24
     let mut hist: Vec<String> = cached_peer_ips();
@@ -889,11 +971,17 @@ fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
     nets.truncate(DISCOVERY_SCAN_MAX_NETS);
     let mut out = Vec::new();
     let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    let mut total: u64 = 0;
     for (network, mask, anchor) in nets {
         let Some((start, end)) = scan_range_for(network, mask, anchor) else { continue };
         if !seen.insert((start, end)) {
             continue;
         }
+        let hosts = (end.saturating_sub(start) as u64) + 1;
+        if total.saturating_add(hosts) > DISCOVERY_SCAN_TOTAL_MAX_HOSTS {
+            continue;
+        }
+        total = total.saturating_add(hosts);
         // 本机落在该范围内的 IP 作为第三元素, 扫描时跳过
         let me = self_ips.iter().copied().find(|ip| {
             let v = u32::from(*ip);
@@ -904,11 +992,12 @@ fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
     out
 }
 
-/// 一个网段的实际扫描范围: /24 及更小按真实 host 范围; 大网段(/22 等, 地址数超 1024
-/// 上限)只扫锚点 IP 所在的 /24。锚点必须是本机 IP 或历史设备 IP, 不能用网段起始地址
-/// (10.161.116.0/22 上本机 10.161.118.43 若按网段起始截会去扫 116.x 而漏掉自己这段)。
+/// 一个网段的实际扫描范围: 自动扫描默认传 /16 或历史 /24, 均按真实 host 范围完整扫描;
+/// 只有 /8-/15 这类不会自动生成的超大段才兜底为锚点 /24, 避免误扫整个 /8。
 fn scan_range_for(network: u32, mask: u32, anchor: u32) -> Option<(u32, u32)> {
-    let (start, end) = if mask.count_ones() < 24 {
+    let ones = mask.count_ones();
+    let (start, end) = if ones < 16 {
+        // 未生成的 /8-/15 兜底仍按锚点 /24, 防止误扫超大网段
         let base = anchor & 0xffff_ff00;
         (base + 1, base + 254)
     } else {
@@ -932,15 +1021,51 @@ fn scan_if_silent(manual: bool) {
                 return; // 便宜路径有效, 不扫
             }
         }
-        // 自动 60s / 手动 5s: 手动刷新只跳过"零确认"门控, 不跳过间隔
-        let gap = if manual { DISCOVERY_SCAN_MANUAL_GAP_MS } else { DISCOVERY_SCAN_MIN_GAP_MS };
-        if unix_ms().saturating_sub(DISCOVERY_LAST_SCAN_MS.load(Ordering::Relaxed)) < gap {
-            return;
-        }
-        DISCOVERY_LAST_SCAN_MS.store(unix_ms(), Ordering::Relaxed);
         let ranges = discovery_scan_ranges();
         if ranges.is_empty() {
             return;
+        }
+        // 自动扫描默认 /16 全量(约 6.5 万主机 × 4 个发现端口)。实测在真实
+        // 企业网单轮约 5 分钟: 逐地址 sendto 的内核路由/邻居开销与端口数成正比,
+        // 非阻塞只能避免卡死、不能把耗时降到 33s。若仍按 5 分钟间隔，无 CC Flash
+        // 设备的网络会接近连续扫描、长期占满一核；大网段自动扫描间隔放大到 30 分钟，
+        // 小网段(/24 等)仍保持 60s。手动刷新只跳过零确认门控，不跳过大网段间隔，
+        // 用户主动点刷新仍可在上一轮单飞结束后立即再扫。
+        let total_hosts: u64 = ranges.iter().map(|(s, e, _)| {
+            (u32::from(*e).saturating_sub(u32::from(*s)) as u64) + 1
+        }).sum();
+        let gap = if manual {
+            DISCOVERY_SCAN_MANUAL_GAP_MS
+        } else if total_hosts > 1024 {
+            1_800_000
+        } else {
+            DISCOVERY_SCAN_MIN_GAP_MS
+        };
+        if DISCOVERY_SCAN_RUNNING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        struct ScanGuard;
+        impl Drop for ScanGuard {
+            fn drop(&mut self) {
+                DISCOVERY_SCAN_RUNNING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _scan_guard = ScanGuard;
+        let now = unix_ms();
+        let mut last = DISCOVERY_LAST_SCAN_MS.load(Ordering::Relaxed);
+        loop {
+            if now.saturating_sub(last) < gap {
+                return;
+            }
+            match DISCOVERY_LAST_SCAN_MS.compare_exchange(
+                last,
+                now,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => last = actual,
+            }
         }
         let desc: Vec<String> = ranges.iter().map(|(s, _, _)| {
             let o = s.octets();
@@ -948,7 +1073,7 @@ fn scan_if_silent(manual: bool) {
         }).collect();
         discovery_log_push("scan", &desc.join(" "), "", format!("便宜路径零确认，扫描 {} 个网段: {}", ranges.len(), desc.join(", ")));
         push_log(format!("附近设备零确认，自动扫描网段: {}", desc.join(", ")));
-        send_subnet_probes();
+        send_subnet_probes(&ranges);
     });
 }
 fn unix_ms() -> u64 {
@@ -1173,24 +1298,24 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         .get(&id)
         .cloned()
     {
-        // 设备已 90s 没有任何宣告时允许换 IP/换令牌(真实 DHCP/重启);
-        // 在线期间则严格绑定, 挡住"等条目 30s 过期后从攻击者 IP 抢注"。
-        // 与内存 TTL(30s)保持同一量级: 旧值 600s 会让换 Wi-Fi/DHCP 的设备
-        // 在列表里消失最长 10 分钟(与实际使用感知冲突)。
+        // 跨 IP 迁移必须证明携带的是同一安装的 token: 旧实现只要设备静默 90s
+        // 就允许任意 token 跨 IP 接管, 攻击者可把发往受害设备的文件/消息劫持走。
+        // 空 token 是旧版兼容(其 discovery-token 尚未落盘), 只允许同 IP 轮换;
+        // 新版本 token 持久化后, 正常重启/换 Wi-Fi 能通过校验。
         let b_stale = now_f64() - b.last_seen > 90.0;
         if b.ip != ip {
             let b_link_local_v6 = b.ip.starts_with("fe80:") || b.ip.contains('%');
             let new_ipv4 = !ip.contains(':');
-            let token_ok = !b.token.is_empty() && b.token == token;
-            if !(b_link_local_v6 && new_ipv4 && token_ok) && !b_stale {
+            let token_ok = b.token.is_empty() || b.token == token;
+            // 在线期间除 link-local v6 → IPv4 外不允许换 IP(即使 token 相同,
+            // token 是明文广播, 不能作为在线劫持的许可); 静默 90s 后允许同 token
+            // 的 DHCP/换 Wi-Fi 迁移, 但不再允许"任意 token"接管(2026-12-03 P1)。
+            if !(token_ok && ((b_link_local_v6 && new_ipv4) || b_stale)) {
                 return IngestResult::default();
             }
         } else if !b.token.is_empty() && b.token != token && token.is_empty() && !b_stale {
-            // 同 IP、非空→非空的令牌轮换 = 同一主机上的进程重启, 直接放行并刷新绑定:
-            // 发现令牌每进程随机, 拒绝它会让对端等 600s 静默才重新接受(2026-11-27 审查
-            // B2-1: App 重启后单向失联 10 分钟)。同 IP 源的伪造包只会到达该 IP 的主机,
-            // 拿不到发往它的流量, 放行的劫持收益趋近于零; 跨 IP 仍走上一分支严格绑定。
-            // 仅"非空→空"(旧版降级)继续拒绝, 防止把绑定打成免校验。
+            // 同 IP、非空→空的旧版降级继续拒绝, 防止把绑定打成免校验。
+            // 非空→非空(同 IP)是同一主机的进程重启, 放行并刷新绑定。
             return IngestResult::default();
         }
     }
@@ -1199,18 +1324,11 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
     // 真实设备换 IP(DHCP)时最多等旧条目 TTL(30s)过期、绑定 90s stale 后重新登记。
     if let Some(prev) = &previous {
         if prev.ip != ip {
-            // 同一台设备会同时发出 IPv4 与 IPv6 link-local 宣告。若先到的 IPv6
-            // 包把地址锁定，另一族会被这里的"换 IP"保护永久拒绝：设备显示在线，
-            // 但直发用的 `fe80::%zone` URL 在 WKWebView/WebView2 里往往不可用
-            // （IPv6 zone 不在 URL 规范内），表现为"发送失败：离线/需要配对码"。
-            // 允许 IPv6 link-local → IPv4 的同设备迁移（令牌一致才放行）；
-            // 反向（IPv4 → link-local）忽略，保持 IPv4 优先。
-            let prev_link_local_v6 = prev.ip.starts_with("fe80:") || prev.ip.contains('%');
-            let new_ipv4 = !ip.contains(':');
-            // 迁移必须证明是同一进程: 双方令牌都非空且一致。旧版空令牌不迁移,
-            // 否则局域网伪造者可用公开的 id 把发送目标劫持到自己的 IPv4。
-            let token_ok = !prev.token.is_empty() && prev.token == token;
-            if !(prev_link_local_v6 && new_ipv4 && token_ok) {
+            // 跨 IP 迁移必须证明是同一安装(令牌一致); 空令牌是旧版兼容。
+            // 同一设备同时发 IPv4/IPv6 link-local 宣告时 token 相同, 不会被误拒;
+            // IPv4 → link-local 仍由后续逻辑优先保留 IPv4。
+            let token_ok = prev.token.is_empty() || prev.token == token;
+            if !token_ok {
                 return IngestResult::default();
             }
         }
@@ -1226,7 +1344,21 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         return IngestResult::default();
     }
     if !known && map.len() >= DISCOVERY_PEERS_MAX {
-        return IngestResult::default();
+        // 先清过期项, 仍满时淘汰最久未见的条目, 而不是让新设备/休眠回归设备
+        // 在攻击者伪造源占满 64 条期间永久不可见(2026-12-03 深查 P2)。
+        let now = now_f64();
+        map.retain(|_, d| now - d.last_seen < DEVICE_TTL_SECS);
+        if map.len() >= DISCOVERY_PEERS_MAX {
+            if let Some(oldest) = map
+                .iter()
+                .min_by(|a, b| a.1.last_seen.total_cmp(&b.1.last_seen))
+                .map(|(id, _)| id.clone())
+            {
+                map.remove(&oldest);
+            } else {
+                return IngestResult::default();
+            }
+        }
     }
     // 同一源 IP 只保留最新 id: 设备重启换 id 时不堆重复项, 也挡住单 IP 用
     // 随机 id 洪泛占满 64 条上限(不同 IP 的伪造仍受上限约束)。
@@ -1244,6 +1376,9 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         .unwrap_or(false);
     let binding_id = id.clone();
     let moved = previous.as_ref().is_some_and(|old| old.ip != ip || old.port != port as u16);
+    // 只有 IP 变化才重置 60s 回拨节流; 端口轮换不重置, 否则攻击者可用端口抖动
+    // 让本机每包起一个 TCP 探测线程(2026-12-03 深查 P1)。
+    let ip_changed = previous.as_ref().is_some_and(|old| old.ip != ip);
     map.insert(
         id.clone(),
         DeviceInfo {
@@ -1257,7 +1392,11 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
             token: token.clone(),
             // 地址没变就沿用上次可达性结果; 新设备/换地址由下面 schedule_reach_check 重测
             reachable: if moved { None } else { previous.as_ref().and_then(|o| o.reachable) },
-            reach_checked_at: if moved { 0.0 } else { previous.as_ref().map(|o| o.reach_checked_at).unwrap_or(0.0) },
+            reach_checked_at: if ip_changed {
+                0.0
+            } else {
+                previous.as_ref().map(|o| o.reach_checked_at).unwrap_or(0.0)
+            },
         },
     );
     drop(map);
@@ -1274,11 +1413,17 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         .is_some_and(|b| b.token == token && b.ip == ip);
     if moved || (!is_new && bound) {
         schedule_reach_check(binding_id.clone(), ip.clone(), port as u16);
+    }
+    // 发现日志只记状态变化: 已绑定设备每 3s 的常规心跳不写日志, 否则 200 条
+    // 环形日志会被"地址变为同一地址"刷满, 真正的扫描/回拨结果被挤掉。
+    if is_new {
+        discovery_log_push("discover", &ip, &nickname, "首次听到宣告".into());
+    } else if moved {
         discovery_log_push(
-            if is_new { "discover" } else { "move" },
+            "move",
             &ip,
             &nickname,
-            if is_new { "首次听到宣告，开始回拨验证".into() } else { format!("地址变为 {ip}:{port}，重新验证") },
+            format!("地址变为 {ip}:{port}，重新验证"),
         );
     }
     DISCOVERY_CONFIRMATIONS.fetch_add(1, Ordering::Relaxed);
@@ -1330,39 +1475,56 @@ fn device_list_json(now: f64) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn schedule_devices_presence() {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-    static LAST_MS: AtomicU64 = AtomicU64::new(0);
-    static PENDING: AtomicBool = AtomicBool::new(false);
+/// 1 秒合并的广播调度: 高频报文只发首包 + 尾包, 最终状态一定送达。
+/// 在线态与 devices:changed 各自一份 LAST/PENDING, 共用这段时序, 避免重复实现。
+fn schedule_coalesced(last: &'static AtomicU64, pending: &'static AtomicBool, action: fn()) {
     const MIN_GAP_MS: u64 = 1000;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let last = LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
-    if now_ms.saturating_sub(last) >= MIN_GAP_MS {
-        LAST_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
-        broadcast_devices_presence();
+    let last_ms = last.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(last_ms) >= MIN_GAP_MS {
+        last.store(now_ms, Ordering::Relaxed);
+        action();
         return;
     }
-    // 高频报文合并: 1s 内只再补一次尾包，保证最终状态一定送达。
-    if PENDING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if pending.swap(true, Ordering::Relaxed) {
         return;
     }
     let wait =
-        std::time::Duration::from_millis(MIN_GAP_MS.saturating_sub(now_ms.saturating_sub(last)));
+        std::time::Duration::from_millis(MIN_GAP_MS.saturating_sub(now_ms.saturating_sub(last_ms)));
     std::thread::spawn(move || {
         std::thread::sleep(wait);
-        LAST_MS.store(
+        last.store(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Relaxed,
         );
-        PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
-        broadcast_devices_presence();
+        pending.store(false, Ordering::Relaxed);
+        action();
     });
+}
+
+fn schedule_devices_presence() {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    schedule_coalesced(&LAST_MS, &PENDING, broadcast_devices_presence);
+}
+
+fn broadcast_devices_changed() {
+    // 这里必须是"真正发事件"; 写成再调用 schedule_devices_changed 会形成
+    // 每秒自我递归的线程链, 且 devices:changed 永远不会到达前端。
+    broadcast_event("devices:changed");
+}
+
+/// 端口/昵称/busy 抖动不应每包触发一次 devices:changed 广播(WS 放大)。
+fn schedule_devices_changed() {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    schedule_coalesced(&LAST_MS, &PENDING, broadcast_devices_changed);
 }
 
 /// 实时在线态推送: 每条有效宣告/bye 后把所有设备连同 online 一起发给订阅端，
@@ -1476,6 +1638,26 @@ fn bye_packet_bytes() -> Option<Vec<u8>> {
     )
 }
 
+/// 回包节流表的有界清理: 先按节流窗口淘汰过期项, 再按硬上限保留最多 cap 条。
+/// 旧实现超过 128 条直接 clear(), 大子网(>128 台)下会把所有设备的节流状态
+/// 一起清掉, 下一轮扫描时已回过的设备会再次回包, 形成短时放大。
+fn trim_throttle_map<K: Eq + std::hash::Hash>(
+    m: &mut HashMap<K, std::time::Instant>,
+    max_age: Duration,
+    cap: usize,
+) {
+    let now = std::time::Instant::now();
+    // 先按时间淘汰, 再在超限时保留"最近"的 cap 条: HashMap 的迭代顺序不保证,
+    // 任意删除可能丢掉仍在窗口内的活跃项、留下更旧的项, 反而放大回包。
+    let mut entries: Vec<(K, std::time::Instant)> = m.drain().collect();
+    entries.retain(|(_, t)| now.saturating_duration_since(*t) <= max_age);
+    if entries.len() > cap {
+        entries.sort_by_key(|(_, t)| *t); // 旧 → 新
+        entries.drain(0..entries.len() - cap);
+    }
+    *m = entries.into_iter().collect();
+}
+
 fn reply_port(v: &serde_json::Value) -> u16 {
     v.get("dport")
         .and_then(|x| x.as_u64())
@@ -1571,14 +1753,14 @@ fn send_unicast_announcements() {
     for raw in unicast_targets() {
         let (host, zone) = raw.split_once('%').unwrap_or((raw.as_str(), ""));
         if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-            if ip.is_loopback() {
+            if ip.is_loopback() || !is_lan_peer(std::net::IpAddr::V4(ip)) {
                 continue;
             }
             for port in DISCOVERY_PORT..=DISCOVERY_PORT_LAST {
                 let _ = v4.send_to(&packet, (ip, port));
             }
         } else if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-            if ip.is_loopback() {
+            if ip.is_loopback() || !is_lan_peer(std::net::IpAddr::V6(ip)) {
                 continue;
             }
             let idx = if zone.is_empty() {
@@ -1607,34 +1789,70 @@ fn send_unicast_announcements() {
 /// 所在 /24, 见 discovery_scan_ranges)逐个主机发 unicast probe。单播探测不依赖组播组，
 /// 能穿过常见的企业 Wi-Fi 组播过滤与跨 VLAN 的三层转发。只扫私网/链路本地，
 /// 每个网段最多 1024 个地址，避免误扫公网或大网段。
-fn send_subnet_probes() {
+fn send_subnet_probes(ranges: &[(Ipv4Addr, Ipv4Addr, Ipv4Addr)]) {
     let Some(packet) = probe_packet_bytes() else {
         return;
     };
-    let ranges = discovery_scan_ranges();
     if ranges.is_empty() {
         return;
     }
     let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) else {
         return;
     };
-    let mut seen = std::collections::HashSet::new();
-    for (start, end, me) in ranges {
-        let (start, end) = (u32::from(start), u32::from(end));
-        if end < start {
-            continue;
-        }
-        let count = (end - start + 1).min(1024);
-        for off in 0..count {
-            let host = Ipv4Addr::from(start.saturating_add(off));
-            if host == me || !seen.insert(host) {
-                continue;
-            }
+    // /16 会向数万个地址发探测。阻塞 socket 在 ARP 队列满时会把 sendto 卡住,
+    // 实测一轮 /16 扫描 4 分钟以上仍 100% CPU(服务可用但整核被占)。UDP 探测是
+    // best-effort: 非阻塞后内核缓冲满就丢弃该包, 组播/广播与下一轮扫描仍会兜底。
+    // 注意非阻塞只能避免"无限期卡死"; 逐地址 sendto 的内核路由/邻居开销仍在,
+    // 本机真实企业网单轮约 5 分钟, 因此大网段自动扫描间隔按 30 分钟控制占空比。
+    let _ = sock.set_nonblocking(true);
+    // 跳过本机全部网卡地址, 而不只是推导该网段用的锚点 IP: 多网卡机器上
+    // 其它本机地址也可能落在扫描段内, 探测自己只产生自发现噪声。
+    let self_ips: HashSet<u32> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|i| match i.ip() {
+            std::net::IpAddr::V4(v4) => Some(u32::from(v4)),
+            std::net::IpAddr::V6(_) => None,
+        })
+        .collect();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut batch: Vec<u32> = Vec::with_capacity(DISCOVERY_SCAN_BATCH_HOSTS);
+    let flush = |batch: &mut Vec<u32>, sock: &UdpSocket| {
+        for h in batch.drain(..) {
+            let host = Ipv4Addr::from(h);
             for port in DISCOVERY_PORT..=DISCOVERY_PORT_LAST {
                 let _ = sock.send_to(&packet, (host, port));
             }
         }
+    };
+    for (start, end, me) in ranges {
+        let (start, end) = (u32::from(*start), u32::from(*end));
+        if end < start {
+            continue;
+        }
+        // 自动全量扫描: /16 也要完整扫完; 总数已由 discovery_scan_ranges 限制。
+        let count = end - start + 1;
+        for off in 0..count {
+            // 每批之间检查服务状态: 关服务/切回仅本机后不再继续发剩余网段
+            if batch.is_empty() && !broadcast_allowed(
+                is_running(),
+                LAN_ACTIVE.load(Ordering::Relaxed),
+                PORT.load(Ordering::Relaxed),
+            ) {
+                return;
+            }
+            let h = start.saturating_add(off);
+            if h == u32::from(*me) || self_ips.contains(&h) || !seen.insert(h) {
+                continue;
+            }
+            batch.push(h);
+            if batch.len() >= DISCOVERY_SCAN_BATCH_HOSTS {
+                flush(&mut batch, &sock);
+                std::thread::sleep(Duration::from_millis(DISCOVERY_SCAN_BATCH_PAUSE_MS));
+            }
+        }
     }
+    flush(&mut batch, &sock);
 }
 
 /// 向历史设备地址(含地址簿)发单播 probe: 发送到整个发现端口范围, 兼容对方端口顺延。
@@ -1645,7 +1863,7 @@ fn send_unicast_probes() {
     for raw in unicast_targets() {
         let (host, zone) = raw.split_once('%').unwrap_or((raw.as_str(), ""));
         if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
-            if v4.is_loopback() {
+            if v4.is_loopback() || !is_lan_peer(std::net::IpAddr::V4(v4)) {
                 continue;
             }
             if let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) {
@@ -1654,7 +1872,7 @@ fn send_unicast_probes() {
                 }
             }
         } else if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
-            if v6.is_loopback() {
+            if v6.is_loopback() || !is_lan_peer(std::net::IpAddr::V6(v6)) {
                 continue;
             }
             let idx = if zone.is_empty() {
@@ -1972,7 +2190,11 @@ fn ensure_discovery_v6(port: u16) {
                             let _ = s.send_to(&pkt, dst);
                             last_probe_reply.insert(src.ip(), std::time::Instant::now());
                             if last_probe_reply.len() > 128 {
-                                last_probe_reply.clear();
+                                trim_throttle_map(
+                                    &mut last_probe_reply,
+                                    Duration::from_secs(1),
+                                    128,
+                                );
                             }
                         }
                     }
@@ -1997,7 +2219,7 @@ fn ensure_discovery_v6(port: u16) {
                         .unwrap_or(false);
                     if same && map.remove(id).is_some() {
                         drop(map);
-                        broadcast_event("devices:changed");
+                        schedule_devices_changed();
                         broadcast_devices_presence();
                     }
                 }
@@ -2005,7 +2227,7 @@ fn ensure_discovery_v6(port: u16) {
             }
             let res = ingest_peer_packet_ex(&v, src);
             if res.new_device || res.changed {
-                broadcast_event("devices:changed");
+                schedule_devices_changed();
             }
             // 所有在线态更新统一走 1s 合并: changed 也直接全量广播时,
             // 一个 busy/昵称交替的伪造包就能把设备表塞满所有 WS。
@@ -2026,7 +2248,7 @@ fn ensure_discovery_v6(port: u16) {
                     let _ = s.send_to(&pkt, dst);
                     last_reply.insert(src.ip(), std::time::Instant::now());
                     if last_reply.len() > 128 {
-                        last_reply.clear();
+                        trim_throttle_map(&mut last_reply, Duration::from_secs(15), 128);
                     }
                 }
             }
@@ -2201,7 +2423,11 @@ fn ensure_discovery() {
                                 let _ = s.send_to(&pkt, dst);
                                 last_probe_reply.insert(src.ip(), std::time::Instant::now());
                                 if last_probe_reply.len() > 128 {
-                                    last_probe_reply.clear();
+                                    trim_throttle_map(
+                                        &mut last_probe_reply,
+                                        Duration::from_secs(1),
+                                        128,
+                                    );
                                 }
                             }
                         }
@@ -2229,7 +2455,7 @@ fn ensure_discovery() {
                             .unwrap_or(false);
                         if same && map.remove(id).is_some() {
                             drop(map);
-                            broadcast_event("devices:changed");
+                            schedule_devices_changed();
                             broadcast_devices_presence();
                         }
                     }
@@ -2237,7 +2463,7 @@ fn ensure_discovery() {
                 }
                 let res = ingest_peer_packet_ex(&v, src);
                 if res.new_device || res.changed {
-                    broadcast_event("devices:changed");
+                    schedule_devices_changed();
                 }
                 // 所有在线态更新统一走 1s 合并: changed 也直接全量广播时,
                 // 一个 busy/昵称交替的伪造包就能把设备表塞满所有 WS。
@@ -2259,7 +2485,8 @@ fn ensure_discovery() {
                         let _ = s.send_to(&pkt, (src.ip(), reply_port(&v)));
                         last_reply.insert(src.ip(), std::time::Instant::now());
                         if last_reply.len() > 128 {
-                            last_reply.clear(); // 防止大量伪造源地址把表撑大
+                            // 防止大量伪造源地址把表撑大; 按时间淘汰而不是全清
+                            trim_throttle_map(&mut last_reply, Duration::from_secs(15), 128);
                         }
                     }
                 }
@@ -3279,7 +3506,20 @@ pub fn lan_ip() -> String {
 /// 绑定端口: 优先 IPv6 双栈([::], 默认同时接收 v4-mapped 连接), 并自检 v4 连通后采用;
 /// 无 IPv6 / bindv6only=1 / 地址被占时回落纯 IPv4(0.0.0.0) —— 老环境行为不变, 不缺 v4。
 async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
-    if let Ok(l) = tokio::net::TcpListener::bind(("::", p)).await {
+    use socket2::{Domain, Protocol, Socket, Type};
+    // Windows 的 IPV6_V6ONLY 默认 1, tokio bind("[::]") 不会关掉, 自检 127.0.0.1
+    // 必然失败并回落纯 IPv4 —— 显式 set_only_v6(false) 才能拿到 v4-mapped 双栈。
+    let make_dual = || -> std::io::Result<tokio::net::TcpListener> {
+        let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        sock.set_only_v6(false)?;
+        sock.bind(
+            &std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, p)).into(),
+        )?;
+        sock.listen(1024)?;
+        sock.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(sock.into())
+    };
+    if let Ok(l) = make_dual() {
         // 少数系统 net.ipv6.bindv6only=1: [::] 绑上但 v4 不通, 此时必须放弃回落,
         // 否则局域网里绝大多数 IPv4 设备全部失联。
         // 不能只凭 connect 成功判定: 本机可能已有别的进程监听 127.0.0.1:p
@@ -3299,7 +3539,17 @@ async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
                 }
                 match tokio::time::timeout(remaining, l.accept()).await {
                     Ok(Ok((incoming, peer))) => {
-                        let is_probe = peer.ip().is_loopback() && expect == Some(peer.port());
+                        // v4-mapped 回环连接在 accept 里是 ::ffff:127.0.0.1,
+                        // Ipv6Addr::is_loopback() 只认 ::1 —— 不折回 v4 会把
+                        // 正常的双栈自检误判为失败并回退纯 IPv4。
+                        let peer_ip = match peer.ip() {
+                            std::net::IpAddr::V6(v6) => v6
+                                .to_ipv4_mapped()
+                                .map(std::net::IpAddr::V4)
+                                .unwrap_or(std::net::IpAddr::V6(v6)),
+                            other => other,
+                        };
+                        let is_probe = peer_ip.is_loopback() && expect == Some(peer.port());
                         drop(incoming);
                         if is_probe {
                             push_log(format!("监听 [::]:{p}（IPv6 双栈，兼容 v4-mapped 连接）"));
@@ -3667,7 +3917,7 @@ fn clean_stale_parts(share: &Path) {
                                 return false;
                             }
                         }
-                        session_part_meta_matches(&p, &low)
+                        is_stage_name(&low) || session_part_meta_matches(&p, &low)
                     })
                 && std::fs::remove_file(&p).is_ok()
             {
@@ -4748,12 +4998,12 @@ async fn take_ticket(query: &str, raw_path: &str) -> Option<(String, ShareTicket
 
 /// 下载失败时把已取出的票据放回(4xx/5xx/连接中断不烧票), 保持"成功下载才消费"的语义。
 fn put_ticket(id: String, ticket: ShareTicket) {
-    // take 与 put 之间若发生 clear(轮换/关闭令牌、切目录), 该票据已被明确作废;
-    // 旧实现无条件回插会让它在剩余 TTL 内重新可用, 违背"统一作废"承诺(审查 S5)
+    // generation 检查必须在 share_tickets 锁内: 旧实现先在锁外读代际, clear 可在
+    // 检查与 insert 之间自增并清表, 旧票又被插回(2026-12-03 深查 P2)。
+    let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
     if ticket.generation != ticket_generation().load(Ordering::SeqCst) {
         return;
     }
-    let mut tickets = share_tickets().lock().unwrap_or_else(|e| e.into_inner());
     prune_tickets_locked(&mut tickets);
     if tickets.len() < 2048 {
         tickets.insert(id, ticket);
@@ -4788,6 +5038,8 @@ struct RecentTicket {
     expires_at: std::time::Instant,
     /// 已消费票据允许复用的剩余字节预算: 防止用 4MB 分段反复拼出整文件
     reuse_left: u64,
+    /// 签发代际: clear 后不得再放行/插回旧票。
+    generation: u64,
 }
 
 const RECENT_TICKET_TTL_SECS: u64 = 10 * 60;
@@ -4800,6 +5052,9 @@ fn recent_tickets() -> &'static Mutex<HashMap<String, RecentTicket>> {
 fn remember_ticket(id: &str, t: &ShareTicket, peer: std::net::IpAddr) {
     let now = std::time::Instant::now();
     let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    if t.generation != ticket_generation().load(Ordering::SeqCst) {
+        return;
+    }
     m.retain(|_, r| {
         now < r.expires_at && now.duration_since(r.used_at).as_secs() < RECENT_TICKET_TTL_SECS
     });
@@ -4827,6 +5082,7 @@ fn remember_ticket(id: &str, t: &ShareTicket, peer: std::net::IpAddr) {
             // 浏览器断点续传(Range: bytes=N-)在 PIN 开启时也能继续下载，
             // 不再因 4MB 预算直接 401。
             reuse_left: t.size,
+            generation: t.generation,
         },
     );
 }
@@ -4849,6 +5105,9 @@ async fn recent_ticket_allows(
         let Some(r) = m.get(id) else {
             return false;
         };
+        if r.generation != ticket_generation().load(Ordering::SeqCst) {
+            return false;
+        }
         if r.peer != peer || r.name != name || now >= r.expires_at {
             return false;
         }
@@ -5212,10 +5471,13 @@ fn relative_api_name(base: &Path, path: &Path) -> Option<String> {
 }
 
 /// async handler 禁止直接 canonicalize/metadata/查盘: 慢盘/NFS 会阻塞 tokio worker
-async fn safe_join_existing_async(share: &Path, name: &str) -> Option<PathBuf> {
+/// 在阻塞线程里做 resolve_existing, 并保留 canonical 后的真实相对名:
+/// 下载的 MIME/inline 判定必须用它, 否则 `photo.png -> real.html` 会以
+/// text/html + inline 同源执行(存储型 XSS, 2026-12-03 深查)。
+async fn resolve_existing_async(share: &Path, name: &str) -> Option<(PathBuf, String)> {
     let share = share.to_path_buf();
     let name = name.to_string();
-    tokio::task::spawn_blocking(move || safe_join_existing(&share, &name))
+    tokio::task::spawn_blocking(move || resolve_existing(&share, &name))
         .await
         .ok()
         .flatten()
@@ -5586,7 +5848,7 @@ async fn download(
     let Some(name) = safe_rel_path(raw.trim_start_matches('/'), false) else {
         return err(StatusCode::BAD_REQUEST, "非法的文件名");
     };
-    let Some(path) = safe_join_existing_async(&share, &name).await else {
+    let Some((path, resolved_name)) = resolve_existing_async(&share, &name).await else {
         // 过 log_admit: 未认证设备可循环 404 刷满 2000 条日志环(审查 B2-4)
         if log_admit(peer) {
             push_log_err(format!("下载失败 {name}: 文件不存在 ← {}", peer));
@@ -5879,6 +6141,12 @@ async fn download(
     };
     let mut rh = HeaderMap::new();
     rh.insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    // 下载/预览响应一律禁嗅探: 即使扩展名与真实类型不一致(符号链接)也不会被
+    // 浏览器升级成 HTML 执行。
+    rh.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
     rh.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
     rh.insert(
         header::ETAG,
@@ -5899,9 +6167,11 @@ async fn download(
         // 显式给出长度: 浏览器原生下载可显示进度, 前端也可预知大小
         rh.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
     }
-    // inline=1 供浏览器预览(图片/PDF/文本/音视频)。只对安全类型放行:
-    // HTML/SVG/XML 若以 inline 打开会运行在服务同源上, 可直接调用删除/控制接口
-    let inline = q.get("inline").map(|v| v == "1").unwrap_or(false) && is_inline_safe(&name);
+    // inline=1 供浏览器预览(图片/PDF/文本/音视频)。必须用 canonical 真实名判定:
+    // 请求名可能是 `photo.png -> real.html` 的符号链接, 只看请求名会把 text/html
+    // 以 inline 放出去, 在服务同源执行脚本(2026-12-03 深查 P1)。
+    let inline =
+        q.get("inline").map(|v| v == "1").unwrap_or(false) && is_inline_safe(&resolved_name);
     let disp = if inline { "inline" } else { "attachment" };
     rh.insert(
         header::CONTENT_DISPOSITION,
@@ -7196,6 +7466,35 @@ pub fn flush_persistents() {
     if let Some(json) = ledger {
         let _ = write_secret_atomic(&upload_results_file(), &json);
     }
+    // 设备绑定/最近设备/地址簿的常规保存有 3-5s 合并窗口; 退出前必须补一次,
+    // 否则最后几秒的收藏/TOFU 绑定会丢(2026-12-03 深查 P3)。
+    if let Some(path) = peer_bindings_file() {
+        let json = {
+            let m = peer_bindings().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*m).ok()
+        };
+        if let Some(json) = json {
+            let _ = write_secret_atomic(&path, &json);
+        }
+    }
+    if let Some(path) = peer_cache_file() {
+        let json = {
+            let m = peer_cache().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*m).ok()
+        };
+        if let Some(json) = json {
+            let _ = write_secret_atomic(&path, &json);
+        }
+    }
+    if let Some(path) = favorites_file() {
+        let json = {
+            let f = favorites().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*f).ok()
+        };
+        if let Some(json) = json {
+            let _ = write_secret_atomic(&path, &json);
+        }
+    }
 }
 
 async fn clipboard_get() -> Response {
@@ -7792,10 +8091,21 @@ fn export_path_blocked(path: &Path) -> bool {
     // 保存对话框给的是尚不存在的新文件, canonicalize 会失败 → 同时匹配原始路径与
     // canonical 路径(已存在的文件经符号链接指向启动文件时 raw 看不出, canonical 能拦)
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let candidates = [
+    let mut candidates = vec![
         canonical.to_string_lossy().to_ascii_lowercase(),
         path.to_string_lossy().to_ascii_lowercase(),
+        canonical.to_string_lossy().to_ascii_lowercase().replace('\\', "/"),
+        path.to_string_lossy().to_ascii_lowercase().replace('\\', "/"),
     ];
+    // 新文件本身 canonicalize 失败时, 父目录仍应展开: 父目录是符号链接/8.3 短名
+    // 时, 黑名单不能只看原始字符串(2026-12-03 深查 P1)。
+    if let (Some(parent), Some(file)) = (path.parent(), path.file_name()) {
+        if let Ok(pc) = parent.canonicalize() {
+            let joined = pc.join(file);
+            candidates.push(joined.to_string_lossy().to_ascii_lowercase());
+            candidates.push(joined.to_string_lossy().to_ascii_lowercase().replace('\\', "/"));
+        }
+    }
     [
         "/.ssh/",
         "\\.ssh\\",
@@ -7846,6 +8156,23 @@ fn export_path_blocked(path: &Path) -> bool {
         "/documents/windowspowershell/",
         "/documents/powershell/",
         "/etc/profile.d/",
+        // 2026-12-03 深查: 凭据/登录即执行/浏览器 profile
+        "/.config/git/",
+        "/.cargo/credentials",
+        "/.gradle/",
+        "/.android/",
+        "/.claude/",
+        "/.codex/",
+        "/.config/gh/",
+        "/.pypirc",
+        "/.git-credentials",
+        "/.local/share/applications/",
+        "/.vim/plugin/",
+        "/.oh-my-zsh/custom/",
+        "/library/application support/iterm2/scripts/autolaunch/",
+        "/library/application support/google/chrome/",
+        "/library/application support/firefox/",
+        "/library/application support/safari/",
     ]
     .iter()
     .any(|x| {
@@ -8005,7 +8332,7 @@ async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> R
 /// 悬浮球导入来源守卫: 拒绝密钥/凭据/系统目录(按 canonical 路径, 防符号链接绕过)
 fn pet_import_source_blocked(p: &Path) -> bool {
     let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = canonical.to_string_lossy().to_ascii_lowercase();
+    let s = canonical.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
     [
         "/.ssh/",
         "\\.ssh\\",
@@ -8035,6 +8362,21 @@ fn pet_import_source_blocked(p: &Path) -> bool {
         "/keepassxc/",
         "/.keepassx",
         "/mozilla/firefox/",   // logins.json / key4.db / cookies.sqlite 都在 profile 下
+        // 2026-12-03 深查: 依赖/构建/云/编辑器/浏览器凭据
+        "/.gradle/",
+        "/.cargo/credentials",
+        "/.android/",
+        "/.git-credentials",
+        "/.npmrc",
+        "/.yarnrc",
+        "/.config/git/",
+        "/.claude/",
+        "/.codex/",
+        "/.config/nvim/",
+        "/library/application support/google/chrome/",
+        "/library/application support/firefox/",
+        "/library/application support/safari/",
+        "/library/application support/iterm2/scripts/autolaunch/",
     ]
     .iter()
     .any(|x| s.contains(x))
@@ -8889,6 +9231,30 @@ fn is_dangerous_share_dir(p: &Path) -> bool {
         let same = path_component_eq(&canon, &home_path);
         let ancestor = path_starts_with_components(&home_path, &canon);
         if same || ancestor {
+            return true;
+        }
+        // 敏感子目录不是"家目录/祖先", 旧判定会直接放行; 把 SSH/密钥/凭据/
+        // 登录即执行配置设为高风险, 前端必须二次确认(2026-12-03 深查 P2)。
+        for rel in [
+            ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gh",
+            ".claude", ".codex", ".gradle", ".android", ".cargo",
+            ".config/git", ".config/systemd/user", ".config/autostart",
+            "Library/Keychains", "Library/LaunchAgents", "Library/LaunchDaemons",
+            "Library/Application Support/Google/Chrome",
+            "Library/Application Support/Firefox",
+        ] {
+            if canon.starts_with(home_path.join(rel)) {
+                return true;
+            }
+        }
+    }
+    // 系统配置/启动目录: 共享这些位置同样等于把机器交出。
+    let low = canon.to_string_lossy().to_ascii_lowercase();
+    for prefix in [
+        "/etc", "/private/etc", "/var", "/private/var", "/system", "/library",
+        "c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\programdata",
+    ] {
+        if low == prefix || low.starts_with(&format!("{prefix}/")) || low.starts_with(&format!("{prefix}\\")) {
             return true;
         }
     }
@@ -11122,21 +11488,21 @@ mod tests {
             .len();
         assert_eq!(len, DISCOVERY_PEERS_MAX, "peers 应恰好填满上限");
 
-        // 满额时同 IP 的新 id 也不能驱逐原条目
-        let same_ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        // 满额时同 IP 的新 id 仍不能驱逐当前仍在表里的条目(取最新插入的 flood-69)
+        let same_ip: std::net::IpAddr = "10.0.0.70".parse().unwrap();
         assert!(!ingest_peer_packet(
-            &udp_packet("flood-0-new", 1688, "n"),
+            &udp_packet("flood-69-new", 1688, "n"),
             same_ip
         ));
         {
             let guard = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
             assert_eq!(guard.len(), DISCOVERY_PEERS_MAX);
-            assert!(guard.contains_key("flood-0"));
-            assert!(!guard.contains_key("flood-0-new"));
+            assert!(guard.contains_key("flood-69"));
+            assert!(!guard.contains_key("flood-69-new"));
         }
-        // 满额时新 IP 仍拒绝
+        // 满额时新 IP 会淘汰最旧条目后登记(可用性优先; 同一 IP 的 live 条目仍受保护)
         assert!(
-            !ingest_peer_packet(
+            ingest_peer_packet(
                 &udp_packet("flood-new-ip", 1688, "n"),
                 "10.0.0.71".parse().unwrap()
             ),
@@ -11860,7 +12226,7 @@ mod tests {
     }
 
     #[test]
-    fn publication_stale_cleanup_requires_matching_metadata() {
+    fn publication_stale_cleanup_removes_owned_and_stage_files() {
         let fixture = PublicationFixture::new("expiry");
         let dir = &fixture.0;
         let id = "fixture-session";
@@ -11881,7 +12247,7 @@ mod tests {
         clean_stale_parts(dir); // metadata may have been visited before the part
         assert!(!part.exists() && !meta.exists() && !tmp.exists());
         assert_eq!(std::fs::read(unrelated).unwrap(), b"notes");
-        assert_eq!(std::fs::read(stage).unwrap(), b"stage-like");
+        assert!(!stage.exists(), "过期的 .ccimport stage 必须清理");
         assert_eq!(std::fs::read(plain).unwrap(), b"personal");
     }
 
@@ -12016,6 +12382,54 @@ mod tests {
         let snap = super::device_snapshot(super::now_f64());
         assert!(snap.iter().any(|d| d.id == id && d.ip == "192.168.1.61"));
         assert!(!snap.iter().any(|d| d.id == id && d.ip == "192.168.1.62"));
+        super::multicast_peers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        super::peer_bindings()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    #[test]
+    fn peer_binding_stale_cross_ip_requires_token() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        super::multicast_peers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        super::peer_bindings()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let id = "bind-stale-01";
+        let a: std::net::SocketAddr = "192.168.1.71:50000".parse().unwrap();
+        let b: std::net::SocketAddr = "192.168.1.72:50000".parse().unwrap();
+        let pkt = |tok: &str| serde_json::json!({
+            "app": "ccflash", "id": id, "port": 1688,
+            "name": "过期迁移测试", "platform": "test", "tok": tok
+        });
+        assert!(super::ingest_peer_packet_ex(&pkt("aaaa1111"), a).new_device);
+        // 模拟内存条目已过 30s TTL、绑定已过 90s stale(只剩持久化绑定)
+        super::multicast_peers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        {
+            let mut m = super::peer_bindings()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(x) = m.get_mut(id) {
+                x.last_seen -= 100.0;
+            }
+        }
+        // 静默后不同 token 不得接管绑定
+        assert!(!super::ingest_peer_packet_ex(&pkt("bbbb2222"), b).new_device);
+        // 同 token 的 DHCP/换 Wi-Fi 迁移仍允许
+        assert!(super::ingest_peer_packet_ex(&pkt("aaaa1111"), b).new_device);
+        let snap = super::device_snapshot(super::now_f64());
+        assert!(snap.iter().any(|d| d.id == id && d.ip == "192.168.1.72"));
         super::multicast_peers()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -12180,13 +12594,13 @@ mod tests {
     }
 
     #[test]
-    fn scan_range_uses_anchor_ip_for_large_networks() {
+    fn scan_range_covers_default_slash16_and_smaller_real_ranges() {
         use super::scan_range_for;
         let ip = |s: &str| u32::from(s.parse::<std::net::Ipv4Addr>().unwrap());
-        // /22 大网段: 本机在 10.161.118.43, 必须扫 118.x 而不是网段起始的 116.x
-        let (s, e) = scan_range_for(ip("10.161.116.0"), 0xffff_fc00, ip("10.161.118.43")).unwrap();
-        assert_eq!(std::net::Ipv4Addr::from(s).to_string(), "10.161.118.1");
-        assert_eq!(std::net::Ipv4Addr::from(e).to_string(), "10.161.118.254");
+        // 默认自动扫描本机所在 /16: 10.161.118.43 → 10.161.0.1..10.161.255.254
+        let (s, e) = scan_range_for(ip("10.161.0.0"), 0xffff_0000, ip("10.161.118.43")).unwrap();
+        assert_eq!(std::net::Ipv4Addr::from(s).to_string(), "10.161.0.1");
+        assert_eq!(std::net::Ipv4Addr::from(e).to_string(), "10.161.255.254");
         // /24: 按真实 host 范围
         let (s, e) = scan_range_for(ip("192.168.1.0"), 0xffffff00, ip("192.168.1.8")).unwrap();
         assert_eq!(std::net::Ipv4Addr::from(s).to_string(), "192.168.1.1");
@@ -12209,5 +12623,38 @@ mod tests {
         assert!(!is_lan_peer_str("8.8.8.8"));
         assert!(!is_lan_peer_str("example.com"));
         assert!(!is_lan_peer_str(""));
+    }
+
+    #[test]
+    fn trim_throttle_map_evicts_expired_and_caps() {
+        use super::trim_throttle_map;
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut m: HashMap<u32, Instant> = HashMap::new();
+        m.insert(1, now - Duration::from_secs(30)); // 已过期
+        m.insert(2, now);
+        trim_throttle_map(&mut m, Duration::from_secs(15), 8);
+        assert!(!m.contains_key(&1), "过期条目应被淘汰");
+        assert!(m.contains_key(&2), "窗口内条目应保留");
+        // 大量条目时按 cap 截断, 且保留最近的 128 条(不能任意丢活跃项)
+        let base = Instant::now();
+        let mut big: HashMap<u32, Instant> = (0..200u32)
+            .map(|i| (i, base - Duration::from_millis(i as u64 * 10)))
+            .collect();
+        trim_throttle_map(&mut big, Duration::from_secs(15), 128);
+        assert_eq!(big.len(), 128);
+        assert!(big.contains_key(&0) && big.contains_key(&127));
+        assert!(!big.contains_key(&128) && !big.contains_key(&199));
+    }
+
+    #[test]
+    fn devices_changed_broadcast_reaches_subscribers() {
+        // 回归: broadcast_devices_changed 必须真的发事件; 写成再调用
+        // schedule_devices_changed 会形成每秒自我递归的线程链, 前端永远收不到。
+        let mut rx = super::event_bus().subscribe();
+        super::broadcast_devices_changed();
+        let msg = rx.try_recv().expect("devices:changed 应被广播");
+        assert_eq!(msg, "{\"type\":\"devices:changed\"}");
     }
 }

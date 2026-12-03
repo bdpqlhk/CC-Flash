@@ -29,6 +29,14 @@ pub const PORT_PROBE_EXTRA: u16 = 20;
 /// 兜底扫描范围上界(不含), 即 DEFAULT_PORT..PORT_RANGE_END
 pub const PORT_RANGE_END: u16 = 1708;
 
+// ---- 自动网段发现(本机 /16 全量扫描) ---- //
+/// 自动网段扫描(本机 /16 + 历史设备 /24)每批主机数: 避免一个循环突发数万 UDP 包
+pub const DISCOVERY_SCAN_BATCH_HOSTS: usize = 200;
+/// 自动网段扫描批次间隔(ms): 给对端/交换机留出处理窗口, 同时不拖慢发现
+pub const DISCOVERY_SCAN_BATCH_PAUSE_MS: u64 = 100;
+/// 自动全量扫描的合计地址上限(约两段 /16): 多网卡时避免一次扫满多个 /16
+pub const DISCOVERY_SCAN_TOTAL_MAX_HOSTS: u64 = 131_068;
+
 // ---- 聊天 ---- //
 /// 服务端保留的聊天条数
 pub const CHAT_MAX: usize = 200;

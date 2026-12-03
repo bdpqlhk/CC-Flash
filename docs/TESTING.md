@@ -69,6 +69,7 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 - 前端交互加 Playwright 步骤到 `.selftest`，使用真实 UI 入口；不要只断言 DOM 存在而跳过网络结果。
 - 测试不得依赖真实用户目录、真实 IP、密钥或外部网络；用临时目录/唯一名。
 - 修 bug 时先写能复现的测试，再改代码；PR 写明验证命令与结果。
+- 2026-12-03 全仓六轮修复：`cargo test` **72/72**，新增 `peer_binding_stale_cross_ip_requires_token`（静默 90s 后不同 token 拒绝、同 token 允许）与 `devices_changed_broadcast_reaches_subscribers`（回归：`devices:changed` 必须真正广播，不能自我递归）；stage 清理测试改为断言过期 `.ccimport` 必删；`scan_range_*` 测试改为覆盖默认 /16；CI 增加 `node --test src/*.test.js` 与 macOS/Windows `cargo check` 平台矩阵；修复后 `run-all.sh` 全功能 3 轮 p1/p2/p3 全 0、p4 八档视口连续 3 遍 19/19；产物瘦身 3 遍（DMG UDBZ 约 2.60 MB，卷图标 9,606 B 原版最优，安装窗 background 7,294 B）。发现专项另跑 3 轮（地址簿/单播+短代码探测/WS devices:changed/bye 清理 40/40）；`/16` 扫描 socket 改非阻塞避免 ARP 队列满时无限期卡死，真实企业网单轮实测约 **294s**，故大网段自动扫描间隔设为 30 分钟（手动刷新不受限）。
 - 2026-12-02 第 8 轮深查新增 6 条：`scan_range_uses_anchor_ip_for_large_networks`（/22 截 /24 以本机 IP 为锚点）、`export_blocklist_covers_login_exec_configs`（导出黑名单覆盖 vimrc/fish/systemd/PowerShell profile）、`pet_import_blocklist_covers_credential_stores`（导入黑名单覆盖 pgpass/kdbx/浏览器 Login Data/1Password）、`range_ticket_len` 超界 end clamp、`clamp_filename_bytes` ×3（下载落盘文件名按字节截断不切 UTF-8 字符、扩展名保留、超长扩展名整体截断）。
 - 前端 IME/Esc 修复用 Playwright 经 Vue dev 实例注入验证：`new KeyboardEvent('keydown', {isComposing:true, keyCode:229})` 不触发提交、普通 Enter 触发；Esc 后 `pinSnoozeUntil` 距今 60s。
 - **桌面通过 ≠ 端上通过**：涉及 `/api/control/*` 的前端调用必须在 Android/iOS 构建上单独验（`mobile_client_only()` 在移动构建恒真，第 8 轮 P1-2 就是桌面验证通过、移动端必 403）。

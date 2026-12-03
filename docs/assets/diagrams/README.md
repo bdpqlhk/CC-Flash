@@ -18,7 +18,7 @@
 | `ccflash-data-flow.gif` | 数据流转：文件 → 入队 → 上传 → 落盘 → 事件 → 回执 | 960 × 600 · 5.75s · 115 帧循环 |
 | `ccflash-sequence-flow.gif` | 直发时序流转：选设备 → 校验 → 上传 → 广播 → 落盘 → 回执 | 960 × 600 · 5.75s · 115 帧循环 |
 
-动画版由 fireworks-tech-graph 的 Style 1 动效契约生成：箭头逐段绘入，随后保持数据流粒子。颜色语义为请求蓝、数据橙、事件紫、回执红。每张 GIF 均通过 SVG 六项校验和 `animate --dry-run` 动效契约校验。动画源文件为 `ccflash-*-motion.svg`（含节点/边动效元数据），校验/审批元数据见同名 `.motion.json`，可用 `fireworks.py animate` 重新渲染。
+动画版由 fireworks-tech-graph 的 Style 1 动效契约生成：箭头逐段绘入，随后保持数据流粒子。颜色语义为请求蓝、数据橙、事件紫、回执红。每张 GIF 均通过 SVG 六项校验和 `animate --dry-run` 动效契约校验。动画源文件为 `ccflash-*-motion.svg`（含节点/边动效元数据），校验/审批元数据（同名 `.motion.json`，含本机绝对路径）只在本地生成、不入库；可用 `fireworks.py animate` 重新生成。
 
 > 动效契约要求固定的 8 节点 / 8 条角色边拓扑，因此 GIF 采用精简流式布局表达同一批节点职责与数据标签，不是静态图的逐帧复制；完整层级与真实端口、协议细节以静态 SVG / PNG 为准。
 

@@ -46,6 +46,34 @@ if [ -n "$changed_hits" ]; then
   echo "$changed_hits" >&2
   exit 1
 fi
+# 应急通道也必须与 release.sh 同源的二进制 keystore/证书魔数检查:
+# 改名后的 JKS/PKCS12 不含 key/cer 等扩展名, 只靠文件名/PEM 扫描会漏。
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  git cat-file -e "HEAD:$f" 2>/dev/null || continue
+  set +o pipefail
+  magic=$(git show "HEAD:$f" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
+  first=$(git show "HEAD:$f" 2>/dev/null | head -c 8)
+  set -o pipefail
+  case "$magic" in
+    feedfeed|3082*)
+      echo "✘ 待推送文件 $f 是二进制 keystore/证书(PKCS12/JKS 魔数), 已中止" >&2
+      exit 1
+      ;;
+  esac
+  case "$first" in
+    MII*)
+      echo "✘ 待推送文件 $f 以 MII 开头, 疑似 base64 证书/keystore, 已中止" >&2
+      exit 1
+      ;;
+  esac
+done < <(git diff --name-only "$BASE" HEAD)
+# 应急脚本只允许在 main 上操作: 否则会把 feature 分支的 HEAD 直接写成远端 main。
+branch=$(git branch --show-current)
+if [ "$branch" != "main" ]; then
+  echo "✘ 当前分支为 '$branch', 应急推送只允许 main; 请先合并/切换分支" >&2
+  exit 1
+fi
 
 # 收集变更: 逐个路径检查 HEAD 是否存在 —— 删除/改名时远端旧路径也要显式置 null,
 # 不能像旧版那样 --diff-filter=d 跳过, 否则远端会残留已删除文件。
