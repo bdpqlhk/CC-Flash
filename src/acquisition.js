@@ -38,6 +38,23 @@ export function endpointKey(p) {
   return JSON.stringify([p.id, p.ip, Number(p.port)]);
 }
 
+// 附近设备列表顺序: 收藏置顶 → 在线优先 → 昵称/ID 稳定排序。
+// 绝不能按 last_seen / online 时间戳排序: 心跳每 3-5s 刷新一次 last_seen,
+// 各设备回包先后不同, 每次轮询都会得到不同的 relative order, 列表肉眼可见地跳。
+const peerNameCollator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+export function sortPeersForDisplay(list, favIds) {
+  const favRank = p => (favIds && favIds.has(p.id) ? 0 : 1);
+  const liveRank = p => (p.online === false ? 1 : 0);   // away 排在线之后, 但状态内不再抖动
+  const nameOf = p => p.nickname || "未命名设备";
+  return [...(list || [])].sort((a, b) =>
+    favRank(a) - favRank(b) ||
+    liveRank(a) - liveRank(b) ||
+    peerNameCollator.compare(nameOf(a), nameOf(b)) ||
+    String(a.id).localeCompare(String(b.id)) ||
+    endpointKey(a).localeCompare(endpointKey(b))
+  );
+}
+
 // A queued send is bound to the route, not to the page that accepted it.
 export function sameRoute(pin, now) {
   return !!pin?.available && now.available && pin.epoch === now.epoch &&

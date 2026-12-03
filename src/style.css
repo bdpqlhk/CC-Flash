@@ -1596,6 +1596,17 @@ input::placeholder, textarea::placeholder { color: var(--text3); opacity: 1; }
 .tx-hbtn.tx-dev-btn { height: 24px; min-height: 24px; padding: 0 5px; gap: 2px; font-size: 11.5px; line-height: 1; border-radius: 7px; background: transparent; border-color: color-mix(in srgb, var(--accent) 30%, var(--card-border)); color: var(--accent-text); font-weight: 700; }
 .tx-hbtn.tx-dev-btn.on { background: var(--accent-bg); border-color: var(--accent); }
 .tx-hbtn.tx-dev-btn svg { flex: 0 0 auto; }
+/* 设备数量: 跟在「设备」文案后的紧凑计数, 0 台时模板不渲染。
+   用中性底色 + text2: 亮色模式下 accent-text 在浅底上对比不足;
+   与头部既有计数徽标(.tx-hbtn b)保持同一套视觉。 */
+.tx-dev-count {
+    font: 700 10px/1 var(--mono);
+    font-variant-numeric: tabular-nums;
+    padding: 2px 5px;
+    border-radius: 8px;
+    background: var(--bg2);
+    color: var(--text2);
+}
 .tx-dev-ico { color: var(--accent); filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--accent) 45%, transparent)); }
 .tx-hbtn.tx-dev-btn.on .tx-dev-ico, .tx-rail-open .tx-dev-ico { color: var(--accent-text); }
 /* 窄窗/手机头部: 设备入口靠左，共享文件/更多/头像靠右 */
@@ -2817,7 +2828,9 @@ button:focus-visible, [role="button"]:focus-visible {
 .tx-device.on { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 35%, var(--card-border)); }
 .tx-device-ava { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center; font-size: 15px; background: var(--card); border: 1px solid var(--card-border); }
 .tx-device-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.tx-device-info b { font-size: 12px; line-height: 1.35; white-space: normal; overflow: hidden; word-break: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+/* 设备名单行显示: 侧栏只有 200px, 两行换行会把行高撑开且右侧留白更明显。
+   超长名称用省略号, 完整名称由 title 气泡给出。 */
+.tx-device-info b { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .tx-device-info small { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-device.busy .tx-device-info small { color: var(--warning); }
 .tx-device-fav { flex-shrink: 0; width: 24px; height: 24px; display: grid; place-items: center; color: var(--text3); font-size: 12px; border-radius: 6px; }
@@ -3974,15 +3987,37 @@ body.pet-bg-clear {
 /* 附近设备卡：主体是发送按钮，右侧独立动作栏（收藏上、传输历史下），
    避免在 <button> 内嵌套可点击元素。 */
 .tx-device {
-    align-items: stretch;
-    padding: 5px 6px 5px 9px;
+    align-items: center;
+    gap: 7px;                 /* 把省下的横向空间留给设备名 */
+    padding: 5px 6px 5px 8px;
+}
+/* 桌面设备栏: 名称占满整行, 收藏/历史两个次要动作放到状态行右侧,
+   既避免名称换行, 也消掉右侧竖排按钮撑出的行内空白。 */
+.shell:not(.has-mobile-tabs) .tx-device { position: relative; }
+.shell:not(.has-mobile-tabs) .tx-device-actions {
+    position: absolute;
+    right: 5px;
+    bottom: 4px;
+    width: auto;
+    height: 24px;
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px;
+}
+.shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 50px; }
+/* 触屏桌面: 动作按钮热区被统一抬到 28px, 行高留足, 让动作落在状态行而不是名称行。 */
+@media (pointer: coarse) {
+    .shell:not(.has-mobile-tabs) .tx-device { min-height: 62px; }
+    .shell:not(.has-mobile-tabs) .tx-device-actions { height: 28px; bottom: 3px; }
+    .shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 58px; }
 }
 .tx-device-pick {
     flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     padding: 1px 0;
     border: 0;
     background: transparent;
@@ -4207,15 +4242,13 @@ html[data-android-browser="1"] .tx-head {
 .shell.has-mobile-tabs .m-dev-st.away { background: var(--text3); }
 .shell.has-mobile-tabs .m-dev-nm { flex: 1; min-width: 0; }
 .shell.has-mobile-tabs .m-dev-nm b {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    display: block;
     font: 14px/1.4 var(--mono);
     letter-spacing: .01em;
     color: var(--text);
-    white-space: normal;
+    white-space: nowrap;
     overflow: hidden;
-    word-break: break-word;
+    text-overflow: ellipsis;
 }
 .shell.has-mobile-tabs .m-dev-nm small {
     display: block;
@@ -4297,12 +4330,14 @@ html[data-android-browser="1"] .tx-head {
 .shell.has-mobile-tabs .tx-input {
     height: 38px;
     min-height: 38px;
-    padding: 0 10px;
+    /* 上下留白 + 22px 行高 = 38px 内容区: 单行占位文案垂直居中。
+       旧值 padding:0 会把文字顶在输入框上沿。 */
+    padding: 7px 10px;
     border: 1px solid var(--card-border);
     border-radius: 0;
     background: color-mix(in srgb, var(--bg2) 82%, transparent);
     font-size: 16px;
-    line-height: 1.4;
+    line-height: 22px;
     font-family: var(--mono);
     color: var(--text);
 }

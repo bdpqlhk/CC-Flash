@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</title>
 <style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
 <h1>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</h1>
-<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本为 1.3.1 / 最新 tag v1.3.1.3，本轮改动<b>已提交并发版</b>（prerelease/未签名）。</div>
+<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本为 1.3.1 / 最新 tag v1.3.1.4，本轮改动<b>已提交并发版</b>（prerelease/未签名）。</div>
 <div class="callout"><b>结论</b>六轮审查未发现 P0（无无需前置条件的匿名远程 RCE / 任意文件读写 / 路径穿越）；确认 7 项 P1、约 20 项 P2，以及若干 P3。全部代码级问题已修复，并做 3 遍全功能自测（run-selftest 3 轮 p1/p2/p3）、3 遍产物瘦身、p4 八档视口 3 遍与 3 遍收尾深查；剩余风险集中在真机/平台运行验证与少量需要原生对话框能力的设计项。</div>
 
 <h2>一、审查方法（6 轮）</h2>
@@ -95,6 +95,21 @@
 <tr><td>P2</td><td>已绑定设备每 3s 心跳都写一条伪「地址变为同一地址」日志，200 条环形日志被刷满</td><td>只在首次发现/真实换址时写日志；心跳不再写</td></tr>
 <tr><td>P1</td><td><code>/16</code> 扫描对不可达地址阻塞 <code>sendto</code>，ARP 队列满后整轮卡死、单核 100% 超过 4 分钟</td><td>探测 socket 非阻塞（缓冲满即丢弃）；实测单轮约 <b>294s</b>，服务全程可用；大网段自动扫描间隔 300s→<b>1800s</b> 控制占空比，手动刷新不受限</td></tr></table>
 <p>真实网络验证：自动/手动扫描均记录 5 个网段（本机 /16 + 历史 /24），发现本机 /22 之外的 <code>10.161.18.46</code> 且回拨成功；地址簿原有条目（<code>10.161.119.48</code> 小米）未被测试清理。</p>
+
+<h2>九、同日 UI/官网修复（设备顺序、入口计数、输入框与二维码）</h2>
+<table><tr><th>编号</th><th>问题</th><th>根因 / 修复</th><th>验证</th></tr>
+<tr><td>1</td><td>附近设备列表顺序频繁变化</td><td>旧排序键是 <code>last_seen</code>，而心跳每 3-5s 刷新该值，各设备回包先后不同导致每次轮询重新排序。改为收藏置顶 → 在线优先 → 昵称/ID 稳定排序（<code>acquisition.sortPeersForDisplay</code>），不再使用时间戳。</td><td>新增单测；Playwright 模拟 4 次乱序 + 递增 <code>last_seen</code> 的设备快照，列表顺序 4 次完全一致。</td></tr>
+<tr><td>2</td><td>设备入口不显示设备数量</td><td>窄屏/移动壳头部「设备」按钮与桌面收起侧栏的「设备」按钮后追加计数徽标，<code>v-if="peers.length"</code>，0 台时不渲染；采用 <code>--bg2/--text2</code> 中性徽标，避免亮色皮肤下 accent-text 对比不足。</td><td>模拟 2/3 台设备时按钮显示「设备 2 / 设备 3」；0 台时无徽标节点；六主题 × 明暗 12 组对比度 5.14–9.91:1。</td></tr>
+<tr><td>3</td><td>手机 App 发送页底部输入框占位文案不居中</td><td><code>.shell.has-mobile-tabs .tx-input</code> 原为 <code>padding:0</code> + 38px 高，文字顶在上沿。改为 <code>padding:7px 10px; line-height:22px</code>，1px 边框 + 7 + 22 + 7 = 38px，单行文字垂直居中。</td><td>390×844 手机壳实测计算值 padding 7/7、line-height 22、高度 38，截图核对。</td></tr>
+<tr><td>4</td><td>二维码样式不统一、无品牌标识</td><td>弹窗/悬浮球/介绍页共用 <code>qrData</code>；生成改为 H 级纠错 + 440px 画布 + 中央白色圆角块 + CC Flash logo。官网静态演示码同步重生成。</td><td>截图核对中央 logo；二维码仍为黑白方码；官网 <code>docs/assets/ccflash-demo-qr.png</code> 已替换。</td></tr>
+<tr><td>5</td><td>官网信息过期</td><td>版本与四个下载链接更新到 v1.3.1.4，体积/发布日期同步；DEVICES 文案补充自动 /16 扫描、收藏、短代码与诊断；标注预发布版。</td><td>链接与 GitHub Release 资产逐项对齐。</td></tr>
+<tr><td>6</td><td>附近设备名称换行、行内右侧留白</td><td>设备名改为单行 + 省略号（title 展示全名）；桌面设备栏把收藏/历史两个 24px 次要动作移到状态行右侧，名称可用宽度 99px→129px，行高 62px→47px；触屏保留 28px 热区与 62px 行高，动作不压名称；移动设备页名称同步单行省略。</td><td>1280 侧栏、768 内联面板、393 手机壳实测常见名称不换行；收藏/历史/整行发送三个点击入口均正常。</td></tr>
+</table>
+<p>本节 1–6 项（设备顺序/计数、输入框、二维码、官网、设备名单行）随 <b>v1.3.1.4</b> 发布。</p>
+<p>门禁：<code>node --test</code> 33/33、<code>npm run build</code> 通过（JS 333.36 kB / CSS 169.46 kB）、<code>cargo test</code> 72/72、<code>cargo clippy -- -D warnings</code> 0。</p>
+<p>自测：官方三轮全功能 <b>177/177</b>（每轮 p1 22 + p2 13 + p3 24）；新增代码专项三轮 <b>135/135</b>（设备顺序/计数/输入框/二维码/8 档视口）；设备名单行专项三轮 <b>33/33</b>（1280 侧栏 / 768 内联 / 820 触屏 / 393 手机壳 + 三个点击入口）；发现链路三轮 <b>18/18</b>（真实 UDP announce → /api/devices → 改名 → bye）；官网多视口三轮 <b>60/60</b>；二维码 Vision 解码连续 3 次均为正确地址，缩放到 200/136/120px 仍可解。</p>
+<p>产物瘦身三遍：DMG Pass1 2,599,014 B → Pass2 2,599,050 B → Pass3 UDBZ 2,599,050 B（UDZO 3,195,494 B，保留更小的 UDBZ）；应用目录 4,252 KB、二进制 4,234,752 B、dist 621,850 B。卷图标量化后 29,773 B 未小于原版 9,606 B，保留原版；公共图标量化收益 &lt;3% 且边缘像素有差异，未采用。官网演示码 28,373 B → <b>8,204 B</b>（-71%，像素完全一致，Vision 可解）。UX 八档视口 19/19；release 产物二维码解码 3/3 正确。</p>
+<p>未验证：Windows/Android/iOS 真机；安装包已在本机重新构建（macOS aarch64）。</p>
 
 <div class="small">CC Flash · 2026-12-03 · 全仓六轮深度审查与健壮性修复</div>
 </body></html>

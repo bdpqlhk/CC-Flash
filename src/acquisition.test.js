@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute } from "./acquisition.js";
+import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute, sortPeersForDisplay } from "./acquisition.js";
 import { deliverPeers } from "./peer-send.js";
 
 const file = name => ({ isFile: true, name, file: resolve => resolve({ name }) });
@@ -56,6 +56,19 @@ test("discovery changes skip individual pinned peers without replacing the batch
     pinnedPeerAvailable(p, list, target => target.id !== "offline") ? "sent" : "skipped");
   assert.deepEqual(await deliver(selected), { sent: [pinned[3]], skipped: pinned.slice(0, 3), failed: [] });
   assert.deepEqual(await deliver([]), { sent: [], skipped: pinned, failed: [] });
+});
+
+test("nearby device order ignores last_seen churn but keeps favorites and liveness on top", () => {
+  const a = { id: "a", nickname: "小A", online: true, last_seen: 100 };
+  const b = { id: "b", nickname: "小B", online: true, last_seen: 101 };
+  const c = { id: "c", nickname: "小C", online: false, last_seen: 102 };
+  const order = list => sortPeersForDisplay(list, new Set()).map(p => p.id);
+  // 心跳先后刷新 last_seen 不改变顺序(旧实现按 last_seen 排会反复互换)
+  assert.deepEqual(order([a, b, c]), ["a", "b", "c"]);
+  assert.deepEqual(order([{ ...a, last_seen: 999 }, { ...b, last_seen: 1 }, { ...c, last_seen: 500 }]), ["a", "b", "c"]);
+  // away 沉底, 收藏置顶
+  assert.deepEqual(order([c, b, { ...a, online: false }]), ["b", "a", "c"]);
+  assert.deepEqual(sortPeersForDisplay([a, b], new Set(["b"])).map(p => p.id), ["b", "a"]);
 });
 
 test("leaving transfer invalidates acquisition, not an already queued local send", () => {

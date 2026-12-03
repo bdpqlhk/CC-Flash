@@ -6,7 +6,7 @@ let qrLibPromise = null;
 function loadQrLib() {
   if (!qrLibPromise) {
     qrLibPromise = import("qrcode")
-      .then((m) => m.toDataURL || (m.default && m.default.toDataURL) || m.default)
+      .then((m) => m.default || m)   // toCanvas + toDataURL 都在模块对象上
       .catch((e) => {
         // 弱网/升级后旧 chunk 404 时不能永久缓存 rejected Promise,
         // 否则本会话所有二维码都失败; 置空让下一次 syncQr 重试。
@@ -15,6 +15,46 @@ function loadQrLib() {
       });
   }
   return qrLibPromise;
+}
+// 中央品牌 logo: 与官网/应用图标同源, 只加载一次。
+let qrLogoPromise = null;
+function loadQrLogo() {
+  if (!qrLogoPromise) {
+    qrLogoPromise = new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = "/logo-v20261130.png";
+    }).catch((e) => { qrLogoPromise = null; throw e; });
+  }
+  return qrLogoPromise;
+}
+// 统一二维码样式(弹窗/悬浮球/介绍页共用): 黑白方码 + H 级纠错 + 中央 logo。
+// 旧实现直接 toDataURL 出裸码, 各端样式不一致且没有品牌标识。
+async function renderBrandedQr(lib, text, size = 440) {
+  const canvas = document.createElement("canvas");
+  await lib.toCanvas(canvas, text, {
+    errorCorrectionLevel: "H",   // 中央遮挡仍可扫
+    margin: 1,
+    width: size,
+    color: { dark: "#000000", light: "#ffffff" },
+  });
+  const ctx = canvas.getContext("2d");
+  try {
+    const logo = await loadQrLogo();
+    const box = Math.round(size * 0.27);      // 中央白色留白块
+    const pad = Math.round(size * 0.035);
+    const x = (size - box) / 2, y = (size - box) / 2;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, box, box, Math.round(box * 0.16));
+    else ctx.rect(x, y, box, box);
+    ctx.fill();
+    ctx.drawImage(logo, x + pad, y + pad, box - pad * 2, box - pad * 2);
+  } catch (e) {
+    // logo 缺失/加载失败不能连累二维码本身
+  }
+  return canvas.toDataURL("image/png");
 }
 // 失联提示图: 构建期内联为 base64, 服务停止后无需再发请求。
 // 用 JPEG(59KB)而非 PNG(133KB): 该图无透明像素, 内联后直接减轻 JS/二进制体积。
@@ -31,7 +71,7 @@ import {
 import { fetchLatestRelease, isNewer } from "./update";
 import { createPetActivityTracker } from "./pet-activity";
 import { checkedCommand, optIntoLan } from "./service-control.js";
-import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute } from "./acquisition.js";
+import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute, sortPeersForDisplay } from "./acquisition.js";
 import { downloadBlob } from "./browser-download.js";
 import { createShareTicketCache } from "./share-ticket-cache.js";
 import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
@@ -2094,8 +2134,8 @@ async function syncQr() {
   if (!running.value || !lanActive.value || lanIp.value === "--") { qrData.value = ""; return; }
   const url = shareUrl.value;
   try {
-    const qrToDataURL = await loadQrLib();
-    const data = await qrToDataURL(url, { margin: 1, width: 220 });
+    const lib = await loadQrLib();
+    const data = await renderBrandedQr(lib, url);
     if (shareUrl.value === url && running.value) qrData.value = data;
   } catch (e) { /* 生成失败由 refreshStatus 轮询兜底重试 */ }
 }
@@ -3848,14 +3888,9 @@ watch(peers, (list) => {
 const peerFavs = ref((() => {
   try { return new Set(JSON.parse(localStorage.getItem(PEER_FAVS_KEY) || "[]")); } catch (e) { return new Set(); }
 })());
-const peersSorted = computed(() => {
-  const arr = [...peers.value];
-  arr.sort((a, b) =>
-    (peerFavs.value.has(b.id) ? 1 : 0) - (peerFavs.value.has(a.id) ? 1 : 0) ||
-    (b.last_seen || 0) - (a.last_seen || 0)
-  );
-  return arr;
-});
+// 顺序只由收藏/在线态/昵称决定; last_seen 每次心跳都在变, 用它排序会让
+// 设备行在每次 /api/devices 轮询后互相换位(见 acquisition.sortPeersForDisplay)。
+const peersSorted = computed(() => sortPeersForDisplay(peers.value, peerFavs.value));
 // Selection survives discovery churn, including the last recipient going offline.
 watch(() => peersSorted.value.length, (n) => {
   if (n > 1 || !multiSelectMode.value || sendTargets.value.length) return;
@@ -6984,14 +7019,14 @@ async function refreshStatus() {
                         :aria-pressed="multiSelectMode ? isPeerSelected(p) : undefined" @click="pickPeer(p)">
                   <template v-if="mobileTabbed">
                     <span class="m-dev-st" :class="peerState(p)"></span>
-                    <span class="m-dev-nm"><b>{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }} · {{ p.ip }}</small></span>
+                    <span class="m-dev-nm"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }} · {{ p.ip }}</small></span>
                     <span class="m-rssi" aria-hidden="true">
                       <i :class="{ on: peerRssi(p) >= 1 }" style="height:4px"></i><i :class="{ on: peerRssi(p) >= 2 }" style="height:7px"></i><i :class="{ on: peerRssi(p) >= 3 }" style="height:9px"></i><i :class="{ on: peerRssi(p) >= 4 }" style="height:12px"></i>
                     </span>
                   </template>
                   <template v-else>
                     <span class="tx-device-ava"><svg v-if="peerPlatformKind(p) === 'phone'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 5h3"/><circle cx="12" cy="18.2" r=".8" fill="currentColor" stroke="none"/></svg><svg v-else-if="peerPlatformKind(p) === 'laptop'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg><svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8"/><path d="M12 16.5v4"/></svg><i class="tx-device-dot" :class="peerState(p)"></i></span>
-                    <span class="tx-device-info"><b>{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }}</small></span>
+                    <span class="tx-device-info"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }}</small></span>
                   </template>
                   <span v-if="multiSelectMode" class="tx-device-check" :class="{ on: isPeerSelected(p) }" aria-hidden="true">
                     <svg v-if="isPeerSelected(p)" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -7033,6 +7068,7 @@ async function refreshStatus() {
                   <circle cx="12" cy="12" r="8.1" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="3 3.36"/>
                 </svg>
                 <span>设备</span>
+                <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
               </button>
               <div v-if="isRealDesktop" class="tx-room-brief">
                 <button v-if="canTargetDevices && deviceRailCollapsed" class="tx-rail-open" title="展开周边设备" @click="toggleDeviceRail">
@@ -7041,6 +7077,7 @@ async function refreshStatus() {
                     <circle cx="12" cy="12" r="8.1" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="3 3.36"/>
                   </svg>
                   设备
+                  <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
                 </button>
                 <span>{{ running ? (lanActive ? "同一 Wi-Fi · 局域网实时互通" : "仅本机模式") : "服务未启动" }}</span>
               </div>
