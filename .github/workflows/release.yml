@@ -501,7 +501,7 @@ jobs:
           fi
           if [ -n "$missing" ]; then
             echo "::warning::缺少签名/公证 Secrets:$missing。本次发布未签名/未公证包，请在 Release 说明中注明打开方式"
-            echo "::warning::未签名 Release 将标记为 prerelease：应用内更新检查仍会显示该版本并标注未签名风险（与 README 口径一致），由用户决定是否下载"
+            echo "::warning::未签名 Release 按正式版发布（不标记 prerelease，与旧流程一致）"
           fi
           flags=()
           if [ -n "$missing" ]; then
@@ -518,7 +518,7 @@ jobs:
             # 的连续引用行), 再写入现行文案 —— 关键词 grep 跳过会把旧版错误文案永久保留。
             # 脚本独立成文件: 内嵌 heredoc 的正文会破坏 YAML 缩进(实测 v1.3.0 首跑 parse 失败)
             python3 scripts/append-unsigned-notes.py "$notes"
-            flags+=(--notes-file "$notes" --prerelease)
+            flags+=(--notes-file "$notes")
           fi
           python3 scripts/release-assets.py verify
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"

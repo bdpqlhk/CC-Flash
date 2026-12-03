@@ -14,5 +14,4 @@ pat = re.compile(r"\n*---\n+\n*> ?未签名/未公证构建[^\n]*\n(?:> ?[^\n]*\
 s = pat.sub("\n", s).rstrip("\n")
 s += "\n\n---\n\n"
 s += "> 未签名/未公证构建：macOS 首次打开请右键 → 打开；Windows 若出现 SmartScreen，请选择“更多信息 → 仍要运行”。\n"
-s += "> 此版本标记为 prerelease：更新检查（自动与手动）仍会显示此版本并标注未签名/预发布风险，请自行确认后再下载。\n"
 open(path, "w", encoding="utf-8").write(s)
