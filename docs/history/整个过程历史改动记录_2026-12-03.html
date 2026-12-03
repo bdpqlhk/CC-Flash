@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</title>
 <style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
 <h1>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</h1>
-<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本仍为 1.3.1 / 最新 tag v1.3.1.2，本轮改动<b>未提交、未发版</b>。</div>
+<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本为 1.3.1 / 最新 tag v1.3.1.3，本轮改动<b>已提交并发版</b>（prerelease/未签名）。</div>
 <div class="callout"><b>结论</b>六轮审查未发现 P0（无无需前置条件的匿名远程 RCE / 任意文件读写 / 路径穿越）；确认 7 项 P1、约 20 项 P2，以及若干 P3。全部代码级问题已修复，并做 3 遍全功能自测（run-selftest 3 轮 p1/p2/p3）、3 遍产物瘦身、p4 八档视口 3 遍与 3 遍收尾深查；剩余风险集中在真机/平台运行验证与少量需要原生对话框能力的设计项。</div>
 
 <h2>一、审查方法（6 轮）</h2>
@@ -65,7 +65,7 @@
 <li>签名发布只公证/装订 DMG，<code>.app</code> 本体未装订；离线首次启动风险未真机验证。</li>
 <li>发现 token 仍在 UDP 宣告中明文传输：能嗅探局域网的攻击者理论上可重放通过 TOFU 校验；完整防护需设备签名身份或用户确认迁移，本轮只提高无嗅探攻击的门槛。</li>
 <li>上传超时/超大小等未认证 warn 尚未全部接入 <code>log_admit</code>（回拨路径已接入）；极端洪泛仍可挤占日志环，属残余 P3。</li>
-<li>工作树未提交、未发版。</li>
+<li>本轮改动已提交并通过 tag v1.3.1.3 发版（prerelease/未签名），CI 构建 macOS/Windows/Android 产物。</li>
 </ul>
 
 <h2>八、全功能自测 3 遍 + 产物瘦身 3 遍 + 全端 UX 深查（2026-12-03）</h2>
