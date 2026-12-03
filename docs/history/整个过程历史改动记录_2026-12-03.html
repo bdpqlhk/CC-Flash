@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</title>
 <style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
 <h1>CC Flash · 2026-12-03 全仓六轮深度审查与健壮性修复</h1>
-<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本为 1.3.1 / 最新 tag v1.3.1.4，本轮改动<b>已提交并发版</b>（未签名正式版）。</div>
+<div class="meta">范围：全仓功能点与六端（macOS / Windows / Android / iOS Safari / 电脑浏览器 / 手机浏览器），约 25,000 行代码、平台配置、CI 与发版脚本。应用版本为 1.3.1 / 最新 tag v1.3.1.5，本轮改动<b>已提交并发版</b>（未签名正式版）。</div>
 <div class="callout"><b>结论</b>六轮审查未发现 P0（无无需前置条件的匿名远程 RCE / 任意文件读写 / 路径穿越）；确认 7 项 P1、约 20 项 P2，以及若干 P3。全部代码级问题已修复，并做 3 遍全功能自测（run-selftest 3 轮 p1/p2/p3）、3 遍产物瘦身、p4 八档视口 3 遍与 3 遍收尾深查；剩余风险集中在真机/平台运行验证与少量需要原生对话框能力的设计项。</div>
 
 <h2>一、审查方法（6 轮）</h2>
@@ -103,6 +103,7 @@
 <tr><td>3</td><td>手机 App 发送页底部输入框占位文案不居中</td><td><code>.shell.has-mobile-tabs .tx-input</code> 原为 <code>padding:0</code> + 38px 高，文字顶在上沿。改为 <code>padding:7px 10px; line-height:22px</code>，1px 边框 + 7 + 22 + 7 = 38px，单行文字垂直居中。</td><td>390×844 手机壳实测计算值 padding 7/7、line-height 22、高度 38，截图核对。</td></tr>
 <tr><td>4</td><td>二维码样式不统一、无品牌标识</td><td>弹窗/悬浮球/介绍页共用 <code>qrData</code>；生成改为 H 级纠错 + 440px 画布 + 中央白色圆角块 + CC Flash logo。官网静态演示码同步重生成。</td><td>截图核对中央 logo；二维码仍为黑白方码；官网 <code>docs/assets/ccflash-demo-qr.png</code> 已替换。</td></tr>
 <tr><td>5</td><td>官网信息过期</td><td>版本与四个下载链接更新到 v1.3.1.4，体积/发布日期同步；DEVICES 文案补充自动 /16 扫描、收藏、短代码与诊断；未签名包按正式 Release 发布（不再标记 prerelease）。</td><td>链接与 GitHub Release 资产逐项对齐。</td></tr>
+<tr><td>8</td><td>桌面品牌区没有官网入口</td><td>侧栏「Logo + CC Flash」改为官网链接（系统浏览器打开 <code>https://ccflashv5.github.io/</code>）；「介绍」按钮保持应用内介绍页；收起侧栏后 Logo 仍可点击。</td><td>1280/800/收起侧栏专项 3 轮 30/30；官网地址与点击提示正确。</td></tr>
 <tr><td>7</td><td>未签名包被自动标成 Pre-release</td><td>按用户要求恢复旧流程：publish 阶段缺少签名证书时只保留“首次打开方式”说明，不再追加 <code>--prerelease</code>；同步移除说明脚本里的 prerelease 文案。</td><td>v1.3.1.4 Release 已手动改为正式版并清理旧文案。</td></tr>
 <tr><td>6</td><td>附近设备名称换行、行内右侧留白</td><td>设备名改为单行 + 省略号（title 展示全名）；桌面设备栏把收藏/历史两个 24px 次要动作移到状态行右侧，名称可用宽度 99px→129px，行高 62px→47px；触屏保留 28px 热区与 62px 行高，动作不压名称；移动设备页名称同步单行省略。</td><td>1280 侧栏、768 内联面板、393 手机壳实测常见名称不换行；收藏/历史/整行发送三个点击入口均正常。</td></tr>
 </table>

@@ -107,6 +107,9 @@ export const GITHUB_REPO = "bdpqlhk/CC-Flash";   // 发布仓库(owner/name)
 export const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
 export const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 
+/* ---------- 官网 ---------- */
+export const OFFICIAL_SITE_URL = "https://ccflashv5.github.io/";
+
 /* ---------- 问题反馈(第三方收集表单) ---------- */
 /* 第三方收集表单(问卷星); 以后换表单只改这一行。 */
 export const FEEDBACK_URL = "https://v.wjx.cn/vm/eBZmaIy.aspx";

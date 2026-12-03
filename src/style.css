@@ -90,6 +90,10 @@ body {
 }
 
 .brand { display: flex; align-items: center; gap: 7px; padding: 4px 4px 16px; min-width: 0; }
+/* logo + CC Flash 作为官网入口; 「介绍」按钮仍走应用内介绍页 */
+.brand-home { display: flex; align-items: center; gap: 7px; min-width: 0; color: inherit; text-decoration: none; border-radius: 8px; cursor: pointer; }
+.brand-home:hover .t { color: var(--accent-text); }
+.brand-home:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .brand .logo { width: 32px; height: 32px; border-radius: 9px; overflow: hidden; flex-shrink: 0; }
 

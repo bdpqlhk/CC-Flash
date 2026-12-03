@@ -63,7 +63,7 @@ import noSignalImg from "./assets/no-signal.webp";
 import {
   API, APP_VERSION_FALLBACK, AVATAR_POOL, BLOB_REVOKE_MS, COPIED_RESET_MS, CONTROL_RETRY_MS,
   CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FEEDBACK_URL, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
-  NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, PAGE_SIZE, POLL_CHAT_MS,
+  NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, OFFICIAL_SITE_URL, PAGE_SIZE, POLL_CHAT_MS,
   PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS, RELEASES_PAGE,
   THEME_MIGRATE, TIP_COPY_URL, TIP_QR, TIP_SHARE, TOAST_MS, UPDATE_CHECK_DELAY_MS,
   UPDATE_CHECK_INTERVAL_MS, WS_HB_TIMEOUT_MS, WS_WATCHDOG_MS,
@@ -6872,8 +6872,12 @@ async function refreshStatus() {
     <!-- ===== 侧边栏(仅桌面壳) ===== -->
     <aside v-if="isDesktop && !mobileShell" class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="brand">
-        <div class="logo"><img class="logo-img" src="/logo-v20261130.png" alt="logo" /></div>
-        <div class="t">CC Flash</div>
+        <a class="brand-home" :href="OFFICIAL_SITE_URL" target="_blank" rel="noopener noreferrer"
+           title="打开 CC Flash 官网" aria-label="打开 CC Flash 官网"
+           @click.prevent="openExternal(OFFICIAL_SITE_URL)">
+          <div class="logo"><img class="logo-img" src="/logo-v20261130.png" alt="logo" /></div>
+          <div class="t">CC Flash</div>
+        </a>
         <button v-if="isRealDesktop" class="intro-entry" title="软件介绍" aria-label="软件介绍" @click="openIntro">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
           介绍
