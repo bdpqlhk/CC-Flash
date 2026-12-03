@@ -103,6 +103,7 @@
 <tr><td>3</td><td>手机 App 发送页底部输入框占位文案不居中</td><td><code>.shell.has-mobile-tabs .tx-input</code> 原为 <code>padding:0</code> + 38px 高，文字顶在上沿。改为 <code>padding:7px 10px; line-height:22px</code>，1px 边框 + 7 + 22 + 7 = 38px，单行文字垂直居中。</td><td>390×844 手机壳实测计算值 padding 7/7、line-height 22、高度 38，截图核对。</td></tr>
 <tr><td>4</td><td>二维码样式不统一、无品牌标识</td><td>弹窗/悬浮球/介绍页共用 <code>qrData</code>；生成改为 H 级纠错 + 440px 画布 + 中央白色圆角块 + CC Flash logo。官网静态演示码同步重生成。</td><td>截图核对中央 logo；二维码仍为黑白方码；官网 <code>docs/assets/ccflash-demo-qr.png</code> 已替换。</td></tr>
 <tr><td>5</td><td>官网信息过期</td><td>版本与四个下载链接更新到 v1.3.1.4，体积/发布日期同步；DEVICES 文案补充自动 /16 扫描、收藏、短代码与诊断；未签名包按正式 Release 发布（不再标记 prerelease）。</td><td>链接与 GitHub Release 资产逐项对齐。</td></tr>
+<tr><td>9</td><td>多选布局错位、状态行图标不齐</td><td>多选态隐藏收藏/历史动作，勾选框独占右侧；在线状态去掉「可发送」；收藏/历史与状态文字垂直中心对齐（实测差 0.03px）。</td><td>1280 桌面 3 台设备多选、393 手机设备页、勾选/取消/发送入口均通过。</td></tr>
 <tr><td>8</td><td>桌面品牌区没有官网入口</td><td>侧栏「Logo + CC Flash」改为官网链接（系统浏览器打开 <code>https://ccflashv5.github.io/</code>）；「介绍」按钮保持应用内介绍页；收起侧栏后 Logo 仍可点击。</td><td>1280/800/收起侧栏专项 3 轮 30/30；官网地址与点击提示正确。</td></tr>
 <tr><td>7</td><td>未签名包被自动标成 Pre-release</td><td>按用户要求恢复旧流程：publish 阶段缺少签名证书时只保留“首次打开方式”说明，不再追加 <code>--prerelease</code>；同步移除说明脚本里的 prerelease 文案。</td><td>v1.3.1.4 Release 已手动改为正式版并清理旧文案。</td></tr>
 <tr><td>6</td><td>附近设备名称换行、行内右侧留白</td><td>设备名改为单行 + 省略号（title 展示全名）；桌面设备栏把收藏/历史两个 24px 次要动作移到状态行右侧，名称可用宽度 99px→129px，行高 62px→47px；触屏保留 28px 热区与 62px 行高，动作不压名称；移动设备页名称同步单行省略。</td><td>1280 侧栏、768 内联面板、393 手机壳实测常见名称不换行；收藏/历史/整行发送三个点击入口均正常。</td></tr>

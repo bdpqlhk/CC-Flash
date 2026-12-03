@@ -4001,7 +4001,7 @@ body.pet-bg-clear {
 .shell:not(.has-mobile-tabs) .tx-device-actions {
     position: absolute;
     right: 5px;
-    bottom: 4px;
+    bottom: 2px;
     width: auto;
     height: 24px;
     flex-direction: row;
@@ -4010,6 +4010,10 @@ body.pet-bg-clear {
     gap: 2px;
 }
 .shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 50px; }
+/* 多选态: 右侧让给勾选框, 收藏/历史隐藏, 避免勾选框与图标重叠 */
+.tx-device.multi .tx-device-actions { display: none; }
+.shell:not(.has-mobile-tabs) .tx-device.multi .tx-device-info small { padding-right: 0; }
+.tx-device.multi .tx-device-check { margin-left: 2px; }
 /* 触屏桌面: 动作按钮热区被统一抬到 28px, 行高留足, 让动作落在状态行而不是名称行。 */
 @media (pointer: coarse) {
     .shell:not(.has-mobile-tabs) .tx-device { min-height: 62px; }

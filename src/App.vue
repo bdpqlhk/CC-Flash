@@ -4772,7 +4772,7 @@ function peerStatusText(p) {
   if (!p) return "";
   if (p.busy) return "忙碌中";
   if (p.reachable === false && p.online !== false) return "无法连接 · 看诊断";
-  if (p.online === true) return "在线 · 可发送";
+  if (p.online === true) return "在线";
   // 验收规范: 时间显示具体"月日时分", 不用"xx 分钟前"等相对时间
   const ts = Number(p.last_seen) || 0;
   if (!ts) return "离线";
