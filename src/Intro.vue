@@ -23,7 +23,8 @@ const INTRO_FAQS = [
   { q: "设备发现不到怎么办？", a: "确认两台设备在同一 Wi-Fi；不同网段也没关系，CC Flash 会自动扫描本机与历史设备所在网段，点一次刷新即可触发；默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN）与历史设备所在 /24，无需填写 CIDR。macOS 允许「本地网络」，Windows 防火墙放行 UDP 53318-53321；手机熄屏后要能被发现，请允许忽略电池优化并保持 App 后台运行。把对方收藏进地址簿后换网段也能自动找到；仍不行可在故障诊断里用 #短代码 或 IP 单播探测，查看发现日志定位是哪一步不通，或直接手动发送。" },
   { q: "共享剪贴板怎么用？", a: "默认关闭；开启后才与打开本机地址的页面/设备共享文本，聊天框粘贴才会回传。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。" },
   { q: "访问令牌可以关闭吗？", a: "可以。手机设置页可随时关闭/重新开启访问令牌，关闭前会二次确认风险；关闭后同 Wi-Fi 设备无需配对码即可读写，公共网络不建议关闭。开启时局域网连续试码会进入 1/2/5s 延迟，轮换源地址也无法全速爆破。" },
-  { q: "更新检查会提示未签名版本吗？", a: "会。预发布/未签名版本也会进入更新提示，但弹框会明确标注可能触发 macOS Gatekeeper 或 Windows SmartScreen；是否下载由你决定。正式签名版本不会出现该提示。" },
+  { q: "更新检查会提示未签名版本吗？", a: "会。未签名版本（含未签名的正式版）也会进入更新提示，弹框会明确标注可能触发 macOS Gatekeeper 或 Windows SmartScreen；是否下载由你决定。正式签名版本不会出现该提示。" },
+  { q: "浏览器里怎么复制文件？", a: "文件卡片上有「复制」按钮：图片（PNG/JPG/WebP 等）直接复制成图片，粘贴进聊天或文档就是原图；其他类型复制一次性下载链接，开启访问令牌时也不用输配对码。桌面 App 的「复制」是把文件复制到系统剪贴板，在访达/资源管理器里粘贴即得文件。" },
   { q: "诊断包会上传我的文件吗？", a: "不会。诊断包只包含版本、系统、脱敏配置、最近日志与 pref-pet-dbg-* 诊断文件；聊天/文件事件会从日志中移除，IP 与共享路径脱敏，不包含文件内容。" },
   { q: "访问令牌和分享链接安全吗？", a: "令牌是 6 位 CSPRNG 配对码，失败按来源 IP 退避，局域网还叠加主机级延迟（1/2/5s）；分享链接一次性、10 分钟有效，文件删除或重传后立即失效，每来源限额、满额回收最早过期票；开令牌时也可从断点续传。缩略图/预览使用短时媒体令牌。" },
   { q: "设备显示「无法连接」是什么意思？", a: "本机能听到对方的发现宣告，但主动连接它的服务失败了——通常是对方开着防火墙、停在安全模式，或网络只允许单向通信。点该设备会直接说明原因，不会发起注定失败的发送；故障诊断里的发现日志能看到回拨失败的具体地址与时间。" },
@@ -194,8 +195,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg></div>
           <h3>周边设备</h3>
-          <p>桌面左侧是周边设备栏，手机 App 四页切换。点设备只选中目标，不再自动弹面板；支持「多选」同时发给多台设备，文本与拖入文件依次投递；部分失败时保留草稿和未成功设备，下一次只发失败目标。跨网段自动扫描、收藏即入地址簿持续探测；默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN）与历史设备所在 /24；能听到但连不上的设备标为「无法连接」并拦截误发，故障诊断里有按设备的发现日志。状态实时同步，窄屏自动收起，浏览器保持简洁聊天室。</p>
-          <div class="tags"><span class="tag">设备即目标</span><span class="tag">多选直发</span><span class="tag">直发回执</span><span class="tag">浏览器零打扰</span></div>
+          <p>桌面左侧是周边设备栏，手机 App 四页切换。点设备只选中目标，不再自动弹面板；列表顺序稳定（收藏置顶、在线优先，心跳刷新不跳行），设备入口实时显示当前台数；支持「多选」同时发给多台设备，多选时动作栏收起、勾选更清爽；部分失败时保留草稿和未成功设备，下一次只发失败目标。跨网段自动扫描、收藏即入地址簿持续探测；默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN）与历史设备所在 /24；能听到但连不上的设备标为「无法连接」并拦截误发，故障诊断里有按设备的发现日志。状态实时同步，窄屏自动收起，浏览器保持简洁聊天室。</p>
+          <div class="tags"><span class="tag">设备即目标</span><span class="tag">多选直发</span><span class="tag">直发回执</span><span class="tag">稳定排序</span><span class="tag">浏览器零打扰</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 5h3"/><circle cx="12" cy="18.2" r=".8" fill="currentColor" stroke="none"/></svg></div>
@@ -215,6 +216,8 @@ onUnmounted(() => {
         <div class="iq"><span class="iq-no">02</span><b>托盘复制地址</b><span>不打开主窗，一键复制完整访问 URL。</span></div>
         <div class="iq"><span class="iq-no">03</span><b>悬浮球快捷</b><span>拖文件直接进共享；右键仅保留打开文件夹 / 复制地址。</span></div>
         <div class="iq"><span class="iq-no">04</span><b>诊断与日志</b><span>诊断包默认脱敏；完整 .log 一键导出。</span></div>
+        <div class="iq"><span class="iq-no">05</span><b>品牌区直达官网</b><span>点击左上角 Logo + CC Flash，系统浏览器打开官网。</span></div>
+        <div class="iq"><span class="iq-no">06</span><b>一键复制文件</b><span>浏览器图片复制成图片、其他复制下载链接；桌面复制文件到剪贴板。</span></div>
       </div>
     </section>
 

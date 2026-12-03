@@ -15,7 +15,7 @@ Tech stack: **Tauri 2 + Rust (axum) + Vue 3 + Vite**.
 ## Highlights
 
 - **Conversational transfer** — files and messages share one timeline. Uploads appear as file cards with live progress, cancel, retry, batch groups, Markdown messages, and unread state.
-- **File handling** — drag & drop / click / paste / whole-folder upload, large-file streaming, never overwrite same-name files, and Range-resume downloads.
+- **File handling** — drag & drop / click / paste / whole-folder upload, large-file streaming, never overwrite same-name files, Range-resume downloads, and one-click **Copy** on file cards in browsers (images copy as image, others copy the download link).
 - **Nearby devices** — automatically discover other CC Flash nodes on the same Wi-Fi; across subnets it scans the local and previously-seen networks, and it automatically scans the local /16 (covering different VLANs on the same LAN) and previously-seen /24s — no CIDR configuration needed. Favorited devices join an address book that keeps probing after a network change. Tap to send directly, multi-select, or use manual `IP:port` / `#shortcode` sending. Devices that can be heard but not reached are marked "unreachable" and blocked from sending; the diagnostics dialog shows a per-device discovery log.
 - **Desktop floating QR** — an edge-docked QR dot for instant browser access, with multi-monitor support, edge snapping, and service-state hints.
 - **Shared clipboard** — optionally sync the system clipboard, or send text to a specific device from the Send panel.
