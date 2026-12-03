@@ -87,7 +87,6 @@ export const TIP_SHARE = "\n\n💡 温馨提示\n"
 export const TIP_COPY_URL = "\n\n💡 温馨提示\n"
   + "· 请确保分享方和接收方在同一 Wi-Fi 下打开（不要使用魔法哦～）\n"
   + "· 文件请尽快下载到本地，共享文件不保证长期有效。";
-export const TIP_QR = "🔔 请确保在同一 Wi-Fi 下打开；文件请尽快下载到本地";
 
 /* ---------- 页脚 ---------- */
 export const FOOTER_TEXT = "Copyright © 2026-Present 李航坤. Licensed under the MIT License.";

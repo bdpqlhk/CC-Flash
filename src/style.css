@@ -612,8 +612,6 @@ body.pet-bg-clear { overflow: hidden; background: transparent; }
 
 .svc-actions .btn { padding: 9px 20px; font-size: 13px; border-radius: 8px; }
 
-.dialog-box .qr-tip { margin: 0; color: var(--text2); font-size: 12px; line-height: 1.65; text-align: left; word-break: normal; overflow-wrap: anywhere; }
-
 .qr-empty { width: 204px; height: 204px; border-radius: 10px; border: 1px dashed var(--card-border); display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text3); line-height: 1.6; }
 
 /* 日志卡是服务页最后的弹性元素: 去掉 max-height 让它撑满剩余高度,
@@ -4104,6 +4102,8 @@ html[data-android-browser="1"] .tx-head {
     cursor: pointer;
 }
 .shell.has-mobile-tabs .m-head-act:active { color: var(--accent-text); border-color: var(--accent); }
+/* 手机文件页刷新按钮: 与桌面 tx-mini 共用 btnSpin 旋转反馈 */
+.shell.has-mobile-tabs .m-head-act.spinning { animation: btnSpin .55s linear infinite; }
 
 /* ---------- 设备页 ---------- */
 .shell.has-mobile-tabs .m-dev-head,
