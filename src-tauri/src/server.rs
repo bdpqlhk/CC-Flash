@@ -5944,6 +5944,9 @@ async fn download(
     let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let alive_notify = std::sync::Arc::new(tokio::sync::Notify::new());
     let (abort_tx, abort_rx) = futures_util::future::AbortHandle::new_pair();
+    // 复用读缓冲(2026-12-04 审查 P3-3): 旧实现每 64KB 帧在 unfold poll 内堆分配
+    // 一次, 1GB 文件 ≈1.6 万次分配。缓冲挂在 unfold 状态里跨 poll 复用,
+    // 每帧仅一次 copy_from_slice, 不引入新依赖。
     let base = futures_util::stream::unfold(
         (
             reader,
@@ -5952,32 +5955,31 @@ async fn download(
                 notify: alive_notify.clone(),
             },
             false,
+            vec![0u8; 64 * 1024],
         ),
         {
             let progress = progress.clone();
-            move |(mut r, guard, done)| {
+            move |(mut r, guard, done, mut buf)| {
                 let progress = progress.clone();
                 async move {
                     if done {
                         return None;
                     }
-                    let mut buf = vec![0u8; 64 * 1024];
                     match tokio::time::timeout(std::time::Duration::from_secs(45), r.read(&mut buf))
                         .await
                     {
                         Ok(Ok(0)) => None,
                         Ok(Ok(n)) => {
                             progress.fetch_add(n as u64, Ordering::Relaxed);
-                            buf.truncate(n);
-                            Some((Ok(axum::body::Bytes::from(buf)), (r, guard, false)))
+                            Some((Ok(axum::body::Bytes::copy_from_slice(&buf[..n])), (r, guard, false, buf)))
                         }
-                        Ok(Err(e)) => Some((Err(e), (r, guard, true))),
+                        Ok(Err(e)) => Some((Err(e), (r, guard, true, buf))),
                         Err(_) => Some((
                             Err(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
                                 "download idle timeout",
                             )),
-                            (r, guard, true),
+                            (r, guard, true, buf),
                         )),
                     }
                 }
