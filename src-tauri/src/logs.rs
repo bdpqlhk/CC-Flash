@@ -1,7 +1,7 @@
 // 日志子系统(2026-12-04 从 server.rs 拆出, 审查 P1-1 首块):
 // 结构化环形日志(warn/普通双 FIFO)、写入家族、来源限流与清空。
 // 上层(server.rs)仅保留 rate_key 包装与调用点。
-use crate::config::{LOG_LINE_MAX, REQ_LOG_MAX};
+use crate::config::{LOG_LINE_MAX, REQ_LOG_MAX, WARN_LOG_RESERVE};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,7 +78,7 @@ pub(crate) struct LogQ {
     pub(crate) routine: VecDeque<LogEntry>,
 }
 
-const WARN_CAP: usize = 200;
+const WARN_CAP: usize = WARN_LOG_RESERVE;
 const ROUTINE_CAP: usize = REQ_LOG_MAX.saturating_sub(WARN_CAP);
 
 impl LogQ {

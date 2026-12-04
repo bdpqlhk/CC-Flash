@@ -57,8 +57,10 @@ use crate::config::{
     SHARE_DIR_NAME_LEGACY, SHARE_PREF_FILE, TICKET_FAIL_FREE, TICKET_FAIL_WINDOW_SECS,
     UPLOAD_FREE_CHECK_BYTES, UPLOAD_FREE_RESERVE_BYTES, UPLOAD_IDLE_TIMEOUT_SECS, UPLOAD_MAX_DEPTH,
     UPLOAD_MAX_DURATION_SECS, UPLOAD_PART_META_SUFFIX, UPLOAD_PART_SUFFIX, UPLOAD_PART_TTL_SECS,
+    CONN_GLOBAL_MAX, BODY_GATE_GLOBAL, BODY_PEER_MAX, UPLOADERS_CAP, PEER_BINDINGS_CAP,
+    PROBE_TABLE_CAP, LOG_RATE_CAP, WS_PERMITS, UPLOAD_PERMITS, DOWNLOAD_PERMITS, FILES_PERMITS,
+    UPLOAD_META_PERMITS,
 };
-
 // ---------------------------------------------------------------- //
 // 全局状态
 // ---------------------------------------------------------------- //
@@ -1113,7 +1115,7 @@ fn peer_bindings() -> &'static Mutex<HashMap<String, PeerBinding>> {
         // 24 小时未出现才遗忘: 足够挡住"等 30s 条目过期再抢注"的即时攻击,
         // 又不会让长期离线/换网设备永久留在黑名单。
         map.retain(|_, b| now - b.last_seen < 24.0 * 3600.0);
-        if map.len() > 512 {
+        if map.len() > PEER_BINDINGS_CAP {
             let mut pairs: Vec<(String, f64)> =
                 map.iter().map(|(k, b)| (k.clone(), b.last_seen)).collect();
             pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -1171,11 +1173,11 @@ fn remember_peer_binding(id: &str, ip: &str, token: &str) {
                 last_seen: now,
             },
         );
-        if m.len() > 512 {
+        if m.len() > PEER_BINDINGS_CAP {
             // 先删 24h 陈旧; 仍超限(伪造源 UDP 造新 id)时按 last_seen 保最新 512 ——
             // 旧实现只做时间窗 retain, 无硬上限, 可被无界增长(N2-5)
             m.retain(|_, b| now - b.last_seen < 24.0 * 3600.0);
-            if m.len() > 512 {
+            if m.len() > PEER_BINDINGS_CAP {
                 let mut top: Vec<(String, f64)> =
                     m.iter().map(|(k, b)| (k.clone(), b.last_seen)).collect();
                 top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -2618,7 +2620,7 @@ fn discovery_packet_admit(peer: std::net::IpAddr) -> bool {
         .unwrap_or_else(|e| e.into_inner());
     // 旧实现每个包都对 >256 的表做一次 retain; 大量伪造源时 O(n) 扫描把
     // UDP 线程钉死。清理最多 1s 一次, 与限流窗口同粒度。
-    if m.len() > 256 && now_ms.saturating_sub(LAST_CLEAN_MS.load(AtomicOrdering::Relaxed)) >= 1000 {
+    if m.len() > PROBE_TABLE_CAP && now_ms.saturating_sub(LAST_CLEAN_MS.load(AtomicOrdering::Relaxed)) >= 1000 {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 2);
         // 硬上限与速率无关: 伪造多源洪泛时 2s 窗口内条目数由攻击速率决定,
         // 清理只能压到"2s × 源速率", 表仍可瞬态膨胀到几十万条(审查 S3)
@@ -2658,7 +2660,7 @@ fn discovery_probe_allow(peer: std::net::IpAddr) -> bool {
     let mut m = discovery_probe_rate()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if m.len() > 256 {
+    if m.len() > PROBE_TABLE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -2912,33 +2914,33 @@ fn event_bus() -> &'static broadcast::Sender<String> {
 /// WS 连接数上限: 每个连接占一个任务与缓冲, 局域网工具不需要数百条
 fn ws_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(64))
+    S.get_or_init(|| tokio::sync::Semaphore::new(WS_PERMITS))
 }
 
 /// 上传并发上限: 每个在途上传持有成品 + marker 两个 fd, 无上限可被空闲连接耗尽
 fn upload_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(16))
+    S.get_or_init(|| tokio::sync::Semaphore::new(UPLOAD_PERMITS))
 }
 
 /// 下载并发上限: 与上传/WS 对齐。每条下载固定持有约 CHUNK_HINT 的缓冲,
 /// 不设闸门时局域网任意设备可并发数百条把内存与 fd 同时耗尽。
 fn download_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(32))
+    S.get_or_init(|| tokio::sync::Semaphore::new(DOWNLOAD_PERMITS))
 }
 
 /// 目录列表并发闸: 遍历在 spawn_blocking 上跑, 无限制时空目录树可耗尽阻塞线程池。
 fn files_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     static S: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    S.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
+    S.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(FILES_PERMITS)))
 }
 
 /// 上传断点查询/取消的并发闸: 两者都会做 metadata / 整文件读取 / 阻塞删除,
 /// 且原实现没有许可, 高频请求可把 tokio 阻塞线程池打满。
 fn upload_meta_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(8))
+    S.get_or_init(|| tokio::sync::Semaphore::new(UPLOAD_META_PERMITS))
 }
 
 /// 单来源并发槽位(IPv6 按 /64 聚合)。全局闸之外再做一层公平性限制:
@@ -2974,7 +2976,7 @@ fn peer_slot_try_acquire(
 ) -> Option<PeerSlot> {
     let key = rate_key(peer);
     let mut m = peer_slots(kind).lock().unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, n| *n > 0);
     }
     let n = m.entry(key).or_insert(0);
@@ -3646,7 +3648,7 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             use hyper_util::service::TowerToHyperService;
             use tower::Service as _;
             // 连接数上限: axum::serve 不限连接, 空连接即可耗尽 fd; 128 条对局域网足够。
-            let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
+            let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(CONN_GLOBAL_MAX));
             // 单来源连接上限: 128 全局闸没有按 IP 细分, 一台设备每 9s 刷新即可
             // 占满全部槽位, 其余设备 accept 后立刻被断开(B2-6)。32/来源对浏览器
             // (keep-alive 数条)与批量脚本都够用, 超限直接关闭。
@@ -5163,7 +5165,7 @@ fn media_issue_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::tim
 fn media_issue_allow(peer: std::net::IpAddr) -> bool {
     let now = std::time::Instant::now();
     let mut m = media_issue_rate().lock().unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -5182,7 +5184,7 @@ fn ticket_issue_allow(peer: std::net::IpAddr) -> bool {
     let mut m = ticket_issue_rate()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -5205,11 +5207,11 @@ const CHAT_PER_MIN: u32 = 60;
 /// 不限制时局域网并发拉到 GB 级，panic=abort 下直接终止进程。
 fn chat_read_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(4))
+    S.get_or_init(|| tokio::sync::Semaphore::new(BODY_GATE_GLOBAL))
 }
 fn chat_write_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(8))
+    S.get_or_init(|| tokio::sync::Semaphore::new(UPLOAD_META_PERMITS))
 }
 
 fn chat_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
@@ -5221,7 +5223,7 @@ fn chat_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Inst
 fn chat_admit(peer: std::net::IpAddr) -> bool {
     let now = std::time::Instant::now();
     let mut m = chat_rate().lock().unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -5248,7 +5250,7 @@ fn chat_del_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::
 fn chat_del_admit(peer: std::net::IpAddr) -> bool {
     let now = std::time::Instant::now();
     let mut m = chat_del_rate().lock().unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -5273,7 +5275,7 @@ fn clip_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Inst
 fn clip_admit(peer: std::net::IpAddr) -> bool {
     let now = std::time::Instant::now();
     let mut m = clip_rate().lock().unwrap_or_else(|e| e.into_inner());
-    if m.len() > 1024 {
+    if m.len() > LOG_RATE_CAP {
         m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
     }
     let e = m.entry(rate_key(peer)).or_insert((0, now));
@@ -6522,12 +6524,12 @@ async fn upload(
     }
     if !uploader.is_empty() {
         let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-        evict_oldest_meta(&mut up, 10_000);
+        evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
         up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
     }
     if let Some(sid) = sender_id.as_deref().filter(|s| !s.is_empty()) {
         let mut senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
-        evict_oldest_meta(&mut senders, 10_000);
+        evict_oldest_meta(&mut senders, UPLOADERS_CAP - 1_000);
         senders.insert(final_name.clone(), UpMeta { val: sid.to_string(), seq: next_meta_seq() });
     }
     // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
@@ -8492,7 +8494,7 @@ pub async fn pet_upload_paths_cmd(
         };
         {
             let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-            evict_oldest_meta(&mut up, 10_000);
+            evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
             up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
         }
         record_file_event(final_name.clone(), size, uploader.clone(), None);
@@ -8937,7 +8939,7 @@ fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
     // ① 单 IP 层: 锁定窗内不计数不延长
     {
         let mut m = pin_fails().lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() > 1024 {
+        if m.len() > LOG_RATE_CAP {
             m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < PIN_FAIL_MAX_SECS);
         }
         if pin_locked(
@@ -10300,12 +10302,11 @@ async fn log_middleware(
 /// 避免大量小请求同时把 axum 的 body 缓冲堆到内存上限。
 fn body_gate() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(32))
+    S.get_or_init(|| tokio::sync::Semaphore::new(DOWNLOAD_PERMITS))
 }
 /// 单来源 body 许可: 只靠全局 32 个许可时, 一个 IP 开 32 条慢 body 就能
 /// 把所有聊天/剪贴板/分享请求挤成 429。按来源再限 4 条, 并给 handler 30s
 /// 超时, 超时/断连时许可随 Drop 释放。
-const BODY_PEER_MAX: u32 = 4;
 fn body_peer_gate() -> &'static Mutex<HashMap<std::net::IpAddr, u32>> {
     static M: OnceLock<Mutex<HashMap<std::net::IpAddr, u32>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
@@ -10341,7 +10342,7 @@ async fn body_gate_mw(req: axum::extract::Request, next: axum::middleware::Next)
             .map(|ci| normalize_peer(ci.0.ip()));
         if let Some(p) = peer {
             let mut m = body_peer_gate().lock().unwrap_or_else(|e| e.into_inner());
-            if m.len() > 1024 {
+            if m.len() > LOG_RATE_CAP {
                 m.retain(|_, n| *n > 0);
             }
             // 与其它来源级限流一致按 /64 聚合; 用完整 IPv6 地址时一个 /64
