@@ -76,6 +76,8 @@ impl LogEntry {
 pub(crate) struct LogQ {
     pub(crate) warn: VecDeque<LogEntry>,
     pub(crate) routine: VecDeque<LogEntry>,
+    /// 因环满被淘汰的普通日志总数(可观测: 丢弃量大说明日志速率过高)
+    pub(crate) dropped: u64,
 }
 
 const WARN_CAP: usize = WARN_LOG_RESERVE;
@@ -92,6 +94,7 @@ impl LogQ {
             self.routine.push_back(entry);
             while self.routine.len() > ROUTINE_CAP {
                 self.routine.pop_front();
+                self.dropped += 1;
             }
         }
     }
@@ -271,10 +274,11 @@ mod log_ring_bench {
 
 /// 清空服务日志(保留一条标记, 便于确认清空动作已生效)。
 pub(crate) fn clear_logs() {
-    {
+    let dropped = {
         let mut q = req_log().lock().unwrap_or_else(|e| e.into_inner());
         q.warn.clear();
         q.routine.clear();
-    }
-    push_log("日志已清空".into());
+        q.dropped
+    };
+    push_log(format!("日志已清空(累计丢弃 {} 条)", dropped));
 }

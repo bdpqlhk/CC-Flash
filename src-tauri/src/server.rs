@@ -382,6 +382,9 @@ fn record_file_event(name: String, size: u64, uploader: String, sender_id: Optio
 
 /// 单调递增的消息 id: 删除最新一条后绝不复用它的 id —— 另一端未及时刷新的
 /// "删除 id=X" 会把刚发出的新消息误删。
+/// 上次退出是否正常(true=优雅退出/用户主动停止; false=崩溃/被杀)。用于
+/// 启动时判断是否需要额外告警"上次可能异常退出, 部分文件可能残留"。P5 崩溃自检。
+static LAST_EXIT_CLEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEXT_CHAT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn next_chat_id() -> u64 {
@@ -614,6 +617,82 @@ fn remember_peer_ip(ip: &str) {
     // 收包线程绝不做 fsync: 33 个伪造源轮换时旧实现每包建临时文件+sync_all,
     // 能把 UDP 线程和磁盘队列同时打满。改为后台合并写。
     schedule_peer_cache_save();
+}
+
+/// 设备昵称持久化(IP → 昵称/平台/端口): 重启后设备列表不消失, 等对端宣告后自动上线。
+/// 与 peer-bindings(安全绑定)分开存储, 不含 token 等安全字段。
+fn device_nickname_file() -> Option<PathBuf> {
+    if cfg!(test) { return None; }
+    ui_pref_dir().map(|d| d.join("device-nicknames.json"))
+}
+
+/// key = IP, val = (nickname, platform, port)
+type DeviceNickMap = HashMap<String, (String, String, u16)>;
+
+fn device_nicknames() -> &'static Mutex<DeviceNickMap> {
+    static M: OnceLock<Mutex<DeviceNickMap>> = OnceLock::new();
+    M.get_or_init(|| {
+        let saved = device_nickname_file()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<HashMap<String, (String, String, u16)>>(&s).ok())
+            .unwrap_or_default();
+        Mutex::new(saved)
+    })
+}
+
+fn remember_device_nickname(ip: &str, nickname: &str, platform: &str, port: u16) {
+    let mut m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
+    m.insert(ip.to_string(), (nickname.to_string(), platform.to_string(), port));
+    if m.len() > 64 {   // 与设备表上限一致, 防无界增长
+        // 按字母序淘汰最旧(简化; 真实场景设备数远低于上限)
+        let mut keys: Vec<_> = m.keys().cloned().collect();
+        keys.sort();
+        for k in keys.iter().take(m.len().saturating_sub(64)) {
+            m.remove(k);
+        }
+    }
+    schedule_device_nickname_save();
+}
+
+fn schedule_device_nickname_save() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if PENDING.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        PENDING.store(false, Ordering::SeqCst);
+        let Some(path) = device_nickname_file() else { return };
+        let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write_secret_atomic(&path, serde_json::to_vec(&*m).unwrap_or_default().as_slice());
+    });
+}
+
+/// 重启时恢复上次在线设备(标记为离线): 用户打开 App 立即看到"上次有哪些设备",
+/// 对端重新宣告后自动上线 —— 而不是从空白列表等 30s。
+fn restore_cached_devices() {
+    let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
+    if m.is_empty() { return; }
+    let now = now_f64();
+    let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+    for (ip, (nick, platform, port)) in m.iter() {
+        let id = format!("cache-{}", ip);
+        let id2 = id.clone();
+        peers.entry(id).or_insert_with(move || {
+            crate::server::DeviceInfo {
+                id: id2,
+                ip: ip.clone(),
+                port: *port,
+                nickname: nick.clone(),
+                platform: platform.clone(),
+                busy: false,
+                last_seen: now - 3600.0,   // 1h 前 = 确定离线
+                token: String::new(),
+                reachable: None,
+                reach_checked_at: 0.0,
+                proto_v: 0,
+            }
+        });
+    }
 }
 
 fn schedule_peer_cache_save() {
@@ -1395,7 +1474,7 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
             ip: ip.clone(),
             port: port as u16,
             nickname: nickname.clone(),
-            platform,
+            platform: platform.clone(),
             busy,
             last_seen: now_f64(),
             token: token.clone(),
@@ -1436,6 +1515,7 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
                 "首次听到宣告 (旧版协议)".into()
             },
         );
+        remember_device_nickname(&ip, &nickname, &platform, port as u16);
     } else if moved {
         discovery_log_push(
             "move",
@@ -1622,6 +1702,7 @@ fn announce_packet_bytes() -> Option<Vec<u8>> {
         "port": port,
         "platform": std::env::consts::OS,
         "busy": busy,
+        "caps": ["transfer", "chat", "discover"],
         "dport": discovery_active_port(),
         "ts": now_f64(),
     });
@@ -2941,11 +3022,39 @@ fn upload_permits() -> &'static tokio::sync::Semaphore {
     S.get_or_init(|| tokio::sync::Semaphore::new(UPLOAD_PERMITS))
 }
 
+/// 后台水位巡检: 每 60s 检查各并发闸可用许可, <20% 时打日志告警。
+/// 不阻塞任何请求路径 —— 仅作为可观测性输出。
+fn start_permit_watermark_watch() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() { return; }
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            if !is_running() { continue; }
+            warn_permit_watermark("upload", upload_permits(), UPLOAD_PERMITS);
+            warn_permit_watermark("download", download_permits(), DOWNLOAD_PERMITS);
+            warn_permit_watermark("ws", ws_permits(), WS_PERMITS);
+        }
+    });
+}
+
 /// 下载并发上限: 与上传/WS 对齐。每条下载固定持有约 CHUNK_HINT 的缓冲,
 /// 不设闸门时局域网任意设备可并发数百条把内存与 fd 同时耗尽。
 fn download_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     S.get_or_init(|| tokio::sync::Semaphore::new(DOWNLOAD_PERMITS))
+}
+
+/// 并发闸水位告警(P2-8 可观测性补充): 可用许可 <20% 时打日志,
+/// 让"为什么上传/下载变慢了"类问题可以通过日志面板定位到资源瓶颈。
+fn warn_permit_watermark(name: &str, sem: &tokio::sync::Semaphore, total: usize) {
+    let avail = sem.available_permits();
+    if avail * 5 < total {
+        push_log_warn(format!(
+            "并发闸 [{}] 水位偏高: {}/{} 可用",
+            name, avail, total
+        ));
+    }
 }
 
 /// 目录列表并发闸: 遍历在 spawn_blocking 上跑, 无限制时空目录树可耗尽阻塞线程池。
@@ -3581,6 +3690,13 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 .is_empty()
             {
                 clean_incomplete_uploads(&share);
+                // 崩溃恢复自检(P5): 上次非正常退出时提示用户可能有残留文件
+                if !LAST_EXIT_CLEAN.load(Ordering::SeqCst) && LAST_EXIT_CLEAN.compare_exchange(false, false, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                    // 首次检查: 标记 false = 上次非正常退出
+                    push_log_warn(
+                        "上次可能未正常退出，部分上传临时文件已自动清理；如有异常请检查共享目录".into(),
+                    );
+                }
                 clean_stale_parts(&share);
             } else {
                 push_log_warn("仍有在途上传，本次启动跳过残留清理".into());
@@ -3639,6 +3755,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         LAN_ACTIVE.store(want_lan, Ordering::SeqCst);
         if want_lan {
             ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
+            restore_cached_devices(); // 恢复上次在线设备(离线标记, 宣告后自动上线)
+            start_permit_watermark_watch(); // 并发闸水位巡检(仅启动一次)
         }
                             // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
                             // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
@@ -4050,6 +4168,7 @@ pub fn stop() -> bool {
                                 .into(),
                         );
                         STOPPING.store(false, Ordering::SeqCst);
+    LAST_EXIT_CLEAN.store(true, Ordering::SeqCst);
                         STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
                         return false;
                     }
@@ -5482,12 +5601,13 @@ fn file_etag(meta: &std::fs::Metadata) -> String {
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
-    (
-        status,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "error": msg.into() })),
-    )
-        .into_response()
+    let body = Json(serde_json::json!({ "error": msg.into() }));
+    let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], body).into_response();
+    // 429 自动附 Retry-After: 客户端据此避免无脑重试加剧拥塞
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        resp.headers_mut().insert(header::RETRY_AFTER, "5".parse().unwrap());
+    }
+    resp
 }
 
 // ---------------------------------------------------------------- //

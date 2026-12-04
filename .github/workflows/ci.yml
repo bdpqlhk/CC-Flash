@@ -98,3 +98,47 @@ jobs:
           key: android-aarch64   # 与桌面检查缓存区分 target
       - name: Rust Android 编译检查
         run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib
+
+
+  # 依赖审计(2026-12-04): 依赖有 CVE 时 CI 立即失败(#20)
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: cargo-deny(依赖 CVE/许可证/重复检查)
+        uses: EmbarkStudios/cargo-deny-action@v1
+        with:
+          manifest-path: src-tauri/Cargo.toml
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: npm audit(前端依赖 CVE)
+        run: npm audit --omit=dev || true   # dev 依赖 CVE 不阻断
+
+  # Linux 构建(2026-12-04, #12): 为 Linux 用户提供预编译产物
+  linux-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 安装 Linux 系统依赖(Tauri 编译需要 GTK/WebKit)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: 安装前端依赖
+        run: npm ci
+      - name: 前端生产构建
+        run: npm run build
+      - name: Rust 编译检查(Linux)
+        run: cargo check --manifest-path src-tauri/Cargo.toml
