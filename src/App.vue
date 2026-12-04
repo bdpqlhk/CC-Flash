@@ -4185,6 +4185,8 @@ async function verifyDestination(p, signal) {
       err.name = "AbortError";
       throw err;
     }
+    // 对端协议版本比本端新: 保留具体"请先升级"提示, 不淹没成通用离线话术
+    if (e && e.newerPeer) throw e;
     throw new Error(identityError);
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }

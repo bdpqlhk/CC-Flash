@@ -12860,3 +12860,41 @@ mod log_ring_tests {
         assert!(snap.iter().all(|e| !e.msg.contains("info-only")));
     }
 }
+
+#[cfg(test)]
+mod log_ring_bench {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    #[test]
+    fn log_ring_bench_multi_thread_throughput() {
+        let _serial = tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_logs();
+        let done = Arc::new(AtomicUsize::new(0));
+        let start = std::time::Instant::now();
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let done = done.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..10_000u64 {
+                    push_log_lvl("info", format!("bench t{t} i{i}"));
+                }
+                done.fetch_add(1, Ordering::Relaxed);
+            }));
+        }
+        for h in handles { let _ = h.join(); }
+        let elapsed = start.elapsed();
+        let total = 8u64 * 10_000;
+        println!(
+            "[bench] log_ring: {} tasks x 10k = {} 条, {:?} ({:.0} 条/秒)",
+            8, total, elapsed, total as f64 / elapsed.as_secs_f64()
+        );
+        clear_logs();
+        // 健全性: 8 并发线程全部完成, 环容量受控
+        assert_eq!(done.load(Ordering::Relaxed), 8);
+        let q = req_log().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(q.routine.len() <= ROUTINE_CAP);
+        assert!(elapsed < std::time::Duration::from_secs(60));
+    }
+}
