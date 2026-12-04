@@ -4479,6 +4479,7 @@ const peerAttempts = new WeakMap();
 const discoveryInfo = ref({ started: false, joined: false, error: "" });
 const peersRefreshing = ref(false);
 let peersSeq = 0;
+let lastWsDevicesAt = 0;   // WS 最近一次推送设备表的时刻(单调时钟用 Date.now)
 async function refreshPeers() {
   // 设备发现只属于桌面/手机 App; 浏览器不请求 /api/devices(设计预览除外)
   if (!isDesktop && !PREVIEW_MOBILE) { peers.value = []; return; }
@@ -4487,12 +4488,16 @@ async function refreshPeers() {
   if (peersRefreshing.value) return;   // 半开网络下避免 3s 心跳叠出多个 30s 请求
   const epoch = sessionEpoch;   // 切换电脑后旧服务的迟到列表不得写回新会话
   const seq = ++peersSeq;
+  const fetchStart = Date.now();
   peersRefreshing.value = true;
   try {
     const r = await apiFetch(apiBase.value + "/api/devices");
     if (!r.ok || seq !== peersSeq) return;
     const d = await r.json();
     if (epoch !== sessionEpoch || seq !== peersSeq) return;
+    // 双通道序(审查 P2-3): 请求发起后 WS 若推过更新的设备表, 本次 HTTP 结果
+    // 已落后 —— 丢弃, 避免旧快照覆盖新推送(WS 在线时 3s 心跳仍会拉 HTTP)。
+    if (fetchStart < lastWsDevicesAt) return;
     peers.value = Array.isArray(d.devices) ? d.devices : [];
     if (d.discovery && typeof d.discovery === "object") discoveryInfo.value = d.discovery;
     if (Array.isArray(d.log)) discoveryLog.value = d.log;
@@ -5884,7 +5889,10 @@ function connectWs() {
     } else if (ev.type === "devices:presence") {
       // 服务端在每条有效 UDP 宣告后直接推送完整列表；不再等 HTTP 轮询。
       // 悬浮球窗不展示设备列表, 不做无用写入(避免 pet 窗整页跟随 peers 变化重渲染)
-      if (isDesktop && !isQrPetWindow && Array.isArray(ev.devices)) peers.value = ev.devices;
+      if (isDesktop && !isQrPetWindow && Array.isArray(ev.devices)) {
+        lastWsDevicesAt = Date.now();
+        peers.value = ev.devices;
+      }
     } else if (ev.type === "devices:changed") {
       if (isDesktop) refreshPeers();
     } else if (ev.type === "clipboard:changed") {
@@ -6297,7 +6305,15 @@ onMounted(() => {
       sendHello();
       setTimeout(refreshPeers, 200);   // 给 probe 回包一点时间
     }, 500);
-    const peerPoll = setInterval(() => { sendHello(); refreshPeers(); }, 3000);
+    let pollTick = 0;
+    const peerPoll = setInterval(() => {
+      sendHello();
+      // WS 打开时设备表由 presence 推送兜底, HTTP 全量拉取降频到 30s:
+      // WS 断开/离线时保持 3s 拉取(轮询是唯一通道)。
+      const wsLive = ws && ws.readyState === WebSocket.OPEN;
+      if (!wsLive || pollTick % 10 === 0) refreshPeers();
+      pollTick++;
+    }, 3000);
     onMountedCleanup(() => clearInterval(peerPoll));
   }
   // App 壳双向剪贴板: 状态就绪后启动; 卸载/隐藏时清理
