@@ -79,6 +79,7 @@ import { checkCancellation, interruptUpload } from "./cancellation.js";
 import { readText as readClipboardText, readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
 import { diagTick, diagSnapshot } from "./diag.js";
+import { mergeTimeline } from "./timeline.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
 import { invoke } from "@tauri-apps/api/core";
@@ -3713,68 +3714,16 @@ function chatHtml(m) {
   }
   return h;
 }
-const timelineItems = computed(() => {
-  const items = [];
-  for (const m of chatMsgs.value) {
-    if (m.timestamp <= clearedTs.value) continue;
-    items.push({ kind: "msg", key: "m" + m.id, ts: m.timestamp, msg: m, html: chatHtml(m) });
-  }
-  // 文件投递事件(持久化): 同名只保留最新一条; 本机在途/完成的上传卡已展示的跳过,
-  // 避免同一文件出现"本机上传卡 + 远端文件卡"两张。
-  const eventByName = new Map();
-  for (const f of fileEvents.value) {
-    if (f.timestamp <= clearedTs.value) continue;
-    const cur = eventByName.get(f.name);
-    if (!cur || (f.timestamp || 0) >= (cur.timestamp || 0)) eventByName.set(f.name, f);
-  }
-  // 只有完成/在途的本机上传才参与远端卡片去重: 失败/取消行不能永久屏蔽
-  // 同名文件由另一台设备成功上传后应出现的时间线卡片。
-  const localUploadNames = new Set(uploads.value
-    .filter((u) => u.status === "done" || u.status === "uploading" || u.status === "waiting")
-    .map((u) => uploadName(u)).filter(Boolean));
-  for (const f of eventByName.values()) {
-    if (localUploadNames.has(f.name)) continue;
-    items.push({
-      kind: "remote", key: "fe-" + f.name, ts: f.timestamp || 0,
-      r: { name: f.name, size: f.size, modified: f.timestamp, uploader: f.uploader || "", sender_id: f.sender_id, ts: f.timestamp || 0 },
-    });
-  }
-  for (const r of remoteFiles.value) {
-    if (eventByName.has(r.name)) continue;   // 已有持久化事件, 不再重复一张临时卡
-    items.push({ kind: "remote", key: r.key, ts: r.ts, r });
-  }
-  const groups = new Map();
-  for (const u of uploads.value) {
-    // 与消息/文件事件同一水位: 清空之前就结束的本机上传卡不再展示,
-    // 否则"清空消息"后完成/失败卡仍留在时间线(审查 F2-6)。
-    // 在途(waiting/uploading)不受清空影响, 让用户看到进行中的传输。
-    const finished = u.status === "done" || u.status === "error";
-    if (finished && (u.t0 || 0) <= clearedTs.value) continue;
-    if ((u.batchSize || 1) > 3) {
-      let g = groups.get(u.batch);
-      if (!g) {
-        g = { kind: "group", key: "g" + u.batch, batch: u.batch, ts: u.t0 || 0, items: [] };
-        groups.set(u.batch, g);
-      }
-      g.items.push(u);
-      g.ts = Math.min(g.ts, u.t0 || 0);
-    } else {
-      items.push({ kind: "file", key: "u" + u.id, ts: u.t0 || 0, u });
-    }
-  }
-  for (const g of groups.values()) {
-    g.items.sort((a, b) => (a.t0 || 0) - (b.t0 || 0));
-    items.push(g);
-  }
-  for (const outcome of pendingPeerOutcomes.value) {
-    items.push({ kind: "peerOutcome", key: "po" + outcome.id, ts: outcome.ts, outcome });
-  }
-  for (const r of directReceipts.value) {
-    items.push({ kind: "receipt", key: "r" + r.id, ts: r.ts, r });
-  }
-  items.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-  return items;
-});
+const timelineItems = computed(() => mergeTimeline({
+  chatMsgs: chatMsgs.value,
+  clearedTs: clearedTs.value,
+  chatHtml,
+  fileEvents: fileEvents.value,
+  uploads: uploads.value,
+  remoteFiles: remoteFiles.value,
+  pendingPeerOutcomes: pendingPeerOutcomes.value,
+  directReceipts: directReceipts.value,
+}));
 /* 手机/iOS 只渲染最近 140 条: 聊天 200 + 远端卡片 100 + 上传卡片 200 叠起来
    可达 500 条复杂 DOM, Safari 滚动会明显掉帧。数据本身不裁剪, 桌面端仍是全量。 */
 const MOBILE_TIMELINE_MAX = 140;
