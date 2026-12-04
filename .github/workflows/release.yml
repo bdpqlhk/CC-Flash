@@ -107,7 +107,9 @@ jobs:
           fi
 
   # ---- 桌面端: tauri-action 构建 + 向既有草稿追加资产 ----
-  # 测试门禁: 43 项单测 + 前端构建, 红了就不进构建/发布(B3-13)
+  # 测试门禁: cargo test + clippy + 前端单测与构建, 红了就不进构建/发布(B3-13)。
+  # 2026-12-04: 与 ci.yml 门禁对齐(此前 release 链缺 clippy/前端单测, 可绕过)。
+  # 注: Kotlin/Gradle 侧仍由 android job 覆盖; PR 级 Rust/Android 检查见 ci.yml android-check。
   test:
     needs: prepare
     runs-on: ubuntu-latest
@@ -132,8 +134,12 @@ jobs:
         run: npm ci
       - name: 前端生产构建
         run: npm run build
+      - name: Rust clippy（零警告门禁，与 ci.yml 同口径）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
       - name: Rust 单测
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
+      - name: 前端纯函数单测
+        run: node --test src/*.test.js
 
   desktop:
     needs: [prepare, test]
@@ -320,6 +326,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle   # AndroidX/Gradle Wrapper 依赖不再每次发版全量下载
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
