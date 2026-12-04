@@ -92,3 +92,22 @@ test("file transport measures inactivity, not time since start; abort cleans up"
   await assert.rejects(canceled, /aborted/);
   assert.equal(frame.removed, true);
 });
+
+test("receiver-check: 对端更新(v>本端)拦截并标记 newerPeer", async () => {
+  const mock = async () => ({ status: 200, json: async () => ({ receiverId: "x", v: 99 }) });
+  await assert.rejects(checkReceiver("http://x", "x", undefined, mock),
+    (e) => e.newerPeer === true && /升级/.test(e.message));
+});
+
+test("receiver-check: 旧版(无 v)/同版本放行", async () => {
+  const mock = async () => ({ status: 200, json: async () => ({ receiverId: "x" }) });
+  await assert.doesNotReject(checkReceiver("http://x", "x", undefined, mock));
+  const mock2 = async () => ({ status: 200, json: async () => ({ receiverId: "x", v: 1 }) });
+  await assert.doesNotReject(checkReceiver("http://x", "x", undefined, mock2));
+});
+
+test("receiver-check: 非本机目标仍按 identityError 拒绝", async () => {
+  const mock = async () => ({ status: 200, json: async () => ({ receiverId: "other" }) });
+  await assert.rejects(checkReceiver("http://x", "x", undefined, mock),
+    (e) => e.newerPeer === undefined && /目标已更改/.test(e.message));
+});

@@ -1,4 +1,8 @@
 export const peerPolicy = { credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" };
+// 对端发现协议版本比本端新: 新字段/语义可能不可用, 投递前拦截并提示升级(审计 P2-5)。
+// 旧版本(v 缺省 0)与同版本放行 —— 向后兼容。
+import { PROTO_VERSION } from "./config.js";
+export const newerPeerError = "对端 CC Flash 版本较新，请先升级本端后再发送";
 export const identityError = "目标已更改、离线或不支持身份校验，请重新发现设备";
 
 export function discoveredPeer(devices, selected, byAddress = false) {
@@ -23,7 +27,12 @@ export async function checkReceiver(base, id, signal, request = fetch) {
   const r = await request(base + "/api/receiver-check", {
     ...peerPolicy, headers: { "X-Receiver-Id": id }, signal,
   });
-  if (r.status !== 200 || (await r.json().catch(() => null))?.receiverId !== id) throw new Error(identityError);
+  const data = await r.json().catch(() => null);
+  if (r.status !== 200 || data?.receiverId !== id) throw new Error(identityError);
+  const peerV = Number(data?.v) || 0;
+  if (peerV > PROTO_VERSION) {
+    throw Object.assign(new Error(newerPeerError), { newerPeer: true });
+  }
 }
 
 export function fileReceipt(data, bytes, status = false) {

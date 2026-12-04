@@ -108,3 +108,7 @@ export const APP_VERSION_FALLBACK = "1.3.1";     // [同步: Cargo.toml version,
 export const UPDATE_CHECK_DELAY_MS = 3000;               // 启动后延迟再静默检查(等 appVersion 到位)
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;   // 静默检查频控: 24h 一次
 export const UPDATE_CHECK_TIMEOUT_MS = 8000;             // 请求超时; 任何失败一律静默
+
+/* ---------- 发现协议版本(与 config.rs PROTO_VERSION 对应, 审计 P2-5) ---------- */
+/* /api/receiver-check 返回对端 v; 对端比本端新时前端提示先升级。 */
+export const PROTO_VERSION = 1;
