@@ -7685,35 +7685,66 @@ fn frontend_config() -> serde_json::Value {
 /// 桌面端 app_config_dir 的等价路径(与 lib.rs 的 pref_path 对齐)。
 /// 浏览器/移动壳从 /api/info 读取这两个 pref, 让网页配色跟随桌面端选择。
 #[allow(unreachable_code)]
-pub(crate) fn ui_pref_dir() -> Option<PathBuf> {
+/// 偏好 schema 版本(P2-17): 迁移管线唯一入口 —— ui_pref_dir 首次调用时执行一次。
+/// 步骤表按版本递增追加; 新增迁移在 STEPS 里加一段即可, 不再散落特例。
+const PREFS_SCHEMA_VERSION: u32 = 1;
+static PREFS_MIGRATED: OnceLock<()> = OnceLock::new();
+
+fn prefs_migrate_once() {
+    if PREFS_MIGRATED.get().is_some() {
+        return;
+    }
+    let dir = match pref_dir_raw() {
+        Some(d) => d,
+        None => return,
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let vfile = dir.join("pref-schema-version");
+    let ver = std::fs::read_to_string(&vfile)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    // step 1 (v0→1): 旧共享目录文件名 SHARE_DIR_NAME_LEGACY 并入现名(已存在则跳过)
+    if ver < 1 {
+        let legacy = dir.join(SHARE_DIR_NAME_LEGACY);
+        let cur = dir.join(SHARE_DIR_NAME);
+        if legacy.exists() && !cur.exists() {
+            let _ = std::fs::rename(&legacy, &cur);
+        }
+    }
+    let _ = std::fs::write(&vfile, PREFS_SCHEMA_VERSION.to_string());
+    let _ = PREFS_MIGRATED.set(());
+}
+
+fn pref_dir_raw() -> Option<PathBuf> {
+    // 平台推导与 ui_pref_dir 同源(单一出处); 每平台分支以 return 提前收敛
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").ok()?;
-        return Some(Path::new(&home).join("Library/Application Support/com.ccflash.app"));
+        Some(Path::new(&home).join("Library/Application Support/com.ccflash.app"))
     }
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var("APPDATA").ok()?;
-        return Some(Path::new(&base).join("com.ccflash.app"));
+        Some(Path::new(&base).join("com.ccflash.app"))
     }
     #[cfg(target_os = "linux")]
     {
         let base = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|h| Path::new(&h).join(".config"))
-            })?;
-        return Some(base.join("com.ccflash.app"));
+            .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".config")))?;
+        Some(base.join("com.ccflash.app"))
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        let base = platform_default_dir()?;
-        return Some(Path::new(base).join("config"));
+        None
     }
-    None
+}
+
+pub(crate) fn ui_pref_dir() -> Option<PathBuf> {
+    prefs_migrate_once();
+    pref_dir_raw()
 }
 
 fn read_ui_pref(key: &str) -> Option<String> {

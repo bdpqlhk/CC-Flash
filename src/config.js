@@ -61,7 +61,20 @@ export const API = {
 };
 
 /* ---------- localStorage 键 ---------- */
-export const LS = { theme: "wft-theme", mode: "wft-mode", nick: "lft-nick", nickAuto: "lft-nick-auto", updateCheck: "wft-update-check", pin: "wft-access-pin", chatDel: "wft-chat-del" };
+// 偏好迁移管线(P2-17, FE 侧): 旧前缀 lft-* → 统一 wft-*, 首次加载时迁移一次。
+// 迁移表是唯一出处; 新增改名只需在 LS_MIGRATIONS 加一行。
+const LS_MIGRATIONS = [["lft-nick", "wft-nick"], ["lft-nick-auto", "wft-nick-auto"]];
+try {
+  for (const [oldKey, newKey] of LS_MIGRATIONS) {
+    const oldV = localStorage.getItem(oldKey);
+    if (oldV !== null && localStorage.getItem(newKey) === null) {
+      localStorage.setItem(newKey, oldV);
+    }
+    localStorage.removeItem(oldKey);
+  }
+} catch (e) { /* localStorage 不可用(隐私模式): 运行时降级, 不阻塞启动 */ }
+
+export const LS = { theme: "wft-theme", mode: "wft-mode", nick: "wft-nick", nickAuto: "wft-nick-auto", updateCheck: "wft-update-check", pin: "wft-access-pin", chatDel: "wft-chat-del" };
 
 /* ---------- 展示 ---------- */
 export const IMG_EXTS = ["jpg", "jpeg", "png", "gif", "svg", "webp", "bmp", "ico", "avif"];
@@ -112,3 +125,13 @@ export const UPDATE_CHECK_TIMEOUT_MS = 8000;             // 请求超时; 任何
 /* ---------- 发现协议版本(与 config.rs PROTO_VERSION 对应, 审计 P2-5) ---------- */
 /* /api/receiver-check 返回对端 v; 对端比本端新时前端提示先升级。 */
 export const PROTO_VERSION = 1;
+
+// 主题初始决策(P2-10): 挂载前预上色与 App.vue 初始化共用同一份规则 ——
+// 迁移(THEME_MIGRATE) + 信号台一次性迁移 + 默认值, 单一出处。
+export function decideInitialTheme(stored) {
+  let t = stored || "signal";
+  if (t && THEME_MIGRATE[t]) {
+    t = THEME_MIGRATE[t];
+  }
+  return t;
+}

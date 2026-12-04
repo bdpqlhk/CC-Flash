@@ -335,9 +335,14 @@ pub mod commands {
         }
         // 移动端服务端的 ui_pref_dir 与这里必须指向同一目录: 旧实现写 app_config_dir,
         // 服务端却读 platform_default_dir()/config, 主题/诊断标记在手机上静默失效。
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        // 偏好根目录单一出处(审查 P2-6): 全平台统一走 server::ui_pref_dir()。
+        // app_config_dir 仅作 ui_pref_dir 不可用时的兜底。
         if let Some(dir) = server::ui_pref_dir() {
             return Ok(dir.join(format!("pref-{key}")));
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(dir) = server::platform_default_dir() {
+            let _ = dir;
         }
         app.path()
             .app_config_dir()

@@ -1,7 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import "./style.css";
-import { LS, THEME_MIGRATE } from "./config";
+import { LS, decideInitialTheme, THEME_MIGRATE } from "./config";
 
 // 触屏能力(含 iPad 外接键盘/触控板 pointer:fine 场景)统一标记, 供 CSS 放大输入框与热区。
 // 只认 maxTouchPoints, 不影响普通 Mac/Windows 鼠标设备。
@@ -29,10 +29,8 @@ if (!("__TAURI_INTERNALS__" in window) && /Android/i.test(navigator.userAgent)) 
 
 // 挂载前先恢复上次选择的主题与明暗模式, 避免闪默认色
 try {
-  let t = localStorage.getItem(LS.theme) || "signal";
-  // 主题精简迁移(v1.1.6): 9 套收敛为 6 套, 被移除的选择映射到色相最近的新皮肤
-  if (t && THEME_MIGRATE[t]) {
-    t = THEME_MIGRATE[t];
+  let t = decideInitialTheme(localStorage.getItem(LS.theme));
+  if (t && THEME_MIGRATE[localStorage.getItem(LS.theme)]) {
     localStorage.setItem(LS.theme, t);
   }
   // 与 App.vue 同步的一次性迁移：整体视觉改造后首次进入信号台。

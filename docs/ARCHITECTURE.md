@@ -53,6 +53,7 @@ docs/                   # 需求、技术、使用说明、设计、规划、历
 - 默认端口 **1688**，被占用时顺延；发现端口 **53318–53321**。
 - 共享目录默认 `~/CC-Flash`（桌面，可在 CC设置修改）；偏好/聊天/历史/令牌在 Tauri 应用数据/配置目录。
 - 局域网 HTTP 明文；访问令牌可选；分享票据/媒体会话短时有效。详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
+- CSP 说明(P3-6 评估结论)：`connect/img/frame-src` 的 `http:` 为局域网功能必需——前端源是 `tauri://localhost`，API/缩略图/预览帧都指向 `http://LAN-IP:1688`，无法按 CIDR 收窄；Android 明文流量同理(NSC 不支持 IP 段规则)。属有意保留，非遗漏。
 - 上传：单请求整文件直传，流式落盘；`X-File-Size`/`Content-Length` 校验；失败回滚；同名顺延。下载：Range/ETag/If-Range。
 
 ## 4. 六端与裁剪

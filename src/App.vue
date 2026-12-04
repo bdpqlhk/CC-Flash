@@ -65,7 +65,7 @@ import {
   CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FEEDBACK_URL, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
   NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, OFFICIAL_SITE_URL, PAGE_SIZE, POLL_CHAT_MS,
   PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS, RELEASES_PAGE,
-  THEME_MIGRATE, TOAST_MS, UPDATE_CHECK_DELAY_MS,
+  THEME_MIGRATE, TOAST_MS, UPDATE_CHECK_DELAY_MS, decideInitialTheme,
   UPDATE_CHECK_INTERVAL_MS, WS_HB_TIMEOUT_MS, WS_WATCHDOG_MS,
 } from "./config";
 import { fetchLatestRelease, isNewer } from "./update";
@@ -984,7 +984,7 @@ const THEMES = [
     { id: "purple",   name: "暗夜紫",   preview: "linear-gradient(135deg,#15121d,#33265a)" },
     { id: "amber",    name: "墨色琥珀", preview: "linear-gradient(135deg,#141109,#4a3512)" },
 ];
-const theme = ref("signal");   // 信号台：石墨黑 + 琥珀雷达盘；老默认主题首次升级时迁移一次
+const theme = ref(decideInitialTheme((() => { try { return localStorage.getItem(LS.theme); } catch (e) { return null; } })()));   // 信号台默认; 迁移/决策规则单一出处 decideInitialTheme(P2-10)
 let mobileSignalLock = false;  // 手机 App 四页改版首次进入时锁定信号台, 避免被服务端旧配色覆盖
 function applyTheme(t) {
     if (t && t !== "default") document.documentElement.dataset.theme = t;
