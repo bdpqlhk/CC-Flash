@@ -147,16 +147,18 @@ const pwaStandalone = (() => {
     return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   } catch (e) { return false; }
 })();
-window.addEventListener("beforeinstallprompt", (e) => {
+const onBeforeInstallPrompt = (e) => {
   e.preventDefault();
   deferredInstallPrompt = e;
   pwaPromptReady.value = true;
-});
-window.addEventListener("appinstalled", () => {
+};
+const onAppInstalled = () => {
   deferredInstallPrompt = null;
   pwaPromptReady.value = false;
   showToast("已安装到主屏幕");
-});
+};
+window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+window.addEventListener("appinstalled", onAppInstalled);
 function installPwa() {
   if (isDesktop || isQrPetWindow) return;
   // 局域网 http:// 不是安全上下文: Chrome 不提供 beforeinstallprompt/SW,
@@ -1074,7 +1076,7 @@ function setThemeMode(m) {
 }
 // 悬浮球窗跟随主窗运行时切换: storage 事件只在同源的"其他"窗口触发, 主窗 setTheme/
 // setThemeMode/saveNick 写 localStorage 时这里即时应用, 不再停在启动时的旧皮肤(X2-7)
-window.addEventListener("storage", (e) => {
+const onStorageFollow = (e) => {
   if (!isQrPetWindow || !e.key) return;
   try {
     if (e.key === LS.theme && e.newValue) {
@@ -1088,7 +1090,8 @@ window.addEventListener("storage", (e) => {
       nickInput.value = e.newValue;
     }
   } catch (_) { diagTick("app:catch", _); }
-});
+};
+window.addEventListener("storage", onStorageFollow);
 /* 浏览器/移动壳跟随桌面端配色: 服务端 /api/info 下发 pref */
 function applyServerUiTheme(d) {
     // 设计预览(?mobilePreview=1&theme=…)以 URL 为准, 不让模拟/真实服务的配色覆盖
@@ -6466,9 +6469,13 @@ onMounted(() => {
 });
 onUnmounted(() => {
   setupDisposed = true;
+  if (transferHistorySaveTimer) { clearTimeout(transferHistorySaveTimer); transferHistorySaveTimer = null; }
+  window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+  window.removeEventListener("appinstalled", onAppInstalled);
   for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
+  window.removeEventListener("storage", onStorageFollow);
   // onMounted 注册的右键/收起/滚动/尺寸监听必须成对移除, 否则热重载会叠加
   document.removeEventListener("contextmenu", onContextMenu);
   document.removeEventListener("click", closeContextMenu);
