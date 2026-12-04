@@ -125,3 +125,8 @@ pub const PIN_PREF_FILE: &str = ".ccflash-pin";
 /// 访问码是否开启的独立标记(与码值分开持久化): 仅凭码值文件无法区分
 /// “从未开启”和“文件暂时不可读/丢失”，后者必须 fail-closed 重新生成令牌
 pub const PIN_ENABLED_PREF_FILE: &str = ".ccflash-pin-enabled";
+
+/// 发现协议版本(2026-12-04, 审计 P2-5): announce/probe/bye 携带 `v` 字段,
+/// /api/receiver-check 同步下发。旧版本(≤1.3.1.4)不带 v, 按 0 兼容放行;
+/// 对端 v 大于本端时前端提示先升级。修改本值时同步 config.js PROTO_VERSION。
+pub const PROTO_VERSION: u32 = 1;

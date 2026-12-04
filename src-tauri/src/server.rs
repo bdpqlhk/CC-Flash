@@ -52,6 +52,7 @@ use crate::config::{
     PIN_ENABLED_PREF_FILE, PIN_PREF_FILE, POLL_CHAT_MS, POLL_FILES_MS, POLL_LOGS_MS,
     POLL_STATUS_MS, PORT_PREF_FILE, PORT_PROBE_EXTRA, PORT_RANGE_END, REQ_LOG_MAX,
     DISCOVERY_SCAN_BATCH_HOSTS, DISCOVERY_SCAN_BATCH_PAUSE_MS, DISCOVERY_SCAN_TOTAL_MAX_HOSTS,
+    PROTO_VERSION,
     SHARE_DIR_NAME,
     SHARE_DIR_NAME_LEGACY, SHARE_PREF_FILE, TICKET_FAIL_FREE, TICKET_FAIL_WINDOW_SECS,
     UPLOAD_FREE_CHECK_BYTES, UPLOAD_FREE_RESERVE_BYTES, UPLOAD_IDLE_TIMEOUT_SECS, UPLOAD_MAX_DEPTH,
@@ -427,6 +428,9 @@ const DEVICE_TTL_SECS: f64 = 30.0;
 #[derive(Clone, Serialize, Debug)]
 pub struct DeviceInfo {
     pub id: String,
+    /// 对端发现协议版本(报文 v 字段; 旧版本缺省 0)。不下发前端, 仅供演进判断。
+    #[serde(skip_serializing, default)]
+    pub proto_v: u32,
     pub ip: String,
     pub port: u16,
     pub nickname: String,
@@ -1242,6 +1246,8 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
     if !is_lan_peer(src.ip()) {
         return IngestResult::default();
     }
+    // 协议版本: 旧版本(≤1.3.1.4)不带 v 字段, 按 0 兼容
+    let peer_v = v.get("v").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
     let id = v
         .get("id")
         .and_then(|x| x.as_str())
@@ -1383,6 +1389,7 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
         id.clone(),
         DeviceInfo {
             id,
+            proto_v: peer_v,
             ip: ip.clone(),
             port: port as u16,
             nickname: nickname.clone(),
@@ -1417,13 +1424,29 @@ fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> In
     // 发现日志只记状态变化: 已绑定设备每 3s 的常规心跳不写日志, 否则 200 条
     // 环形日志会被"地址变为同一地址"刷满, 真正的扫描/回拨结果被挤掉。
     if is_new {
-        discovery_log_push("discover", &ip, &nickname, "首次听到宣告".into());
+        discovery_log_push(
+            "discover",
+            &ip,
+            &nickname,
+            if peer_v > 0 {
+                format!("首次听到宣告 (协议 v{peer_v})")
+            } else {
+                "首次听到宣告 (旧版协议)".into()
+            },
+        );
     } else if moved {
         discovery_log_push(
             "move",
             &ip,
             &nickname,
-            format!("地址变为 {ip}:{port}，重新验证"),
+            format!(
+                "地址变为 {ip}:{port}，重新验证{}",
+                previous
+                    .as_ref()
+                    .filter(|o| o.proto_v > 0)
+                    .map(|o| format!("（原协议 v{}）", o.proto_v))
+                    .unwrap_or_default()
+            ),
         );
     }
     DISCOVERY_CONFIRMATIONS.fetch_add(1, Ordering::Relaxed);
@@ -1586,6 +1609,7 @@ fn announce_packet_bytes() -> Option<Vec<u8>> {
         .map(|m| m.values().any(|v| *v > 0))
         .unwrap_or(false);
     let packet = serde_json::json!({
+    "v": PROTO_VERSION,
         "app": DISCOVERY_APP,
         "id": discovery_id(),
         "tok": discovery_token(),
@@ -1610,6 +1634,7 @@ fn probe_packet_bytes() -> Option<Vec<u8>> {
     }
     Some(
         serde_json::json!({
+        "v": PROTO_VERSION,
             "app": DISCOVERY_APP,
             "t": "probe",
             "id": discovery_id(),
@@ -1627,6 +1652,7 @@ fn bye_packet_bytes() -> Option<Vec<u8>> {
     }
     Some(
         serde_json::json!({
+        "v": PROTO_VERSION,
             "app": DISCOVERY_APP,
             "t": "bye",
             "id": discovery_id(),
@@ -9982,7 +10008,7 @@ fn check_receiver(headers: &HeaderMap, required: bool) -> Result<(), StatusCode>
 async fn receiver_check() -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "receiverId": discovery_id() })),
+        Json(serde_json::json!({ "receiverId": discovery_id(), "v": PROTO_VERSION })),
     ).into_response()
 }
 
@@ -11372,8 +11398,9 @@ mod tests {
         }
     }
 
-    fn udp_packet(id: &str, port: u64, name: &str) -> serde_json::Value {
+    pub(crate) fn udp_packet(id: &str, port: u64, name: &str) -> serde_json::Value {
         serde_json::json!({
+        "v": PROTO_VERSION,
             "app": DISCOVERY_APP,
             "id": id,
             "name": name,
@@ -11507,9 +11534,9 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         let ip: std::net::IpAddr = "192.168.60.5".parse().unwrap();
-        assert!(ingest_peer_packet(&udp_packet("old-id", 1688, "old"), ip));
+        assert!(ingest_peer_packet(&tests::udp_packet("old-id", 1688, "old"), ip));
         assert!(
-            !ingest_peer_packet(&udp_packet("new-id", 1689, "new"), ip),
+            !ingest_peer_packet(&tests::udp_packet("new-id", 1689, "new"), ip),
             "同 IP 新 id 不得替换真实设备"
         );
 
@@ -11522,7 +11549,7 @@ mod tests {
 
         for i in 0..70u8 {
             let src = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, i + 1));
-            ingest_peer_packet(&udp_packet(&format!("flood-{i}"), 1688, "n"), src);
+            ingest_peer_packet(&tests::udp_packet(&format!("flood-{i}"), 1688, "n"), src);
         }
         let len = multicast_peers()
             .lock()
@@ -11570,7 +11597,8 @@ mod tests {
             map.insert(
                 "a".into(),
                 DeviceInfo {
-                    id: "a".into(),
+                    proto_v: 0,
+                    id: "a".into(),                    
                     ip: "192.168.70.1".into(),
                     port: 1688,
                     nickname: "A".into(),
@@ -11585,7 +11613,8 @@ mod tests {
             map.insert(
                 "b".into(),
                 DeviceInfo {
-                    id: "b".into(),
+                    proto_v: 0,
+                    id: "b".into(),                    
                     ip: "192.168.70.1".into(),
                     port: 1688,
                     nickname: "B".into(),
@@ -11600,7 +11629,8 @@ mod tests {
             map.insert(
                 "old".into(),
                 DeviceInfo {
-                    id: "old".into(),
+                    proto_v: 0,
+                    id: "old".into(),                    
                     ip: "192.168.70.2".into(),
                     port: 1688,
                     nickname: "O".into(),
@@ -12702,8 +12732,36 @@ mod tests {
 }
 
 #[cfg(test)]
+    #[test]
+    fn ingest_records_peer_proto_version() {
+        let _serial = tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        multicast_peers().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let src: std::net::IpAddr = "192.168.70.9".parse().unwrap();
+        // 旧格式(无 v) → 0
+        ingest_peer_packet(&tests::udp_packet("pv-old", 1688, "n"), src);
+        // 新格式(v:7) → 7; 同名同 IP 更新而非新增
+        let mut pkt = tests::udp_packet("pv-old", 1688, "n");
+        pkt["v"] = serde_json::json!(7);
+        ingest_peer_packet(&pkt, src);
+        let guard = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+        let d = guard.get("pv-old").expect("device ingested");
+        assert_eq!(d.proto_v, 7);
+        assert_eq!(guard.len(), 1, "同名设备更新而非新增");
+        drop(guard);   // 先释放锁再 clear, 避免 std Mutex 自死锁
+        multicast_peers().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[test]
+    fn announce_helper_carries_proto_version() {
+        let pkt = tests::udp_packet("pv-carry", 1688, "n");
+        assert_eq!(pkt.get("v").and_then(|x| x.as_u64()), Some(PROTO_VERSION as u64));
+    }
+
+
+#[cfg(test)]
 mod meta_evict_tests {
-    use super::*;
+    use super::{evict_oldest_meta, UpMeta};
+    use std::collections::HashMap;
 
     #[test]
     fn evict_oldest_meta_removes_lowest_seq_first_and_keeps_cap() {
