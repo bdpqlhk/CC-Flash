@@ -9,9 +9,29 @@ COMMIT_MESSAGE="${1:-chore: update ccflashv5 website}"
 
 bash "$ROOT/scripts/build-site.sh"
 
+# 版本一致性断言(2026-12-04, 审计 P2-13): 官网展示的版本必须等于仓库最新发布 tag,
+# 滞后/回退一律拒绝部署 —— 此前官网曾长期停留在 v1.3.0 而无人发现。
+LATEST_TAG="$(git -C "$ROOT" tag --sort=-v:refname | grep -E '^v[0-9]' | head -1)"
+if [ -z "$LATEST_TAG" ]; then
+  echo "✘ 无法从仓库 tag 推断最新发布版本，拒绝部署" >&2
+  exit 1
+fi
+if ! grep -q "$LATEST_TAG" "$BUILD/index.html"; then
+  echo "✘ 官网构建产物未包含最新发布版本 $LATEST_TAG，拒绝部署(请先同步 docs/site 版本信息)" >&2
+  exit 1
+fi
+
 if [ ! -d "$PAGES_REPO/.git" ]; then
   mkdir -p "$ROOT/.site-pages"
   git clone "$REMOTE" "$PAGES_REPO"
+fi
+
+# 多机部署保护(2026-12-04): 先 rebase 远端最新, 冲突时中止并给出手动处理指引,
+# 不做任何强推 —— Pages 仓库被第二台机器更新过时, 旧逻辑会以非快进失败告终。
+if ! git -C "$PAGES_REPO" pull --rebase --autostash origin main; then
+  git -C "$PAGES_REPO" rebase --abort 2>/dev/null || true
+  echo "✘ Pages 仓库 rebase 冲突，拒绝部署。请到 $PAGES_REPO 手动处理后重试" >&2
+  exit 1
 fi
 
 rsync -a --delete --exclude ".git/" "$BUILD/" "$PAGES_REPO/"
