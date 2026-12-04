@@ -1572,6 +1572,9 @@ fn broadcast_allowed(running: bool, lan_active: bool, port: u16) -> bool {
 /// 用 AtomicBool 而不是 OnceLock: 首次 bind 失败(端口被别的程序占用)时可复位,
 /// 下次启动服务时重试, 不需要重启整个 App。
 static DISCOVERY_STARTED: AtomicBool = AtomicBool::new(false);
+/// 停机时置位: 发现收包/广播线程每轮检查, 置位后线程干净退出(不再空转)。
+/// 重启服务(start→ensure_discovery)时复位并重新拉起线程(P1-3)。
+static DISCOVERY_CANCEL: AtomicBool = AtomicBool::new(false);
 static DISCOVERY_JOINED: AtomicBool = AtomicBool::new(false);
 static DISCOVERY_V6_JOINED: AtomicBool = AtomicBool::new(false);
 
@@ -2290,7 +2293,9 @@ fn ensure_discovery() {
     if cfg!(test) {
         return;
     }
-    if DISCOVERY_STARTED.swap(true, Ordering::SeqCst) {
+    if DISCOVERY_CANCEL.swap(false, Ordering::SeqCst) {
+        // 上轮线程已退出: STARTED 已被 stop 清零, 这里重新拉起收包/广播线程
+    } else if DISCOVERY_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     // 端口顺延: 53318 被占用时依次尝试 53319..53321; 每个实例只绑一个接收端口,
@@ -2419,10 +2424,15 @@ fn ensure_discovery() {
                 }
                 let (n, src) = match listener.recv_from(&mut buf) {
                     Ok(v) => v,
+                    // 超时窗内检查停机: 置位则整个收包线程退出(重启服务时重拉)
+                    Err(_) if DISCOVERY_CANCEL.load(Ordering::SeqCst) => return,
                     Err(_) => continue,
                 };
                 if src.ip().is_loopback() {
                     continue;
+                }
+                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                    return;
                 }
                 // 服务已停止时不再刷新设备表(广播线程同样会停)
                 if !is_running() || !discovery_packet_admit(src.ip()) {
@@ -2555,7 +2565,15 @@ fn ensure_discovery() {
                     last_scan_check = std::time::Instant::now();
                     scan_if_silent(false);
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                for _ in 0..30 {
+                    if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                    return;
+                }
             }
         });
     }
@@ -4012,6 +4030,10 @@ pub fn stop() -> bool {
     // 入口即置位: 必须先于抢生命周期锁 —— 否则 start 在"检查通过后、stop 开始前"
     // 的空档拿到锁直接 bind, 仍会与在途优雅关闭抢端口(地址漂移窗口没关死)
     STOPPING.store(true, Ordering::SeqCst);
+    // 发现线程停机协作(P1-3): 置位后两线程在下一个检查点退出; STARTED 清零
+    // 让下次 start 重新 ensure_discovery 拉起。
+    DISCOVERY_CANCEL.store(true, Ordering::SeqCst);
+    DISCOVERY_STARTED.store(false, Ordering::SeqCst);
     // 生命周期锁与 start 互斥; running_slot 锁只保护 handle 的接管。
     // start 会在持锁期间扫描共享目录, 网络盘/休眠外接盘上一次 read_dir 可阻塞很久 ——
     // 这里用带超时的 try_lock, 避免托盘/HTTP 控制面跟着永久挂起。
