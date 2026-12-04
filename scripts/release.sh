@@ -171,7 +171,7 @@ staged_paths | (
 # ENCRYPTED 等全部标准 PEM 头, 且不会匹配到本行字面量。
 # LS0tLS1CRUdJ[T]i 是 base64("-----BEGIN") 的字面量(类括号防本文件自匹配):
 # base64 包裹的 PEM 私钥不会出现明文头, 但其编码必然包含这段前缀
-if git grep --cached -IlE 'BEGIN [A-Z ]*PRIVATE KEY|LS0tLS1CRUdJ[T]i'; then
+if git grep --cached -IlE "$SECRET_CONTENT_RE"; then
   echo "✘ 暂存文件内容含私钥(PEM/base64 PEM), 已中止"
   exit 1
 else
