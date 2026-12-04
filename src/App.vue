@@ -78,6 +78,7 @@ import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, 
 import { checkCancellation, interruptUpload } from "./cancellation.js";
 import { readText as readClipboardText, readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
+import { diagTick, diagSnapshot } from "./diag.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
 import { invoke } from "@tauri-apps/api/core";
@@ -200,7 +201,7 @@ async function initMobileLocal() {
   mobileBootFailed.value = false;
   serverAddr.value = "";
   // 旧版本可能存过"连接电脑"地址; 现在移动壳只跑本机节点, 启动时清掉遗留值。
-  try { localStorage.removeItem("wft-server-addr"); } catch (e) {}
+  try { localStorage.removeItem("wft-server-addr"); } catch (e) { diagTick("app:catch", e); }
   saveTextPref("server-addr", "");
   for (let i = 0; i < 30; i++) {
     if (probe !== bootGeneration) return false;
@@ -219,7 +220,7 @@ async function initMobileLocal() {
         refreshStatus(); loadFiles(); loadChat(); connectWs();
         return true;
       }
-    } catch (e) {}
+    } catch (e) { diagTick("app:catch", e); }
     await new Promise((r) => setTimeout(r, 500));
   }
   if (probe !== bootGeneration) return false;
@@ -244,7 +245,7 @@ async function controlMobile(action) {
       running.value = false;
       // Android 保活服务不会因 Rust HTTP 停止而自动结束, 会继续持有 Wake/Wifi/Multicast
       // 锁。前端通过 WebView JS 接口同步停掉它(仅在 Android App 存在该接口)。
-      try { window.CCDevice?.stopKeepAlive?.(); } catch (e) {}
+      try { window.CCDevice?.stopKeepAlive?.(); } catch (e) { diagTick("app:catch", e); }
     }
     serverAddr.value = "";
     offline.value = false;
@@ -252,7 +253,7 @@ async function controlMobile(action) {
     mobileStopped.value = action === "stop";
     if (mobileStopped.value) return true;
     await checkedCommand(tauriInvoke, "control_start_cmd", {}, "启动本机服务失败");
-    try { window.CCDevice?.startKeepAlive?.(); } catch (e) {}
+    try { window.CCDevice?.startKeepAlive?.(); } catch (e) { diagTick("app:catch", e); }
     if (!await initMobileLocal()) return false;
     showToast(action === "restart" ? "本机服务已重启" : "本机服务已启动");
     return true;
@@ -316,7 +317,7 @@ function resetSessionState() {
   pinSnoozeUntil = 0;
   clearShareTicketCache();
   accessPin.value = "";
-  try { localStorage.removeItem(LS.pin); } catch (e) {}
+  try { localStorage.removeItem(LS.pin); } catch (e) { diagTick("app:catch", e); }
   saveTextPref("access-pin", "");
 }
 function tauriInvoke(cmd, args) { return invoke(cmd, args || {}); }
@@ -365,7 +366,7 @@ function withPin(url, pin = accessPin.value) {
 function dropAccessPin() {
   if (!accessPin.value) return;
   accessPin.value = "";
-  try { localStorage.removeItem(LS.pin); } catch (e) {}
+  try { localStorage.removeItem(LS.pin); } catch (e) { diagTick("app:catch", e); }
   saveTextPref("access-pin", "");
   clearShareTicketCache();
 }
@@ -419,7 +420,7 @@ async function apiFetch(url, opts, timeoutMs = 30000) {
         try {
           const d = await r.clone().json();
           pinRequired = d && d.pinRequired === true;
-        } catch (_) {}
+        } catch (_) { diagTick("app:catch", _); }
       }
       // 只清除"这次请求所用的码"仍是当前码的情况: submitPin 成功后, 旧的在途请求
       // 迟到 401 不能把刚保存的新码清掉，否则配对成功后立刻又弹配对框
@@ -464,7 +465,7 @@ async function submitPin() {
     const r = await fetch(apiBase.value + API.info, { signal: ctl.signal, cache: "no-store", headers: { "X-Access-Pin": p } });
     if (r.ok) {
       accessPin.value = p;
-      try { localStorage.setItem(LS.pin, p); } catch (e) {}
+      try { localStorage.setItem(LS.pin, p); } catch (e) { diagTick("app:catch", e); }
       saveTextPref("access-pin", p);
       needPin.value = false;
       pinSnoozeUntil = 0;
@@ -502,7 +503,7 @@ async function createShareTicket(name) {
 function clearAccessPinIfOff(enabled) {
   if (enabled || !accessPin.value) return;
   accessPin.value = "";
-  try { localStorage.removeItem(LS.pin); } catch (e) {}
+  try { localStorage.removeItem(LS.pin); } catch (e) { diagTick("app:catch", e); }
   saveTextPref("access-pin", "");
   clearShareTicketCache();
 }
@@ -520,7 +521,7 @@ function resolveConfirm(ok) {
   const st = confirmState.value;
   if (!st) return;
   confirmState.value = null;
-  try { st.resolve?.(!!ok); } catch (e) {}
+  try { st.resolve?.(!!ok); } catch (e) { diagTick("app:catch", e); }
 }
 
 async function toggleAccessPin() {
@@ -571,11 +572,11 @@ const _bootView = (() => {
     try {
       const t = new URLSearchParams(location.search).get("tab");
       if (t === "transfer" || t === "settings") return t;
-    } catch (e) {}
+    } catch (e) { diagTick("app:catch", e); }
     try {
       const saved = localStorage.getItem("wft-mobile-view");
       if (saved === "transfer" || saved === "settings") return saved;
-    } catch (e) {}
+    } catch (e) { diagTick("app:catch", e); }
     return "transfer";
   }
   return "transfer";   // 真实桌面
@@ -592,7 +593,7 @@ function setView(v) {
   if (!isDesktop && !PREVIEW_MOBILE && (v === "settings" || v === "service")) v = "transfer";
   view.value = v;
   if (!isQrPetWindow) {
-    try { localStorage.setItem("wft-mobile-view", v); } catch (e) {}
+    try { localStorage.setItem("wft-mobile-view", v); } catch (e) { diagTick("app:catch", e); }
   }
   moreOpen.value = false;
   plusOpen.value = false;
@@ -727,7 +728,7 @@ if (isDesktop) {
       const v = d && d.ok ? d.value : null;
       if (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v)) {
         mySenderId.value = v;
-        try { localStorage.setItem(SENDER_ID_KEY, v); } catch (e) {}
+        try { localStorage.setItem(SENDER_ID_KEY, v); } catch (e) { diagTick("app:catch", e); }
       } else {
         tauriInvoke("save_text_pref_cmd", { key: "sender-id", value: mySenderId.value }).catch(() => {});
       }
@@ -745,7 +746,7 @@ let transferHistoryDirty = false;
 function saveTransferHistory() {
   transferHistoryDirty = true;
   const json = JSON.stringify(transferHistory.value);
-  try { localStorage.setItem(TRANSFER_HISTORY_KEY, json); } catch (e) {}
+  try { localStorage.setItem(TRANSFER_HISTORY_KEY, json); } catch (e) { diagTick("app:catch", e); }
   // WKWebView localStorage 可能不落盘: 桌面/移动壳额外写 Rust 文件。
   // 批量直发会逐文件触发, 300ms 合并写避免 N 次主线程 fsync。
   if (isDesktop) {
@@ -829,7 +830,7 @@ const deviceRailCollapsed = ref((() => {
 })());
 function toggleDeviceRail() {
   deviceRailCollapsed.value = !deviceRailCollapsed.value;
-  try { localStorage.setItem(DEVICE_RAIL_KEY, deviceRailCollapsed.value ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem(DEVICE_RAIL_KEY, deviceRailCollapsed.value ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
 }
 // 竖屏设备面板(窄窗桌面 / 手机 App): 与宽屏设备栏共用同一段模板, 展开为整页竖排;
 // 不弹窗、不遮罩。宽屏未收起时仍用左侧 200px 设备栏。
@@ -890,11 +891,11 @@ const FILE_HINT_KEY = "wft-file-hint-seen";
 const fileHintShow = ref(false);
 function markFileHintSeen() {
   fileHintShow.value = false;
-  try { localStorage.setItem(FILE_HINT_KEY, "1"); } catch (e) {}
+  try { localStorage.setItem(FILE_HINT_KEY, "1"); } catch (e) { diagTick("app:catch", e); }
 }
 function maybeShowFileHint() {
   if (!isRealDesktop) return;   // 气泡引导只在桌面端出现, 浏览器/移动壳不打扰
-  try { if (localStorage.getItem(FILE_HINT_KEY) === "1") return; } catch (e) {}
+  try { if (localStorage.getItem(FILE_HINT_KEY) === "1") return; } catch (e) { diagTick("app:catch", e); }
   if (isQrPetWindow || view.value !== "transfer" || filePanelVisible()) return;
   fileHintShow.value = true;
   // 提示卡不长期占用聊天区: 12 秒后自动收起, 用户也可以点右上角关闭。
@@ -970,7 +971,7 @@ const sidebarCollapsed = ref((() => {
 })());
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value;
-  try { localStorage.setItem("wft-side-collapsed", sidebarCollapsed.value ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem("wft-side-collapsed", sidebarCollapsed.value ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
 }
 
 /* ---------- 外观主题 ---------- */
@@ -994,7 +995,7 @@ function setTheme(id) {
     mobileSignalLock = false;
     theme.value = id;
     applyTheme(id);
-    try { localStorage.setItem(LS.theme, id); } catch (e) {}
+    try { localStorage.setItem(LS.theme, id); } catch (e) { diagTick("app:catch", e); }
     saveTextPref("ui-theme", id);   // 桌面端选择: /api/info 下发给浏览器/移动壳跟随
 }
 try {
@@ -1009,11 +1010,11 @@ try {
   if (!t) {
     // 首装统一默认「信号台」；已有用户的显式选择保留
     t = "signal";
-    try { localStorage.setItem(LS.theme, t); } catch (e) {}
+    try { localStorage.setItem(LS.theme, t); } catch (e) { diagTick("app:catch", e); }
   }
   if (THEME_MIGRATE[t]) {
     t = THEME_MIGRATE[t];
-    try { localStorage.setItem(LS.theme, t); } catch (e) {}
+    try { localStorage.setItem(LS.theme, t); } catch (e) { diagTick("app:catch", e); }
   }
   // 一次性迁移：这次是整体视觉改造，旧皮肤首次升级统一进入「信号台」；
   // 迁移只做一次，之后用户在 CC设置 里仍可自由切回其他配色。
@@ -1023,7 +1024,7 @@ try {
       localStorage.setItem("wft-signal-theme-v1", "1");
       localStorage.setItem(LS.theme, t);
     }
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
   // 手机 App 四页改版: 首次进入统一信号台, 并把选择写回本机服务偏好;
   // 之后用户在 CONFIG 里仍可自由切换。
   try {
@@ -1034,10 +1035,10 @@ try {
       localStorage.setItem("wft-mobile-signal-v2", "1");
       saveTextPref("ui-theme", t);
     }
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
   theme.value = t;
   applyTheme(t);   // 模块自身先应用一次, 不依赖 main.js 的读取顺序
-} catch (e) {}
+} catch (e) { diagTick("app:catch", e); }
 /* 配色行的"当前"标注: 色板芯片不显示名字(走 tooltip), 选中名在此回显 */
 const currentThemeName = computed(() => THEMES.find(t => t.id === theme.value)?.name || "");
 /* 主题模式(亮/暗/跟随系统)与配色正交: 配色(data-theme)定色相, 模式(data-mode)定明暗 */
@@ -1072,7 +1073,7 @@ function applyThemeMode() {
 function setThemeMode(m) {
     themeMode.value = m;
     applyThemeMode();
-    try { localStorage.setItem(LS.mode, m); } catch (e) {}
+    try { localStorage.setItem(LS.mode, m); } catch (e) { diagTick("app:catch", e); }
     saveTextPref("ui-mode", m);   // 同步给浏览器/移动壳
 }
 // 悬浮球窗跟随主窗运行时切换: storage 事件只在同源的"其他"窗口触发, 主窗 setTheme/
@@ -1090,7 +1091,7 @@ window.addEventListener("storage", (e) => {
     } else if (e.key === LS.nick && e.newValue) {
       nickInput.value = e.newValue;
     }
-  } catch (_) {}
+  } catch (_) { diagTick("app:catch", _); }
 });
 /* 浏览器/移动壳跟随桌面端配色: 服务端 /api/info 下发 pref */
 function applyServerUiTheme(d) {
@@ -1102,12 +1103,12 @@ function applyServerUiTheme(d) {
     if (t && THEMES.some((x) => x.id === t) && t !== theme.value) {
       theme.value = t;
       applyTheme(t);
-      try { localStorage.setItem("wft-ui-theme", t); } catch (e) {}
+      try { localStorage.setItem("wft-ui-theme", t); } catch (e) { diagTick("app:catch", e); }
     }
     if (m && ["light", "dark", "system"].includes(m) && m !== themeMode.value) {
       themeMode.value = m;
       applyThemeMode();
-      try { localStorage.setItem("wft-ui-mode", m); } catch (e) {}
+      try { localStorage.setItem("wft-ui-mode", m); } catch (e) { diagTick("app:catch", e); }
     }
 }
 if (typeof systemDarkMq.addEventListener === "function") systemDarkMq.addEventListener("change", applyThemeMode);
@@ -1368,7 +1369,7 @@ const viewedFiles = ref((() => {
   } catch (e) { return new Set(); }
 })());
 function saveViewedFiles() {
-  try { localStorage.setItem(VIEWED_FILES_KEY, JSON.stringify([...viewedFiles.value].slice(-2000))); } catch (e) {}
+  try { localStorage.setItem(VIEWED_FILES_KEY, JSON.stringify([...viewedFiles.value].slice(-2000))); } catch (e) { diagTick("app:catch", e); }
 }
 function markFileViewed(name) {
   if (!name || viewedFiles.value.has(name)) return;
@@ -1555,7 +1556,7 @@ async function petWorkArea(preferDock) {
     //  availableMonitors()[0] 兜底 = 永远主屏 —— 球拖到扩展屏会被吸回主屏的根因)。
     // 模块级版本经 plugin:window|current_monitor 注入调用方窗口, 返回球所在屏。
     let mon = null;
-    try { mon = await currentMonitor(); } catch (e) {}
+    try { mon = await currentMonitor(); } catch (e) { diagTick("app:catch", e); }
     if (!mon) {
       // currentMonitor 拿不到时按几何选屏(全部换算到逻辑点比较, 跨屏混 DPI 安全):
       // 窗口中心落在哪块屏就用哪块, 落空再退 [0]
@@ -1576,7 +1577,7 @@ async function petWorkArea(preferDock) {
           const h = isWindows ? m.size.height : m.size.height / sf;
           return cx >= x && cx < x + w && cy >= y && cy < y + h;
         }) || list[0] || null;
-      } catch (e) {}
+      } catch (e) { diagTick("app:catch", e); }
     }
     if (!mon) return null;
     return petMonWa(mon, false);
@@ -1639,7 +1640,7 @@ let petSaveChain = Promise.resolve();
 function petSaveDock() {
   if (!petDock) return;
   const s = JSON.stringify(petDock);
-  try { localStorage.setItem(PET_DOCK_KEY, s); } catch (e) {}
+  try { localStorage.setItem(PET_DOCK_KEY, s); } catch (e) { diagTick("app:catch", e); }
   if (isDesktop) {
     petSaveChain = petSaveChain
       .then(() => tauriInvoke("save_pet_dock_cmd", { dock: s }))
@@ -1656,7 +1657,7 @@ function petDiag(o) {
       key,
       value: JSON.stringify({ t: Date.now(), ...o }).slice(0, 480),
     }).catch(() => {});
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
 }
 /* isVisible 包含后台和部分平台的最小化窗口，不能当作“用户已读”。
    新内容到达时复查原生窗口状态；焦点事件与定时查询一起兜底。 */
@@ -1693,7 +1694,7 @@ function petParseDock(s) {
       } else delete d.mon;
       return d;
     }
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
   return null;
 }
 function petLoadDockLocal() {
@@ -1705,7 +1706,7 @@ async function petLoadDock() {
     const r = await tauriInvoke("load_pet_dock_cmd");
     const d = r?.ok ? petParseDock(r.dock) : null;
     if (d) return d;
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
   return petLoadDockLocal();
 }
 /* 几何操作单飞串行: 展开/收拢/吸附/锁屏重试落位可能并发, 交错 setSize/setPosition
@@ -1998,7 +1999,7 @@ function startPetShell(event) {
   if (event.button !== 0 || !isQrPetWindow) return;
   petClearHoverTimers();   // 按下 = 点击/拖拽意图, 取消悬停展开与待收起
   // 捕获指针: 96px 收拢窗口上斜着一拉指针很快出窗, 不捕获就收不到后续 move, 12px 拖拽阈值永远凑不满
-  try { event.target.setPointerCapture?.(event.pointerId); } catch (e) {}
+  try { event.target.setPointerCapture?.(event.pointerId); } catch (e) { diagTick("app:catch", e); }
   petPress = { x: event.clientX, y: event.clientY, dragged: false, pid: event.pointerId };
 }
 function petShellMove(event) {
@@ -2008,12 +2009,12 @@ function petShellMove(event) {
     petPress.dragged = true;
     // 交棒给系统原生拖拽前先释放捕获: 原生拖拽会吞掉 pointerup, capture 残留会一直压制
     // mouseenter/mouseleave, 拖完悬停展开就再也不触发了
-    try { event.target.releasePointerCapture?.(petPress.pid); } catch (e) {}
+    try { event.target.releasePointerCapture?.(petPress.pid); } catch (e) { diagTick("app:catch", e); }
     getCurrentWebviewWindow().startDragging().catch(() => {});
   }
 }
 function petShellUp(event) {
-  try { event.target.releasePointerCapture?.(event.pointerId); } catch (e) {}
+  try { event.target.releasePointerCapture?.(event.pointerId); } catch (e) { diagTick("app:catch", e); }
 }
 function petClick(event) {
   if (!isQrPetWindow) return;
@@ -2032,7 +2033,7 @@ function petClick(event) {
    持久层 = Rust pref 文件(localStorage 不落盘只作会话缓存), 满足"重启后仍保持关闭"。 */
 function setQrFloatEnabled(v) {
   qrFloatEnabled.value = v;
-  try { localStorage.setItem("wft-qr-float-enabled", v ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem("wft-qr-float-enabled", v ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
   if (isDesktop) {
     tauriInvoke("save_text_pref_cmd", { key: "qr-float-enabled", value: v ? "1" : "0" }).catch(() => {});
     emit("qr-float://changed", { enabled: v }).catch(() => {});
@@ -2066,7 +2067,7 @@ function copyDiag(stage, extra) {
       key: "dbg-copy",
       value: JSON.stringify({ t: Date.now(), stage, secure: window.isSecureContext, clip: !!navigator.clipboard, ...(extra || {}) }).slice(0, 480),
     }).catch(() => {});
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
 }
 /* 复制彻底失败(无剪贴板权限/激活已过期)时的兜底: 把内容放进可选中的弹框,
    而不是只弹一句"请手动复制"却无处可复制(移动壳冷路径尤甚) */
@@ -2770,12 +2771,12 @@ async function downloadFileWeb(name) {
   try {
     url = await authedDownloadUrl(name);
   } catch (e) {
-    try { iosWin?.close(); } catch (_) {}
+    try { iosWin?.close(); } catch (_) { diagTick("app:catch", _); }
     showToast(S.downloadTicketFail, "error");
     return;
   }
   if (!url) {
-    try { iosWin?.close(); } catch (e) {}
+    try { iosWin?.close(); } catch (e) { diagTick("app:catch", e); }
     showToast(S.downloadTicketFail, "error");
     return;
   }
@@ -2810,7 +2811,7 @@ async function downloadFileWeb(name) {
         showToast("已开始下载，请在浏览器下载列表中查看");
         return;
       } catch (e) {
-        try { iosWin.close(); } catch (_) {}
+        try { iosWin.close(); } catch (_) { diagTick("app:catch", _); }
       }
     }
     if (nativeDownload(url, base)) {
@@ -3230,9 +3231,9 @@ function setScreenKeepAlive(on) {
         return;   // 创建失败: 保持 null, 下次调用重试
       }
     }
-    try { keepAliveVideo.play().catch(() => {}); } catch (e) {}
+    try { keepAliveVideo.play().catch(() => {}); } catch (e) { diagTick("app:catch", e); }
   } else if (keepAliveVideo) {
-    try { keepAliveVideo.pause(); } catch (e) {}
+    try { keepAliveVideo.pause(); } catch (e) { diagTick("app:catch", e); }
   }
 }
 let wakeLockPending = null;
@@ -3244,13 +3245,13 @@ async function updateWakeLock() {
       // 在途请求先等它落地再释放: 否则 request 迟到把 wakeLock 重新点亮
       if (wakeLockPending) {
         const s = await wakeLockPending.catch(() => null);
-        try { if (s) await s.release(); } catch (e) {}
+        try { if (s) await s.release(); } catch (e) { diagTick("app:catch", e); }
         wakeLockPending = null;
         wakeLock = null;
         return;
       }
       if (wakeLock) {
-        try { await wakeLock.release(); } catch (e) {}
+        try { await wakeLock.release(); } catch (e) { diagTick("app:catch", e); }
         wakeLock = null;
       }
       return;
@@ -3266,7 +3267,7 @@ async function updateWakeLock() {
       })
       .catch(() => null)
       .finally(() => { wakeLockPending = null; });
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
 }
 /* 时间线卡片上限: 成功/失败/取消都走同一裁剪, 否则"一次选几百个文件且全部
    失败"会一直保留 File 句柄与 XHR, 移动端 WebView 内存持续增长。 */
@@ -3292,7 +3293,7 @@ function stableUploadId(file) {
   } catch (_) { id += Math.random().toString(36).slice(2, 12); }
   try {
     Object.defineProperty(file, "__ccUploadId", { value: id, configurable: true });
-  } catch (_) {}
+  } catch (_) { diagTick("app:catch", _); }
   return id;
 }
 function uploadFile(file, meta = {}) {
@@ -3332,7 +3333,7 @@ function startUpload(file, id, name, stat) {
       // 桌面壳回环均允许; 令牌走请求头, 不再拼进 URL
       xhr.open("POST", apiBase.value + API.upload, true);
       const sentPin = accessPin.value;   // 本次请求实际携带的码: 迟到 401 不能清掉新码
-      if (accessPin.value) { try { xhr.setRequestHeader("X-Access-Pin", accessPin.value); } catch (e) {} }
+      if (accessPin.value) { try { xhr.setRequestHeader("X-Access-Pin", accessPin.value); } catch (e) { diagTick("app:catch", e); } }
       xhr.setRequestHeader("X-Filename", encodeURIComponent(name));
       xhr.setRequestHeader("X-File-Size", String(file.size));
       const rowUid = stat()?.uploadId;
@@ -3378,7 +3379,7 @@ function startUpload(file, id, name, stat) {
         const it = stat();
         if (it?.status === "unknown" && it.base === apiBase.value && xhr.status === 200) {
           try { confirmInterruptedUpload(it, fileReceipt(JSON.parse(xhr.responseText), it.size)); }
-          catch (_) {} // No valid receipt: keep the status lookup available.
+          catch (_) { diagTick("app:catch", _); } // No valid receipt: keep the status lookup available.
         }
         if (it?.status !== "uploading") return finish();
         if (xhr.status === 200) {
@@ -3386,7 +3387,7 @@ function startUpload(file, id, name, stat) {
           it.file = null; it.xhr = null;   // 完成卡片不再需要 Blob/句柄, 及时释放内存
           // 同名自动改名: 服务端把实际落盘名放 final 字段, 变了才提示"已存为"
           let d = {};
-          try { d = JSON.parse(xhr.responseText); } catch (_) {}
+          try { d = JSON.parse(xhr.responseText); } catch (_) { diagTick("app:catch", _); }
           const base = name.split("/").pop();
           const finalRel = typeof d.final === "string" ? d.final : "";
           const finalBase = finalRel.split("/").pop();
@@ -3431,7 +3432,7 @@ function startUpload(file, id, name, stat) {
           updateWakeLock();
           // 展示服务端真实原因(磁盘满/路径过长/文件名非法), 与直发路径一致(审查 X2-10)
           let serverMsg = "";
-          try { const j = JSON.parse(xhr.responseText || "{}"); serverMsg = j.error || j.message || ""; } catch (_) {}
+          try { const j = JSON.parse(xhr.responseText || "{}"); serverMsg = j.error || j.message || ""; } catch (_) { diagTick("app:catch", _); }
           showToast(busy ? "上传并发过多，请稍后重试"
             : "上传失败: " + name + (serverMsg ? " — " + serverMsg : ""), "error");
         }
@@ -3591,7 +3592,7 @@ async function retryUpload(u) {
           return;
         }
       }
-    } catch (_) {}
+    } catch (_) { diagTick("app:catch", _); }
   }
   if (!current() || !checkDestination(pin)) return;
   const meta = { batch: u.batch, batchSize: u.batchSize, t0: Date.now() / 1000, pin };
@@ -4046,7 +4047,7 @@ function toggleFavPeer(e, p) {
   const s = new Set(peerFavs.value);
   if (s.has(p.id)) s.delete(p.id); else s.add(p.id);
   peerFavs.value = s;
-  try { localStorage.setItem(PEER_FAVS_KEY, JSON.stringify([...s])); } catch (e) {}
+  try { localStorage.setItem(PEER_FAVS_KEY, JSON.stringify([...s])); } catch (e) { diagTick("app:catch", e); }
   // 收藏 = 置顶 + 写入服务端地址簿(参考 LocalSend Favorites): 对方换到别的子网、
   // 组播被过滤时仍会被单播探测到; 取消收藏只影响置顶, 地址簿在诊断弹窗里单独管理。
   if (s.has(p.id) && isDesktop && apiBase.value) {
@@ -4125,7 +4126,7 @@ function savePeerPin(p, pin) {
   const next = { ...peerPins.value };
   if (pin) next[k] = pin; else delete next[k];
   peerPins.value = next;
-  try { localStorage.setItem(PEER_PINS_KEY, JSON.stringify(next)); } catch (e) {}
+  try { localStorage.setItem(PEER_PINS_KEY, JSON.stringify(next)); } catch (e) { diagTick("app:catch", e); }
 }
 const pinChecking = ref(false);
 // 保存前先向对方验证配对码: 直达设备的 API 都走访问码中间件, /api/devices 最轻量。
@@ -4242,7 +4243,7 @@ async function directSendText(p, text, opts = {}) {
     // 不能一律告诉用户"配对码错误次数过多"(2026-12-03 深查 P2)。
     if (r.status === 429) {
       let pinRequired = true;
-      try { const d = await r.json(); pinRequired = d && d.pinRequired === true; } catch (_) {}
+      try { const d = await r.json(); pinRequired = d && d.pinRequired === true; } catch (_) { diagTick("app:catch", _); }
       throw new Error(pinRequired ? "peer-pin-locked" : "peer-rate-limited");
     }
     if (!r.ok) {
@@ -4250,7 +4251,7 @@ async function directSendText(p, text, opts = {}) {
       try {
         const d = await r.json();
         msg = d.error || d.message || "";
-      } catch (_) {}
+      } catch (_) { diagTick("app:catch", _); }
       const e = new Error(`HTTP ${r.status}`);
       e.serverError = msg;
       throw e;
@@ -4478,6 +4479,7 @@ async function refreshPeers() {
     if (d.discovery && typeof d.discovery === "object") discoveryInfo.value = d.discovery;
     if (Array.isArray(d.log)) discoveryLog.value = d.log;
   } catch (e) {
+    diagTick("peers:fetch", e);
   } finally {
     if (seq === peersSeq) peersRefreshing.value = false;
   }
@@ -4640,7 +4642,7 @@ function openManualSend() {
 function closeManualSend() {
   // 发送中关闭/取消: 必须中止批次，不能把整个 App 锁在弹框里。
   if (manualSending.value && manualAbortCtrl) {
-    try { manualAbortCtrl.abort(); } catch (_) {}
+    try { manualAbortCtrl.abort(); } catch (_) { diagTick("app:catch", _); }
   }
   manualSendOpen.value = false;
 }
@@ -4830,14 +4832,14 @@ function maybeAskLan() {
   if (!mobileShell || lanAskSeen || lanAskOpen.value) return;
   if (serverAddr.value && !isLocalAddr(serverAddr.value)) return;   // 非本机地址不触发局域网询问
   if (!running.value || openLanEnabled.value) return;
-  try { if (localStorage.getItem(LAN_ASK_KEY) === "1") return; } catch (e) {}
+  try { if (localStorage.getItem(LAN_ASK_KEY) === "1") return; } catch (e) { diagTick("app:catch", e); }
   lanAskSeen = true;
   lanAskOpen.value = true;
 }
 function markLanAsked() {
   if (!mobileShell) return;
   lanAskSeen = true;
-  try { localStorage.setItem(LAN_ASK_KEY, "1"); } catch (e) {}
+  try { localStorage.setItem(LAN_ASK_KEY, "1"); } catch (e) { diagTick("app:catch", e); }
   // WKWebView localStorage 可能不落盘: 同步一份 Rust pref, 重启不再重复首装询问
   saveTextPref("lan-asked", "1");
 }
@@ -4850,7 +4852,7 @@ async function acceptLanAsk() {
       syncPinState({ pinEnabled: true, pin });
       if (mobileShell) {
         accessPin.value = pin;
-        try { localStorage.setItem(LS.pin, pin); } catch (e) {}
+        try { localStorage.setItem(LS.pin, pin); } catch (e) { diagTick("app:catch", e); }
         saveTextPref("access-pin", pin);
       }
     });
@@ -4886,7 +4888,7 @@ const clipSyncEnabled = ref((() => {
 })());
 function setClipSyncEnabled(v) {
   clipSyncEnabled.value = !!v;
-  try { localStorage.setItem(CLIP_SYNC_KEY, v ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem(CLIP_SYNC_KEY, v ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
   if (isDesktop) {
     tauriInvoke("save_text_pref_cmd", { key: "clip-sync", value: v ? "1" : "0" }).catch(() => {});
   }
@@ -4938,8 +4940,7 @@ async function loadSharedClip() {
       from: typeof d.from === "string" ? d.from : "",
     };
     return sharedClip.value;
-  } catch (e) {
-  } finally {
+  } catch (e) { diagTick("app:catch", e); } finally {
     if (seq === sharedClipLoadSeq) sharedClipLoading.value = false;
   }
 }
@@ -4992,10 +4993,10 @@ function publishPastedText(text, target) {
    HTTP 局域网页面读不到时返回空串, 由调用方引导长按粘贴。 */
 async function readLocalClipboardText() {
   if (isDesktop) {
-    try { const t = await readClipboardText(); if (t) return t; } catch (_) {}
+    try { const t = await readClipboardText(); if (t) return t; } catch (_) { diagTick("app:catch", _); }
   }
   if (navigator.clipboard && window.isSecureContext) {
-    try { const t = await navigator.clipboard.readText(); if (t) return t; } catch (_) {}
+    try { const t = await navigator.clipboard.readText(); if (t) return t; } catch (_) { diagTick("app:catch", _); }
   }
   return "";
 }
@@ -5103,7 +5104,7 @@ async function sendHello() {
       // active_uploads 上报, platform 由宣告包带 —— 不再发无人消费的字段。
       body: JSON.stringify({ nickname: curNick.value })
     });
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
 }
 const unread = computed(() => chatMsgs.value.filter(m => m.id > seenChatId.value).length);
 function fmtUnread(n) { return n > 99 ? "99+" : String(n); }
@@ -5217,7 +5218,7 @@ const autoNick = ref((() => {
 try {
   nickInput.value = localStorage.getItem(LS.nick) || autoNick.value;
   if (!localStorage.getItem(LS.nickAuto)) localStorage.setItem(LS.nickAuto, autoNick.value);
-} catch (e) {}
+} catch (e) { diagTick("app:catch", e); }
 /* UA-CH 异步补型号: 用户没改过昵称时同步更新输入框与本地缓存, 改过则不动用户设置。 */
 (function refineAutoNick() {
   const apply = (model) => {
@@ -5229,7 +5230,7 @@ try {
     if (next === old) return;
     autoNick.value = next;
     if (!nickInput.value.trim() || nickInput.value === old) nickInput.value = next;
-    try { localStorage.setItem(LS.nickAuto, next); } catch (e) {}
+    try { localStorage.setItem(LS.nickAuto, next); } catch (e) { diagTick("app:catch", e); }
     saveTextPref("auto-nick", next);
   };
   // 壳内设备名最准确; 没有再退到 UA-CH / UA。
@@ -5244,12 +5245,12 @@ try {
       ua.getHighEntropyValues(["model"]).then((d) => apply(d && d.model)).catch(() => {});
       return;
     }
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
   apply(uaAndroidModel());
 })();
 function saveNick() {
   const n = clampNick(nickInput.value.trim());
-  try { localStorage.setItem(LS.nick, n); } catch (e) {}
+  try { localStorage.setItem(LS.nick, n); } catch (e) { diagTick("app:catch", e); }
   // WKWebView localStorage 可能只驻内存: 与 sender-id/PIN 一样双写 Rust pref,
   // 否则重启后自定义昵称丢失(2026-12-03 深查 P2)。
   saveTextPref("nick", n);
@@ -5627,7 +5628,7 @@ function newClientMsgId() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
       return window.crypto.randomUUID();
     }
-  } catch (_) {}
+  } catch (_) { diagTick("app:catch", _); }
   return "c-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
 }
 watch([chatInput, quoting], () => { chatDraftId = ""; }, { flush: "sync" });
@@ -5732,7 +5733,7 @@ function showToast(msg, type = "success", action = null) {
   setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id); }, action ? 4000 : TOAST_MS);
 }
 function runToastAction(t) {
-  try { t.action && t.action.fn(); } catch (e) {}
+  try { t.action && t.action.fn(); } catch (e) { diagTick("app:catch", e); }
   toasts.value = toasts.value.filter(x => x.id !== t.id);
 }
 
@@ -5819,7 +5820,7 @@ function closeWs(applyMode = true) {
     const w = ws;
     ws = null;
     w.onopen = w.onmessage = w.onclose = w.onerror = null;
-    try { w.close(); } catch (_) {}
+    try { w.close(); } catch (_) { diagTick("app:catch", _); }
   }
   wsUrl_ = null;
   if (applyMode) applyWsMode();
@@ -5890,7 +5891,7 @@ function connectWs() {
     else if (ev.type === "status:up" || ev.type === "status:down") refreshStatus();
   };
   ws.onclose = () => { ws = null; wsUrl_ = null; applyWsMode(); scheduleWsRetry(); };
-  ws.onerror = () => { try { ws && ws.close(); } catch (_) {} };
+  ws.onerror = () => { try { ws && ws.close(); } catch (_) { diagTick("app:catch", _); } };
 }
 // WS 在线时停掉聊天/列表轮询(省电省请求); 断开时恢复轮询兜底
 let wsLiveState = null;   // null = 尚未初始化; 只有状态真正翻转才重排计时器
@@ -5936,7 +5937,7 @@ async function syncPetVisibility() {
     // 隐藏→显示且上次停在展开态: 先收回圆点 —— 指针并不在窗内, 不会自己触发 leave 收起
     try {
       if (!(await win.isVisible()) && qrPetExpanded.value) await setPetExpanded(false);
-    } catch (e) {}
+    } catch (e) { diagTick("app:catch", e); }
     // 等首次落位完成再显: Rust 建窗时落在主屏默认位, 先 show 会从主屏闪一下
     // 再跳到记忆屏(扩展屏场景尤其明显)。petPlaced 有 2.5s 兜底, 不会永远不显示。
     if (petPlaced) await petPlaced;
@@ -6064,16 +6065,16 @@ onMounted(() => {
             petUploading.value = false;
           }
         });
-      } catch (e) {}
+      } catch (e) { diagTick("app:catch", e); }
       try {
         petProgressUnlisten = await listen("pet-upload-progress", (ev) => {
           const d = ev.payload || {};
           if (Number.isFinite(d.pct)) petUploadPct.value = Math.max(0, Math.min(99, Math.round(d.pct)));
         });
-      } catch (e) {}
+      } catch (e) { diagTick("app:catch", e); }
       try {
         petCopyUnlisten = await listen("pet-address-copied", () => showPetCopyHint());
-      } catch (e) {}
+      } catch (e) { diagTick("app:catch", e); }
     })();
   }
   if (!isQrPetWindow) {
@@ -6082,7 +6083,7 @@ onMounted(() => {
         const d = ev.payload || {};
         if (d.message) showToast(d.message, d.type === "error" ? "error" : "success");
       }).then((un) => { if (setupDisposed) un(); else appToastUnlisten = un; }).catch(() => {});
-    } catch (e) {}
+    } catch (e) { diagTick("app:catch", e); }
   }
   if (PREVIEW_MOBILE) {
     const tab = _previewQ.get("tab");
@@ -6101,7 +6102,7 @@ onMounted(() => {
   // (mounted 时 DOM 已插入, show 后下一帧即绘制; webview 加载本不依赖 show)。
   // pet 窗有自己的 petPlaced 门控; 自启动 --hidden 模式 Rust 侧不监听, 收到也无害。
   if (isDesktop && !isQrPetWindow) {
-    try { emit("main://ready").catch(() => {}); } catch (e) {}
+    try { emit("main://ready").catch(() => {}); } catch (e) { diagTick("app:catch", e); }
   }
   document.addEventListener("paste", onPaste);
   document.addEventListener("contextmenu", onContextMenu);
@@ -6303,7 +6304,7 @@ onMounted(() => {
   if (!isQrPetWindow) {
     const onSwUpdate = () => showToast("界面已更新，刷新后生效", "success", {
       label: "刷新",
-      fn: () => { try { location.reload(); } catch (e) {} },
+      fn: () => { try { location.reload(); } catch (e) { diagTick("app:catch", e); } },
     });
     window.addEventListener("ccflash:sw-update", onSwUpdate);
     onMountedCleanup(() => window.removeEventListener("ccflash:sw-update", onSwUpdate));
@@ -6334,7 +6335,7 @@ onMounted(() => {
           // 系统剪贴板同步开关: WKWebView localStorage 可能不落盘, 以 Rust pref 为准
           const rc = await tauriInvoke("load_text_pref_cmd", { key: "clip-sync" });
           if (rc?.ok && (rc.value === "0" || rc.value === "1")) clipSyncEnabled.value = rc.value === "1";
-        } catch (e) {}
+        } catch (e) { diagTick("app:catch", e); }
         initMobileLocal();
       })();
     }
@@ -6354,7 +6355,7 @@ onMounted(() => {
           qrFloatEnabled.value = r.value === "1";
           try { localStorage.setItem("wft-qr-float-enabled", r.value); } catch (err) {}
         }
-      } catch (e) {}
+      } catch (e) { diagTick("app:catch", e); }
       if (isQrPetWindow) { petPrefsReady = true; syncPetVisibility(); }
     })();
     // 昵称/自动昵称与 sender-id 同样是"WKWebView localStorage 可能不落盘"的配置:
@@ -6371,7 +6372,7 @@ onMounted(() => {
             autoNick.value = a.value;
             if (!localStorage.getItem(LS.nick) && !nickInput.value.trim()) nickInput.value = a.value;
           }
-        } catch (e) {}
+        } catch (e) { diagTick("app:catch", e); }
       })();
     }
     // Pet 窗: 恢复吸附记忆(无记忆=默认屏幕左侧中部) + 监听移窗做最近边吸附。
@@ -6450,7 +6451,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   setupDisposed = true;
-  for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) {} }
+  for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
   // onMounted 注册的右键/收起/滚动/尺寸监听必须成对移除, 否则热重载会叠加
@@ -6473,10 +6474,10 @@ onUnmounted(() => {
   clearTimeout(filesThrottleTimer);
   document.body.style.overflow = "";
   // Intro 自己负责 stopIntroSpy; App 这里没有该函数(旧调用会抛错并中断后续清理)
-  try { petDragUnlisten?.(); } catch (e) {}
-  try { petProgressUnlisten?.(); } catch (e) {}
-  try { petCopyUnlisten?.(); } catch (e) {}
-  try { appToastUnlisten?.(); } catch (e) {}
+  try { petDragUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
+  try { petProgressUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
+  try { petCopyUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
+  try { appToastUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
   clearTimeout(petCopiedTimer);
   clearTimeout(petUploadTimer);
   closeWs(false);
@@ -6518,7 +6519,7 @@ async function refreshLogs() {
     if (seq !== logsSeq) return;
     logs.value = d.logs || [];
     if (stick) nextTick(() => { const b = logsBox.value; if (b) b.scrollTop = b.scrollHeight; });
-  } catch (e) {}
+  } catch (e) { diagTick("app:catch", e); }
 }
 /* 切入服务中心立即补一拉, 不等下一个 2s 轮询(期间日志可能已滚动很多条) */
 watch(() => view.value, (v) => { if (v === "service" && isRealDesktop) refreshLogs(); });
@@ -6543,6 +6544,19 @@ function lvlName(l) {
 }
 
 async function clearLogs() {
+
+function showDiagCounts() {
+  const snap = diagSnapshot();
+  const keys = Object.keys(snap);
+  if (!keys.length) {
+    showToast("暂无打点。写入 localStorage wft-diag=1 后开启记录", "success");
+    return;
+  }
+  const top = keys.sort((a, b) => snap[b].count - snap[a].count).slice(0, 5)
+    .map((k) => `${k}×${snap[k].count}${snap[k].last ? "：" + snap[k].last : ""}`).join("\n");
+  showToast(`前端诊断计数（前 5 / ${keys.length}）\n${top}`, "success", { ms: 4200 });
+}
+
   try {
     if (isDesktop) await tauriInvoke("control_clear_logs_cmd");
     else await apiFetch(apiBase.value + API.logsClear, { method: "POST" });
@@ -6610,7 +6624,7 @@ const showUpdate = ref(false);
 const updateInfo = ref(null);      // { latest, notes, url }
 const checkingUpdate = ref(false);
 function markChecked() {
-  try { localStorage.setItem(LS.updateCheck, String(Date.now())); } catch (e) {}
+  try { localStorage.setItem(LS.updateCheck, String(Date.now())); } catch (e) { diagTick("app:catch", e); }
 }
 function lastCheckedAt() {
   try { return Number(localStorage.getItem(LS.updateCheck)) || 0; } catch (e) { return 0; }
@@ -6717,7 +6731,7 @@ async function refreshStatus() {
         // 公网来源且电脑端未开访问令牌: 服务其实可达, 但拒绝下发状态。
         // 不计失联(否则无信号遮罩盖住真实原因), 把服务端文案提示一次, 避免每轮刷屏。
         let msg = "";
-        try { const b = await resp.json(); msg = (b && b.error) || ""; } catch (_) {}
+        try { const b = await resp.json(); msg = (b && b.error) || ""; } catch (_) { diagTick("app:catch", _); }
         statusFail = 0;
         offline.value = false;
         if (lastForbiddenMsg !== msg) {
@@ -7569,6 +7583,8 @@ async function refreshStatus() {
                     @click="exportLogs">{{ exportingLogs ? "导出中…" : "导出日志" }}</button>
             <button class="btn btn-ghost" style="height:28px" title="清空服务日志显示（不影响服务运行）"
                     @click="clearLogs">清空日志</button>
+            <button class="btn btn-ghost" style="height:28px" title="前端静默失败打点计数（localStorage wft-diag=1 开启记录）"
+                    @click="showDiagCounts">诊断计数</button>
           </div>
           <div class="svc-box" style="flex:1;display:flex;flex-direction:column;margin-bottom:0;min-height:0">
             <div class="logs" ref="logsBox" style="flex:1;height:auto">
