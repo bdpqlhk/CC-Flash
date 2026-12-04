@@ -3782,11 +3782,9 @@ const MOBILE_TIMELINE_MAX = 140;
    可见内容不会因新消息到达而跳动; 回到底部后才重新收敛到最近 140 条。
    顶部提供「加载更早」按钮, 不静默丢历史。 */
 const timelineStart = ref(0);
-const visibleTimeline = computed(() => {
-  const arr = timelineItems.value;
-  if (!isNarrow.value) return arr;
-  return arr.slice(timelineStart.value);
-});
+// 窗口化全端生效(2026-12-04 审查 P2-15): 桌面端此前渲染全量(最坏 ~500 重组件子树),
+// 低配 WebView 滚动/轮询 diff 掉帧; 桌面与移动统一用「最近 140 条 + 加载更早」。
+const visibleTimeline = computed(() => timelineItems.value.slice(timelineStart.value));
 function loadEarlierTimeline() {
   const el = chatBox.value;
   const before = el ? el.scrollHeight : 0;
@@ -6095,8 +6093,7 @@ onMounted(() => {
   }
   // 移动端时间线窗口起点: 必须在挂载后注册 —— setup 阶段 watch 会立即求值
   // timelineItems, 而 chatMsgs/clearedTs 在后面才定义(TDZ 会导致整页白屏)。
-  watch([timelineItems, atBottom, isNarrow], () => {
-    if (!isNarrow.value) { timelineStart.value = 0; return; }
+  watch([timelineItems, atBottom], () => {
     const maxStart = Math.max(0, timelineItems.value.length - MOBILE_TIMELINE_MAX);
     if (atBottom.value || timelineStart.value > maxStart) timelineStart.value = maxStart;
   }, { immediate: true });
