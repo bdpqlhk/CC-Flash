@@ -51,6 +51,8 @@ jobs:
 
       - name: 前端纯函数单测
         run: node --test src/*.test.js
+      - name: 文档一致性校验(版本/下线特性/历史数字)
+        run: bash scripts/check-docs.sh
 
   # PR 平台门禁: Linux 通过不代表 Windows/macOS 能编译。Windows 的 PE 版本资源、
   # macOS 的 Info.plist/窗口能力、平台 cfg 分支只在 release tag 才暴露会让发版卡住。

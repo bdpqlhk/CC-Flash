@@ -140,6 +140,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
       - name: 前端纯函数单测
         run: node --test src/*.test.js
+      - name: 文档一致性校验(版本/下线特性/历史数字)
+        run: bash scripts/check-docs.sh
 
   desktop:
     needs: [prepare, test]

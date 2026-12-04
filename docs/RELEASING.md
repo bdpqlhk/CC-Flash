@@ -22,7 +22,7 @@ bash scripts/release.sh 1.3.2 "本次变更摘要"
 脚本会构建/校验/推送 tag，触发 `.github/workflows/release.yml`。网络异常时可使用项目兜底：
 
 ```bash
-bash scripts/api-push.sh <tag> <asset...>
+bash scripts/api-push.sh <标签名>
 ```
 
 ## 3. CI 产物
