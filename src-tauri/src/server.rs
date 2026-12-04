@@ -4652,7 +4652,7 @@ fn file_op_lock() -> &'static tokio::sync::Mutex<()> {
 /// 不覆盖语义仍由 hardlink/rename_exclusive 的原子性兜底。
 const FILE_DIR_SHARDS: usize = 16;
 fn file_dir_lock(dir: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
-    use std::hash::{BuildHasher, Hasher};
+    use std::hash::Hasher;
     static SHARDS: OnceLock<[tokio::sync::Mutex<()>; FILE_DIR_SHARDS]> = OnceLock::new();
     let shards = SHARDS.get_or_init(|| {
         std::array::from_fn(|_| tokio::sync::Mutex::new(()))
