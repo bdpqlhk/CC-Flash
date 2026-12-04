@@ -78,6 +78,7 @@ fn write_text_atomic(path: &std::path::Path, value: &str) -> std::io::Result<()>
 }
 
 mod config;
+pub(crate) mod logs;
 mod server;
 
 /// Windows 下载落盘文件名消毒: 保留设备名/盘符/尾点空格/控制字符都会导致

@@ -36,6 +36,7 @@ src/
   ...
 src-tauri/
   src/server.rs        # HTTP/WS/UDP、上传下载、聊天、PIN、发现、诊断
+  src/logs.rs          # 日志子系统(warn/普通双 FIFO 环、写入家族、来源限流、清空)
   src/config.rs        # 服务端常量（与 config.js 成对）
   src/lib.rs           # Tauri 装配、托盘、窗口、命令注册
   assets/              # 内嵌 favicon 等
