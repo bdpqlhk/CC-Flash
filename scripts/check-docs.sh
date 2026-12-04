@@ -46,4 +46,20 @@ while [ "$i" -lt "${#FORBIDDEN[@]}" ]; do
 done
 [ "$hit" = 0 ] || exit 1
 
+# 3) 双源常量断言(2026-12-04, 审计 P2-12): config.rs 与 config.js 同名数值常量必须一致
+#    (PORT/轮询间隔此前仅靠注释手工同步, 漂移表现为轮询路径误记日志/端口发现失败)
+CONST_PAIRS="DEFAULT_PORT POLL_CHAT_MS POLL_FILES_MS POLL_STATUS_MS POLL_LOGS_MS"
+for name in $CONST_PAIRS; do
+  rv=$(grep -oE "pub const $name: u[0-9]+ = [0-9]+" src-tauri/src/config.rs | grep -oE "[0-9]+$" || true)
+  jv=$(grep -oE "export const $name = [0-9]+" src/config.js | grep -oE "[0-9]+$" || true)
+  if [ -z "$rv" ] || [ -z "$jv" ]; then
+    echo "✘ 常量 $name 在 config.rs/config.js 缺一侧(rv=$rv js=$jv)" >&2
+    exit 1
+  fi
+  if [ "$rv" != "$jv" ]; then
+    echo "✘ 常量 $name 双源漂移: config.rs=$rv vs config.js=$jv" >&2
+    exit 1
+  fi
+done
+
 echo "✔ 文档一致性校验通过(版本=$LATEST_TAG)"
