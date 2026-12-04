@@ -2881,17 +2881,52 @@ impl LogEntry {
     }
 }
 
-fn req_log() -> &'static Mutex<VecDeque<LogEntry>> {
-    static LOGS: OnceLock<Mutex<VecDeque<LogEntry>>> = OnceLock::new();
-    LOGS.get_or_init(|| Mutex::new(VecDeque::new()))
+/// 日志环: warn(安全/审计事件)与普通(info/ok/err)分开两条 FIFO ——
+/// ① 淘汰都是 O(1) pop_front, 不再有 VecDeque::remove 的 O(n) 移位;
+/// ② warn 预留区由 WARN_CAP 独立保证, 普通日志刷满也挤不掉安全事件;
+/// ③ 读取用 snapshot() 按 ts 归并, 消费方(日志面板/诊断包)格式不变。
+/// (2026-12-04 审查 P1: 旧单队列实现是全部请求的串行点, 且淘汰在线性扫描)
+#[derive(Default)]
+struct LogQ {
+    warn: VecDeque<LogEntry>,
+    routine: VecDeque<LogEntry>,
+}
+
+const WARN_CAP: usize = 200;
+const ROUTINE_CAP: usize = REQ_LOG_MAX.saturating_sub(WARN_CAP);
+
+impl LogQ {
+    fn push(&mut self, level: &str, entry: LogEntry) {
+        if level == "warn" {
+            self.warn.push_back(entry);
+            while self.warn.len() > WARN_CAP {
+                self.warn.pop_front();
+            }
+        } else {
+            self.routine.push_back(entry);
+            while self.routine.len() > ROUTINE_CAP {
+                self.routine.pop_front();
+            }
+        }
+    }
+
+    /// 按 ts 归并双队列(各自时间单调), 供日志面板/诊断包消费
+    fn snapshot(&self) -> Vec<LogEntry> {
+        let mut out = Vec::with_capacity(self.warn.len() + self.routine.len());
+        out.extend(self.warn.iter().cloned());
+        out.extend(self.routine.iter().cloned());
+        out.sort_by(|a, b| a.ts.cmp(&b.ts));
+        out
+    }
+}
+
+fn req_log() -> &'static Mutex<LogQ> {
+    static LOGS: OnceLock<Mutex<LogQ>> = OnceLock::new();
+    LOGS.get_or_init(|| Mutex::new(LogQ::default()))
 }
 
 /// track_caller 链式透传: push_log_* 又是 track_caller, Location::caller()
 /// 拿到的是**最原始调用点**的 文件名:行号
-/// 环形日志里非 warn 条目数: push_log_lvl 入队/淘汰时增减, clear_logs 清零。
-/// 旧实现每次入队都在全局锁内做两次 O(2000) 线性扫描(审查 P3), 高频日志下放大锁竞争。
-static ROUTINE_LOG_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 #[track_caller]
 fn push_log_lvl(level: &str, line: String) {
     let at = std::panic::Location::caller();
@@ -2903,36 +2938,16 @@ fn push_log_lvl(level: &str, line: String) {
         .chars()
         .take(LOG_LINE_MAX)
         .collect();
-    let mut q = req_log().lock().unwrap_or_else(|e| e.into_inner());
-    // 给 warn 预留 200 条: 任意设备可循环上传/下载/制造失败把普通日志刷满,
-    // 预留区保证 PIN 锁定等安全事件不会被挤出环形队列(审计防洪水)。
-    const WARN_RESERVE: usize = 200;
     let entry = LogEntry {
         ts: now_ts(),
         level: level.to_string(),
         loc: format!("{file}:{}", at.line()),
         msg: clean,
     };
-    if level != "warn" {
-        let routine = ROUTINE_LOG_COUNT.load(Ordering::Relaxed);
-        if routine >= REQ_LOG_MAX.saturating_sub(WARN_RESERVE) {
-            // 淘汰最早的一条普通日志(warn 预留区不受影响): 顺序扫描到首个非 warn 即停
-            if let Some(pos) = q.iter().position(|e| e.level != "warn") {
-                q.remove(pos);
-                ROUTINE_LOG_COUNT.fetch_sub(1, Ordering::Relaxed);
-            }
-        }
-        ROUTINE_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
-    }
-    q.push_back(entry);
-    while q.len() > REQ_LOG_MAX {
-        // 普通日志先淘汰; 只有全是 warn 时才动 warn
-        if let Some(pos) = q.iter().position(|e| e.level != "warn") {
-            q.remove(pos);
-        } else {
-            q.pop_front();
-        }
-    }
+    req_log()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(level, entry);   // 锁内仅 push/pop_front, O(1)
 }
 
 #[track_caller]
@@ -8035,9 +8050,12 @@ fn redact_diagnostic_message(msg: &str, share: &Path) -> String {
 }
 
 fn diagnostics_logs(share: &Path) -> String {
-    let q = req_log().lock().unwrap_or_else(|e| e.into_inner());
+    let entries = req_log()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot();
     let mut out = String::new();
-    for e in q.iter() {
+    for e in entries {
         out.push_str(&format!(
             "{} [{}] {} - {}\n",
             e.ts,
@@ -9673,14 +9691,17 @@ async fn ctrl_stop() -> Response {
 }
 
 async fn ctrl_logs() -> Response {
-    let q = req_log().lock().unwrap_or_else(|e| e.into_inner());
-    Json(serde_json::json!({ "logs": q.iter().cloned().collect::<Vec<_>>() })).into_response()
+    let logs = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+    Json(serde_json::json!({ "logs": logs })).into_response()
 }
 
 /// 清空服务日志(保留一条标记, 便于确认清空动作已生效)。
 pub fn clear_logs() {
-    req_log().lock().unwrap_or_else(|e| e.into_inner()).clear();
-    ROUTINE_LOG_COUNT.store(0, Ordering::Relaxed);
+    {
+        let mut q = req_log().lock().unwrap_or_else(|e| e.into_inner());
+        q.warn.clear();
+        q.routine.clear();
+    }
     push_log("日志已清空".into());
 }
 
@@ -10751,7 +10772,7 @@ mod tests {
 
     /// 服务是全局单例(running_slot): 两个 e2e 并行跑会互相关掉对方的服务,
     /// 用串行锁保证同一时刻只有一个测试在操作服务
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// 共享目录里的符号链接不能被递归进列表（否则可列出/遍历界外目录，甚至成环）。
     #[cfg(unix)]
@@ -12700,5 +12721,50 @@ mod meta_evict_tests {
         evict_oldest_meta(&mut m, 1);
         assert_eq!(m.len(), 1);
         assert!(m.contains_key("e"));
+    }
+}
+
+#[cfg(test)]
+mod log_ring_tests {
+    use super::*;
+
+    #[test]
+    fn log_ring_keeps_warn_reserve_and_merges_in_ts_order() {
+        let _g = tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_logs();
+        // 普通日志刷满 ROUTINE_CAP: 最早的 info 被淘汰, 但 warn 全保留
+        for i in 0..(ROUTINE_CAP + 50) {
+            push_log_lvl("info", format!("filler {i}"));
+        }
+        push_log_warn("安全事件: PIN 锁定".into());
+        let snap = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        let warns: Vec<&LogEntry> = snap.iter().filter(|e| e.level == "warn").collect();
+        assert!(warns.iter().any(|w| w.msg.contains("PIN 锁定")), "warn 预留区被普通日志挤占");
+        assert!(snap.iter().filter(|e| e.level != "warn").count() <= ROUTINE_CAP);
+        // 归并输出按 ts 单调(容许并列)
+        for w in snap.windows(2) {
+            assert!(w[0].ts <= w[1].ts, "snapshot 顺序错乱: {} > {}", w[0].ts, w[1].ts);
+        }
+        clear_logs();
+    }
+
+    #[test]
+    fn log_ring_warn_cap_bounded_and_clear_empties_both() {
+        let _g = tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_logs();
+        for i in 0..(WARN_CAP + 30) {
+            push_log_lvl("warn", format!("w {i}"));
+        }
+        push_log_lvl("info", "info-only".into());
+        let q = req_log().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(q.warn.len() <= WARN_CAP, "warn 超上限: {}", q.warn.len());
+        // 并行测试可能往共享环写别的条目: 只断言我们的 info 在场, 不断言精确长度
+        assert!(q.routine.iter().any(|e| e.msg == "info-only"));
+        drop(q);
+        clear_logs();
+        let snap = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        // clear 已清双队列(自身补一条标记); 并行噪声条目不做精确计数
+        assert!(snap.iter().any(|e| e.msg.contains("日志已清空")));
+        assert!(snap.iter().all(|e| !e.msg.contains("info-only")));
     }
 }
