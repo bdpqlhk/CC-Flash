@@ -1,0 +1,527 @@
+.tx-room-title h2 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tx-room-title p { margin: 2px 0 0; font-size: 12.5px; line-height: 1.2; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tx-acts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.tx-hbtn {
+    height: 30px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--card-border);
+    background: var(--card); color: var(--text2); display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; cursor: pointer; position: relative; transition: var(--transition);
+}
+
+.tx-hbtn:hover { background: var(--accent-bg); color: var(--accent-text); border-color: var(--accent); }
+/* 窄窗/手机头部的设备入口: 与共享文件同一行, 只显示图标 + 「设备」。
+   图标换成环形分段+实心圆心, 尺寸/内边距收紧, 不再抢聊天标题的空间。 */
+.tx-hbtn.tx-dev-btn { height: 24px; min-height: 24px; padding: 0 5px; gap: 2px; font-size: 11.5px; line-height: 1; border-radius: 7px; background: transparent; border-color: color-mix(in srgb, var(--accent) 30%, var(--card-border)); color: var(--accent-text); font-weight: 700; }
+.tx-hbtn.tx-dev-btn.on { background: var(--accent-bg); border-color: var(--accent); }
+.tx-hbtn.tx-dev-btn svg { flex: 0 0 auto; }
+/* 设备数量: 跟在「设备」文案后的紧凑计数, 0 台时模板不渲染。
+   用中性底色 + text2: 亮色模式下 accent-text 在浅底上对比不足;
+   与头部既有计数徽标(.tx-hbtn b)保持同一套视觉。 */
+.tx-dev-count {
+    font: 700 10px/1 var(--mono);
+    font-variant-numeric: tabular-nums;
+    padding: 2px 5px;
+    border-radius: 8px;
+    background: var(--bg2);
+    color: var(--text2);
+}
+.tx-dev-ico { color: var(--accent); filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--accent) 45%, transparent)); }
+.tx-hbtn.tx-dev-btn.on .tx-dev-ico, .tx-rail-open .tx-dev-ico { color: var(--accent-text); }
+/* 窄窗/手机头部: 设备入口靠左，共享文件/更多/头像靠右 */
+.tx-hbtn.tx-dev-btn-left { margin-right: 7px; flex-shrink: 0; }
+@media (max-width: 980px) {
+    .tx-hbtn.tx-dev-btn { height: 24px; min-height: 24px; padding: 0 5px; gap: 2px; font-size: 11.5px; }
+}
+
+.tx-hbtn b { font-size: 10px; font-family: "SF Mono", Menlo, Consolas, monospace; background: var(--bg2); color: var(--text2); border-radius: 8px; padding: 2px 5px; }
+
+/* 桌面端首次使用: 文件夹按钮呼吸提示 + 指向按钮的气泡卡片(不自动收起) */
+.tx-hbtn.hint-pulse { border-color: var(--accent); color: var(--accent-text); animation: hintPulse 1.9s ease-in-out infinite; }
+
+@keyframes hintPulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+    50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 20%, transparent); }
+}
+
+.tx-hint-card {
+    position: absolute; top: calc(100% + 10px); right: 0; z-index: 40; width: 252px;
+    padding: 12px 13px 11px; border-radius: 12px; background: var(--panel);
+    border: 1px solid var(--card-border); box-shadow: var(--shadow-lg);
+    text-align: left; cursor: default; animation: hintPop .2s ease;
+}
+
+.tx-hint-card::before {
+    content: ""; position: absolute; top: -5px; right: 14px; width: 9px; height: 9px;
+    background: var(--panel); border-left: 1px solid var(--card-border);
+    border-top: 1px solid var(--card-border); transform: rotate(45deg);
+}
+
+.tx-file-entry { position: relative; display: flex; align-items: center; }
+.tx-hint-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text); margin-bottom: 5px; }
+.tx-hint-x { margin-left: auto; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--text3); cursor: pointer; }
+.tx-hint-x:hover { background: rgba(255,255,255,0.06); color: var(--text); }
+
+.tx-hint-ico { width: 22px; height: 22px; border-radius: 6px; background: var(--accent-bg); display: grid; place-items: center; color: var(--accent-text); }
+
+.tx-hint-card p { font-size: 11.5px; line-height: 1.6; color: var(--text2); margin: 0; }
+
+.tx-hint-acts { display: flex; justify-content: flex-end; margin-top: 9px; }
+
+.tx-hint-ok { border: none; background: var(--accent); color: var(--on-accent); font-size: 11.5px; font-weight: 600; padding: 5px 11px; border-radius: 6px; cursor: pointer; }
+
+.tx-hint-ok:hover { filter: brightness(1.05); }
+
+@keyframes hintPop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 980px) {
+
+    .tx-hint-card { width: min(238px, calc(100vw - 28px)); }
+}
+
+.tx-hbtn.icon { width: 30px; padding: 0; justify-content: center; font-size: 14px; }
+
+.tx-me {
+    width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+    background: var(--accent-bg); border: 1px solid var(--card-border);
+    display: grid; place-items: center; font-size: 16px; cursor: pointer;
+}
+
+.tx-me:hover { border-color: var(--accent); }
+
+.tx-more {
+    position: absolute; right: 12px; top: 52px; width: 178px; z-index: 60;
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 11px;
+    box-shadow: var(--shadow-lg); padding: 5px; display: flex; flex-direction: column;
+}
+
+.tx-more button {
+    border: none; background: none; color: var(--text); text-align: left;
+    font-size: 12.5px; padding: 8px 10px; border-radius: 6px; cursor: pointer;
+}
+
+.tx-more button:hover { background: var(--accent-bg); color: var(--accent-text); }
+
+.tx-menu-backdrop { position: fixed; inset: 0; z-index: 15; }
+
+
+/* 时间线 */
+.tx-list {
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+    padding: 14px 18px 8px; position: relative;
+}
+
+.tx-date { text-align: center; font-size: 11px; color: var(--text3); margin: 2px 0 14px; }
+
+.tx-msg { display: flex; gap: 8px; margin: 11px 0; align-items: flex-start; }
+
+.tx-msg .tx-ava, .tx-file .tx-ava {
+    width: 32px; height: 32px; border-radius: 7px; flex-shrink: 0;
+    background: var(--bg2); border: 1px solid var(--card-border);
+    display: grid; place-items: center; font-size: 17px; line-height: 1;
+}
+
+.tx-msg.out { flex-direction: row-reverse; }
+
+.tx-msg.out .tx-ava { order: -1; }
+
+/* 气泡宽度跟内容走: 默认 stretch 会被下方"时间+图标"行撑宽, 短消息出现大片空白 */
+.tx-col { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: min(72%, 560px); }
+
+/* row-reverse 已把整行靠右; 这里不能再 margin-left:auto, 否则底行会被推到聊天区最左 */
+.tx-msg.out .tx-col { align-items: flex-end; }
+
+.tx-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; margin: 0 0 3px 2px; }
+
+.tx-name .nm { color: var(--text2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tx-name .tm { color: var(--text3); font-size: 11px; font-family: "SF Mono", Menlo, Consolas, monospace; white-space: nowrap; flex-shrink: 0; }
+
+.tx-msg.out .tx-name, .tx-file.out .tx-name { flex-direction: row-reverse; margin: 0 2px 3px 0; }
+
+/* 聊天气泡统一浅底黑字: 深色主题下也保证正文可读, 发送方用强调色浅色调区分 */
+.tx-bubble {
+    background: #fff; border: 1px solid rgba(0,0,0,0.08);
+    border-radius: 4px 10px 10px 10px; padding: 9px 12px;
+    font-size: 13.5px; line-height: 1.6; color: #111;
+    overflow-wrap: anywhere; box-shadow: var(--shadow); max-width: 100%; min-width: 0;
+    /* 20 万字符单条消息若不限高, 气泡可达 40 万像素、页面不可用;
+       限高后在气泡内滚动, 短消息不受影响 */
+    max-height: 60vh; overflow-y: auto; overscroll-behavior: contain;
+}
+
+.tx-msg.out .tx-bubble {
+    background: color-mix(in srgb, var(--accent) 16%, #fff);
+    border-color: rgba(0,0,0,0.06); color: #111;
+    border-radius: 10px 4px 10px 10px;
+}
+
+.tx-bubble .chat-link { color: #1668c9; }
+
+.tx-msg.out .tx-bubble .chat-link { color: #0d5aa7; }
+
+.tx-bubble .chat-code { background: rgba(0,0,0,.05); border: 1px solid rgba(0,0,0,.08); border-radius: 6px; padding: 7px 9px; margin: 4px 0; overflow-x: auto; color: inherit; }
+
+.tx-msg.out .tx-bubble .chat-code { background: rgba(0,0,0,.06); border-color: rgba(0,0,0,.08); }
+
+.tx-bubble code.chat-inline { background: rgba(0,0,0,.06); border-radius: 4px; padding: 1px 4px; color: inherit; }
+
+.tx-msg.out .tx-bubble code.chat-inline { background: rgba(0,0,0,.06); }
+
+/* 桌面壳气泡跟随主题皮肤(color-mix 不支持时回退到主题卡片/强调浅底):
+   接收方用卡片面, 发送方轻染强调色; 文字/链接/代码块同步换主题变量,
+   避免深色主题下"白底黑字气泡"割裂, 也避免深底配固定深色文字 */
+/* 桌面壳气泡跟随主题皮肤(color-mix 不支持时回退到主题卡片/强调浅底):
+   接收方用卡片面, 发送方轻染强调色; 文字/链接/代码块同步换主题变量,
+   避免深色主题下"白底黑字气泡"割裂, 也避免深底配固定深色文字 */
+.shell.real-desktop .tx-bubble {
+    background: var(--card); border-color: var(--card-border); color: var(--text);
+}
+
+.shell.real-desktop .tx-msg.out .tx-bubble {
+    background: var(--accent-bg);
+    background: color-mix(in srgb, var(--accent) 15%, var(--card));
+    border-color: color-mix(in srgb, var(--accent) 24%, var(--card-border));
+    color: var(--text);
+}
+
+.shell.real-desktop .tx-bubble .chat-link { color: var(--accent-text); }
+
+.shell.real-desktop .tx-msg.out .tx-bubble .chat-link { color: var(--accent-text); }
+
+.shell.real-desktop .tx-bubble .chat-code,
+.shell.real-desktop .tx-msg.out .tx-bubble .chat-code {
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+    border-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.shell.real-desktop .tx-bubble code.chat-inline,
+.shell.real-desktop .tx-msg.out .tx-bubble code.chat-inline {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* 气泡下方一行: 时间靠头像侧, 三个操作图标靠另一侧(微信式) */
+.tx-foot { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
+
+.tx-msg.out .tx-foot { flex-direction: row-reverse; }
+
+/* 气泡引用块: 与正文同处 v-html, 左侧竖线 + 单行省略 */
+.tx-quote { border-left: 2px solid currentColor; opacity: .75; padding: 1px 0 1px 8px; margin-bottom: 6px; font-size: 11.5px; line-height: 1.45; max-width: 100%; overflow: hidden; }
+
+.tx-quote b { display: block; font-size: 10.5px; font-weight: 600; margin-bottom: 1px; }
+
+.tx-quote span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* 气泡内 Markdown 块级元素: 标题/列表/引用/分割线/段落 */
+.tx-bubble .chat-p { margin: 0; }
+
+.tx-bubble > :first-child { margin-top: 0; }
+
+.tx-bubble .chat-p + .chat-p { margin-top: 6px; }
+
+.tx-bubble .chat-h1, .tx-bubble .chat-h2, .tx-bubble .chat-h3,
+.tx-bubble .chat-h4, .tx-bubble .chat-h5, .tx-bubble .chat-h6 {
+    font-weight: 700; line-height: 1.35; margin: 8px 0 4px;
+}
+
+.tx-bubble .chat-h1 { font-size: 1.35em; }
+
+.tx-bubble .chat-h2 { font-size: 1.22em; }
+
+.tx-bubble .chat-h3 { font-size: 1.1em; }
+
+.tx-bubble .chat-h4, .tx-bubble .chat-h5, .tx-bubble .chat-h6 { font-size: 1em; }
+
+.tx-bubble .chat-list { margin: 4px 0; padding-left: 20px; }
+
+.tx-bubble .chat-list li { margin: 2px 0; }
+
+.tx-bubble .chat-md-quote { margin: 5px 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--accent); opacity: .85; }
+
+.tx-bubble .chat-hr { border: none; border-top: 1px solid var(--card-border); margin: 8px 0; }
+
+/* 消息操作: 桌面端悬停出现, 浏览器/触屏点击气泡出现(active);
+   线性图标 + 26px 热区, 图标之间留 4px, 比文字按钮更好点按 */
+/* opacity:0 的按钮仍可点击 —— 触屏上会误触隐藏的复制/引用/删除, 必须同时禁用命中 */
+/* 消息操作: 桌面端悬停出现, 浏览器/触屏点击气泡出现(active);
+   线性图标 + 26px 热区, 图标之间留 4px, 比文字按钮更好点按 */
+/* opacity:0 的按钮仍可点击 —— 触屏上会误触隐藏的复制/引用/删除, 必须同时禁用命中 */
+.tx-msg-acts { display: flex; gap: 0; flex-shrink: 0; opacity: 0; pointer-events: none; transition: opacity .15s; }
+
+/* 发送方(自己)镜像: 复制·引用·删除; 接收方(他人): 删除·引用·复制 */
+.tx-msg.out .tx-msg-acts { flex-direction: row-reverse; }
+
+.tx-msg:hover .tx-msg-acts, .tx-msg.active .tx-msg-acts, .tx-msg:focus-within .tx-msg-acts { opacity: 1; pointer-events: auto; }
+
+.tx-msg-acts button {
+    width: 24px; height: 26px; padding: 0; border: none; background: none; color: var(--text2);
+    border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s, color .15s;
+}
+
+.tx-msg-acts button:hover { background: var(--accent-bg); color: var(--accent-text); }
+
+.tx-msg-acts button.danger:hover { background: var(--danger-bg); color: var(--danger); }
+.tx-msg-acts button.copied { background: var(--success-bg); color: var(--success); }
+
+/* 引用输入条: 紧贴输入区上沿, 与 composer 共用 panel 背景 */
+.tx-quoting {
+    flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+    padding: 8px 13px; background: var(--panel);
+    border-top: 1px solid var(--card-border); font-size: 11.5px; color: var(--text2);
+}
+
+.tx-quoting-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tx-quoting button { border: none; background: none; color: var(--text3); cursor: pointer; font-size: 13px; padding: 0 2px; }
+
+.tx-quoting button:hover { color: var(--danger); }
+
+.tx-composer.has-quote { border-top: none; }
+
+
+/* 文件卡片 */
+.tx-file { display: flex; gap: 8px; margin: 11px 0; align-items: flex-start; }
+
+.tx-file.out { flex-direction: row-reverse; }
+
+.tx-file.out .tx-ava { order: -1; }
+
+/* 文件消息与文本消息一致: 昵称在卡片上方, 头像在另一侧 */
+.tx-file-col { display: flex; flex-direction: column; min-width: 0; max-width: calc(100% - 44px); }
+
+.tx-file.out .tx-file-col { align-items: flex-end; }
+
+.tx-filecard.viewed .tx-file-main { opacity: .55; filter: grayscale(.65); }
+.tx-filecard.viewed .tx-fname { color: var(--text3); }
+.tx-filecard {
+    /* 固定宽度 + max-width 兜底: 用 min(…,100%) 时父级为 auto 宽, 100% 退化为内容宽,
+       窄窗会把卡片压到操作按钮逐字换行 */
+    width: 320px; max-width: 100%; background: var(--card);
+    border: 1px solid var(--card-border); border-radius: 10px; padding: 10px;
+    box-shadow: var(--shadow);
+}
+
+.tx-file-main { display: flex; gap: 9px; align-items: center; }
+
+.tx-ficon {
+    width: 38px; height: 38px; border-radius: 7px; flex-shrink: 0;
+    display: grid; place-items: center; color: #fff; position: relative; overflow: hidden;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 11px; font-weight: 800; letter-spacing: -.02em;
+}
+
+.tx-ficon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+.tone-pdf { background: linear-gradient(135deg, #e25757, #c73d3d); }
+
+.tone-img { background: linear-gradient(135deg, #4f8af7, #3468c9); }
+
+.tone-zip { background: linear-gradient(135deg, #3ddc97, #23a874); }
+
+.tone-vid { background: linear-gradient(135deg, #a78bfa, #7c6ff7); }
+
+.tone-doc { background: linear-gradient(135deg, #4f8af7, #3468c9); }
+
+.tone-xls { background: linear-gradient(135deg, #3ddc97, #23a874); }
+
+.tone-ppt { background: linear-gradient(135deg, #f0a232, #c98217); }
+
+.tone-txt { background: linear-gradient(135deg, #667082, #4a5566); }
+
+.tone-key { background: linear-gradient(135deg, #f0a232, #c98217); }
+
+.tone-file { background: var(--accent); }
+
+.tx-finfo { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.tx-fname { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tx-fmeta { font-size: 11.5px; color: var(--text3); margin-top: 2px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+.tx-fmeta.doing { color: var(--accent-text); }
+
+.tx-fmeta.err { color: var(--danger); }
+
+.tx-fx { width: 26px; height: 26px; border: none; background: none; color: var(--text3); border-radius: 6px; cursor: pointer; font-size: 12px; flex-shrink: 0; }
+
+.tx-fx:hover { background: var(--accent-bg); color: var(--accent-text); }
+
+.tx-fx.tx-retry { width: auto; padding: 0 4px; font-size: 11px; color: var(--accent-text); }
+
+.tx-progress { height: 3px; border-radius: 2px; background: var(--bg2); margin-top: 8px; overflow: hidden; }
+
+.tx-progress i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .15s linear; }
+
+.tx-file-actions { display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--card-border); margin-top: 8px; padding-top: 7px; }
+
+.tx-file-actions button { border: none; background: none; color: var(--accent-text); font-size: 11px; cursor: pointer; padding: 0; white-space: nowrap; }
+
+.tx-file-actions button:hover { text-decoration: underline; }
+
+.tx-file-actions button.danger { color: var(--danger); }
+
+
+/* 文件组 */
+.tx-groupcard {
+    width: min(340px, 100%); background: var(--card);
+    border: 1px solid var(--card-border); border-radius: 10px; padding: 10px; box-shadow: var(--shadow);
+}
+
+.tx-group-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+
+.tx-gtitle { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.tx-gtitle b { font-size: 12px; color: var(--text); }
+
+.tx-gtitle small { font-size: 10px; color: var(--text3); margin-top: 1px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+.tx-gtoggle { font-size: 10px; color: var(--accent-text); white-space: nowrap; }
+
+.tx-gicons { display: flex; gap: 5px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+
+.tx-gicon {
+    width: 28px; height: 28px; border-radius: 5px; display: grid; place-items: center;
+    color: #fff; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 6.5px; font-weight: 800; flex-shrink: 0;
+}
+
+.tx-gicon.small { width: 24px; height: 24px; font-size: 6px; }
+
+.tx-gmore { font-size: 11px; color: var(--text3); }
+
+.tx-glist { margin-top: 8px; border-top: 1px solid var(--card-border); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+
+.tx-grow { display: flex; align-items: center; gap: 6px; font-size: 10.5px; }
+
+.tx-gname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
+
+.tx-gmeta { font-size: 11px; color: var(--text3); font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+.tx-gmeta.err { color: var(--danger); }
+
+.tx-grow button { border: none; background: none; color: var(--accent-text); font-size: 10px; cursor: pointer; padding: 0 2px; }
+
+
+/* 上传总览 / 输入栏 / ＋ 面板 */
+.tx-upload-strip {
+    flex-shrink: 0; height: 26px; display: flex; align-items: center; gap: 8px;
+    padding: 0 15px; background: var(--panel); border-top: 1px solid var(--card-border);
+    font-size: 10px; color: var(--text3);
+}
+
+.tx-upload-strip .bar { flex: 1; height: 2px; border-radius: 1px; background: var(--bg2); overflow: hidden; }
+
+.tx-upload-strip .bar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+
+.tx-composer {
+    flex-shrink: 0; display: flex; align-items: flex-end; gap: 9px;
+    padding: 9px 13px calc(9px + env(safe-area-inset-bottom, 0px));
+    background: var(--panel); border-top: 1px solid var(--card-border);
+}
+
+.tx-plus {
+    width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+    border: 1px solid var(--card-border); background: var(--card); color: var(--text2);
+    display: grid; place-items: center; font-size: 19px; line-height: 1; cursor: pointer;
+    transition: transform .18s ease, background .15s, border-color .15s, color .15s;
+}
+
+.tx-plus.open { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-text); transform: rotate(45deg); }
+
+.tx-input {
+    flex: 1; min-width: 0; height: 40px; max-height: 160px; border-radius: 10px;
+    border: 1px solid var(--card-border); background: var(--card); color: var(--text);
+    padding: 9px 13px; font-size: 14px; line-height: 1.5; outline: none;
+    font-family: inherit; resize: none; overflow-y: hidden;
+}
+
+.tx-input:focus { border-color: var(--accent); }
+
+.tx-send {
+    height: 40px; padding: 0 24px; border-radius: 10px; border: none; flex-shrink: 0;
+    background: var(--accent); color: var(--on-accent); font-size: 13.5px; font-weight: 700; cursor: pointer;
+}
+
+.tx-send:disabled { opacity: .45; cursor: default; }
+
+.tx-plus-panel {
+    flex-shrink: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--card-border);
+}
+
+.tx-pa { border: none; background: none; color: var(--text2); display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 10.5px; cursor: pointer; }
+
+.tx-pa .ic {
+    width: 44px; height: 44px; border-radius: 12px; background: var(--card);
+    border: 1px solid var(--card-border); display: grid; place-items: center; font-size: 20px; font-style: normal;
+}
+
+.tx-pa:hover .ic { border-color: var(--accent); background: var(--accent-bg); }
+
+/* 「N 条新消息 · 回到底部」浮动胶囊: 旧样式是深色底 + 低对比强调色文字, 小字号下
+   在浅色气泡/图片背景上几乎看不清。改为实心强调色渐变 + 白字 + 下箭头, 并加大
+   触控面积(手机端也更好点)。 */
+.tx-jump {
+    position: absolute; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 6;
+    display: inline-flex; align-items: center; gap: 7px;
+    border: 1px solid color-mix(in srgb, #fff 26%, transparent);
+    background: linear-gradient(135deg, var(--accent), var(--accent2, var(--accent)));
+    color: var(--on-accent); text-shadow: none;
+    border-radius: 999px; padding: 9px 18px 9px 15px;
+    font-size: 13px; font-weight: 650; letter-spacing: 0.2px; line-height: 1;
+    white-space: nowrap; cursor: pointer;
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 38%, transparent),
+                0 2px 6px rgba(0, 0, 0, 0.28);
+    transition: transform var(--transition), box-shadow var(--transition), filter var(--transition);
+    animation: txJumpIn 0.18s ease-out;
+}
+.tx-jump svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.tx-jump:hover { transform: translateX(-50%) translateY(-1px); filter: brightness(1.06); box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 48%, transparent), 0 2px 8px rgba(0, 0, 0, 0.3); }
+.tx-jump:active { transform: translateX(-50%) translateY(0); filter: brightness(0.96); }
+.tx-jump:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@keyframes txJumpIn { from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.96); } to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); } }
+
+
+/* 空态 / 停服 / 拖拽 */
+.tx-empty { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 5px; color: var(--text3); }
+
+.tx-empty-ic { color: var(--text3); font-size: 34px; display: flex; align-items: center; justify-content: center; }
+.tx-empty-ic svg { display: block; }
+
+.tx-empty h3 { margin: 0; font-size: 15px; color: var(--text); }
+
+.tx-empty p { margin: 0; font-size: 12px; }
+
+.tx-empty-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+.tx-service-bar {
+    flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 7px 14px;
+    background: var(--danger-bg); color: var(--danger); font-size: 11.5px;
+    border-bottom: 1px solid var(--danger);
+}
+
+.tx-service-bar button { margin-left: auto; height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--danger); background: transparent; color: var(--danger); font-size: 11px; cursor: pointer; }
+
+.tx-drag {
+    position: fixed; inset: 0; z-index: 990; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border: 2px dashed var(--accent); color: var(--accent-text); backdrop-filter: blur(2px);
+    pointer-events: none;
+}
+
+.tx-drag-ic { width: 58px; height: 58px; border-radius: 50%; background: var(--accent-bg); display: grid; place-items: center; font-size: 24px; }
+
+.tx-drag b { font-size: 16px; }
+
+.tx-drag small { font-size: 11px; color: var(--text2); }
+
+
+/* 共享文件抽屉 / 面板 */
+.tx-files {
+    /* 宽度随窗口适度放宽(320~380), 给文件名与「大小 · 月-日 时:分」留足一行空间;
+       窄桌面(981–1180)改为覆盖式抽屉, 不再挤压聊天区 */
+    width: clamp(320px, 27vw, 380px); flex-shrink: 0; min-height: 0; display: flex; flex-direction: column;
+    background: var(--card); border-left: 1px solid var(--card-border);
+}
+.tx-drawer-backdrop { display: none; }

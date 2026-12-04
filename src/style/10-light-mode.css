@@ -1,0 +1,392 @@
+/* 平板/折叠屏宽度: 手机 App 仍用四页布局, 但不要让内容被拉到整屏;
+   设置页与设备页对齐到 560px, 雷达在平板上恢复到 230px, 底栏选中态收成胶囊。 */
+@media (min-width: 560px) {
+    .shell.has-mobile-tabs .m-settings-head,
+    .shell.has-mobile-tabs .m-settings {
+        width: min(100%, 560px);
+        margin-left: auto;
+        margin-right: auto;
+    }
+    .shell.has-mobile-tabs .mtab.on { background: transparent; }
+    .shell.has-mobile-tabs .mtab.on::after {
+        content: "";
+        display: block;
+        position: absolute;
+        top: 8px;
+        bottom: 8px;
+        left: 50%;
+        width: 72px;
+        transform: translateX(-50%);
+        background: color-mix(in srgb, var(--accent) 9%, transparent);
+        border-radius: 6px;
+        z-index: 0;
+    }
+    .shell.has-mobile-tabs .mtab-label { position: relative; z-index: 1; }
+    .shell.has-mobile-tabs .mtab-dot { z-index: 1; }
+    .shell.has-mobile-tabs .mtab.on::before { z-index: 2; }
+}
+@media (min-width: 560px) and (min-height: 521px) {
+    .shell.has-mobile-tabs .tx-devices.is-inline .tx-radar { width: 230px; height: 230px; }
+}
+
+/* 平板上的文件清单也收成 640px 列, 与聊天内容宽度一致; 发送页目标栏对齐消息列 */
+@media (min-width: 700px) {
+    .shell.has-mobile-tabs .tx-files.sheet.open .m-files-head,
+    .shell.has-mobile-tabs .tx-files.sheet.open .tx-files-tools,
+    .shell.has-mobile-tabs .tx-files.sheet.open .tx-files-list,
+    .shell.has-mobile-tabs .tx-files.sheet.open .m-drop,
+    .shell.has-mobile-tabs .tx-files.sheet.open .tx-files-foot {
+        width: min(100%, 640px);
+        margin-left: auto;
+        margin-right: auto;
+    }
+    .shell.has-mobile-tabs .m-target-bar {
+        width: min(calc(100% - 40px), 640px);
+        margin: 5px auto 0;
+    }
+}
+
+/* 文件列表搜索: 纯前端过滤, 桌面抽屉与手机 FILES 页共用 */
+.tx-files-search {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    margin: 0 10px 6px;
+    padding: 0 9px;
+    border: 1px solid var(--card-border);
+    border-radius: 7px;
+    background: var(--card);
+    color: var(--text3);
+    transition: border-color .15s;
+}
+.tx-files-search:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); }
+.tx-files-search svg { flex: none; }
+.tx-files-search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font: 11.5px/1 var(--mono);
+}
+.tx-files-search input::placeholder { color: var(--text3); }
+.tx-files-search input::-webkit-search-cancel-button { display: none; }
+.tx-files-search .tx-search-count { flex: none; font: 9.5px/1 var(--mono); color: var(--text3); }
+.tx-files-search .tx-search-clear {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text3);
+    font: 11px/1 var(--mono);
+    cursor: pointer;
+}
+.tx-files-search .tx-search-clear:hover { color: var(--text); background: var(--card-hover); }
+.shell.has-mobile-tabs .tx-files-search {
+    height: 38px;
+    margin: 6px 20px 4px;
+    padding: 0 10px;
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg2) 72%, transparent);
+}
+.shell.has-mobile-tabs .tx-files-search input { font-size: 16px; font-family: var(--mono); }
+.shell.has-mobile-tabs .tx-files-search .tx-search-count { font-size: 10.5px; }
+.shell.has-mobile-tabs .tx-files-search .tx-search-clear { width: 28px; height: 28px; font-size: 13px; }
+
+/* 悬浮球: OS 文件拖入 / 上传进度（参考设计稿：虚线环 + 上下胶囊 + 珊瑚进度弧） */
+.qr-pet.drop {
+    flex-direction: column;
+    justify-content: center;
+    padding: 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+}
+
+.qr-pet.drop .qr-pet-shell { position: relative; z-index: 2; }
+
+.qr-pet-drop-ui { position: absolute; inset: 0; pointer-events: none; }
+
+.qr-pet-drop-top,
+.qr-pet-drop-bottom {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3;
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 10px;
+    border: 1px solid rgba(255, 100, 120, .35);
+    border-radius: 999px;
+    background: #fff;
+    color: #e5484d;
+    font: 600 9px/1 var(--sans);
+    white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .14);
+}
+
+.qr-pet-drop-top { top: 14px; }
+
+.qr-pet-drop-bottom { bottom: 14px; color: #5b6472; }
+
+.qr-pet-drop-bottom.err { color: #c0263d; border-color: rgba(192, 38, 61, .28); }
+
+.qr-pet-drop-ring {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 104px;
+    height: 104px;
+    transform: translate(-50%, -50%);
+    border: 2px dashed rgba(255, 100, 120, .55);
+    border-radius: 50%;
+    z-index: 1;
+}
+
+.qr-pet-drop-arc {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 104px;
+    height: 104px;
+    transform: translate(-50%, -50%) rotate(-90deg);
+    border-radius: 50%;
+    background: conic-gradient(#ff6478 var(--pct, 0%), transparent 0);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 0);
+    z-index: 2;
+    pointer-events: none;
+}
+
+.qr-pet-drop-badge {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 3;
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    background: #3ddc97;
+    color: #073c29;
+    font: 800 18px/1 var(--sans);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+
+.qr-pet-drop-badge.err { background: #ff6478; color: #fff; }
+
+.qr-pet-copied {
+    position: fixed;
+    left: 50%;
+    bottom: 5px;
+    z-index: 7;
+    transform: translateX(-50%);
+    padding: 3px 7px;
+    border: 1px solid rgba(101, 185, 149, .45);
+    border-radius: 4px;
+    background: rgba(10, 16, 12, .9);
+    /* --mint-2 从未定义(var 回退 guaranteed-invalid → 继承可能不可读); 胶囊底色恒为深色,
+       文字用亮薄荷绿硬编码, 与边框同色系, 亮/暗主题下对比都充足 */
+    color: #5de8a0;
+    font: 700 8px/1 var(--mono);
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+/* 复制提示态: 窗口临时用卡片尺寸, 只显示呼吸球 + 环下方的白色胶囊,
+   不显示二维码; 复制提示消失后恢复 96×96 收拢态。 */
+.qr-pet.hint {
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+    padding: 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+}
+
+.qr-pet.hint .qr-pet-shell { display: grid; }
+
+.qr-pet.hint .qr-pet-copied {
+    position: static;
+    transform: none;
+    left: auto;
+    bottom: auto;
+    padding: 5px 10px;
+    border: 1px solid rgba(27, 33, 28, .12);
+    border-radius: 999px;
+    background: #fff;
+    color: #5b6472;
+    font: 600 9px/1 var(--sans);
+    letter-spacing: .02em;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .14);
+}
+
+.qr-pet.hint .qr-pet-copied b { margin-left: 4px; color: #e5484d; font-weight: 700; }
+
+/* 手机文件多选: 勾选label扩到整行高度, 名称区点击在 select 态切换选择 (逻辑在模板) */
+.shell.has-mobile-tabs .tx-files.m-select .tx-check {
+    display: grid;
+    grid-column: 2;
+    grid-row: 1;
+    width: 28px;
+    height: 44px;
+    place-items: center;
+}
+.shell.has-mobile-tabs .tx-files.m-select .tx-check input { width: 18px; height: 18px; }
+/* 手机底部 FILES 新文件绿点 */
+.shell.has-mobile-tabs .mtab .mtab-dot.file {
+    width: 6px;
+    height: 6px;
+    min-width: 0;
+    padding: 0;
+    top: 21px;
+    right: auto;
+    left: calc(50% + 14px);
+    border: 0;
+    border-radius: 50%;
+    background: var(--success);
+    box-shadow: 0 0 0 2px var(--panel);
+}
+.qr-pet-drop .qr-pet-drop-err {
+    display: -webkit-box;
+    max-width: 58px;
+    overflow: hidden;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    font: 7px/1.25 var(--mono);
+    color: #f0a08f;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.upd-warn { margin: 8px 0 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--card-border)); border-radius: 7px; background: var(--warning-bg); color: var(--warning); font-size: 11.5px; line-height: 1.55; }
+
+/* 介绍页 · 桌面快捷增强条: 四列轻卡片, 不打断原有 6 张功能卡节奏 */
+.intro-overlay .intro-quick {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+    padding: 14px;
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--card) 62%, transparent);
+}
+.intro-overlay .intro-quick .iq {
+    min-width: 0;
+    padding: 10px 11px;
+    border-left: 1px solid var(--card-border);
+}
+.intro-overlay .intro-quick .iq:nth-child(3n + 1) { border-left: 0; padding-left: 2px; }
+.intro-overlay .intro-quick b { display: block; font-size: 12.5px; color: var(--text); margin: 3px 0 4px; }
+.intro-overlay .intro-quick span:not(.iq-no) { display: block; font-size: 11px; line-height: 1.6; color: var(--text3); }
+.intro-overlay .intro-quick .iq-no { font: 10px/1 var(--mono); color: var(--accent-text); letter-spacing: .08em; }
+@media (max-width: 760px) {
+    .intro-overlay .intro-quick { grid-template-columns: 1fr 1fr; }
+    .intro-overlay .intro-quick .iq:nth-child(2n + 1) { border-left: 0; padding-left: 2px; }
+}
+@media (max-width: 430px) {
+    .intro-overlay .intro-quick { grid-template-columns: 1fr; }
+    .intro-overlay .intro-quick .iq { border-left: 0; padding-left: 2px; }
+}
+
+/* iOS/iPadOS 全宽度兜底: Safari 对 <16px 输入框聚焦会整页自动放大。
+   宽度断点(max-width:980px)覆盖不到 iPad 横屏 1024/1180/1194，
+   这里按设备能力统一抬到 16px，不影响 macOS/Windows 桌面。 */
+
+/* 触屏设备(含 iPad 竖屏/手机横屏, 宽度 >760 时也生效)按 visualViewport 约束发送面板,
+   避免软键盘弹出后底部「发送」被遮住 */
+@media (pointer: coarse) {
+    .send-dialog { max-height: calc(var(--app-vh, 100dvh) - 20px); }
+}
+
+/* iPad 横屏/Pro 宽度(>980 且 <=1180)以及所有粗指针设备: 输入框统一 16px。
+   Safari 在 iPad 上不会因为 <=980 的断点而命中, 聚焦 <16px 会整页放大；
+   @supports(-webkit-touch-callout) 在部分 WebKit 环境不可靠, 这里用宽度+指针兜底。 */
+@media (pointer: coarse) {
+    .tx-input,
+    .tx-files-search input,
+    .svc-input,
+    .diag-probe input,
+    .send-dialog-addr-input,
+    .send-dialog-text,
+    .cg-row input,
+    .connect-card input {
+        font-size: 16px;
+    }
+}
+
+/* 触屏点击区域: 头部图标与输入栏按钮至少 40px, 减少误触; 桌面鼠标端保持紧凑 */
+@media (pointer: coarse) {
+    .tx-hbtn { min-width: 40px; min-height: 40px; }
+    .tx-plus { width: 40px; min-width: 40px; height: 40px; flex-basis: 40px; }
+    .tx-send { min-height: 40px; }
+}
+
+/* iPad/横屏手机(>760px)同样要按 visualViewport 约束发送面板, 否则底部发送栏
+   落在软键盘下方; 粗指针设备统一底对齐。 */
+@media (pointer: coarse) {
+    .send-dialog-overlay {
+        top: var(--app-vv-top, 0);
+        bottom: auto;
+        height: var(--app-vh, 100dvh);
+        align-items: flex-end;
+    }
+    .send-dialog { max-height: 100%; }
+    /* 被更高特异性规则压住的触屏控件补齐 40px 热区 */
+    .shell.has-mobile-tabs .tx-plus { width: 40px; min-width: 40px; height: 40px; }
+    .tx-me, .tx-idcard-history { min-width: 40px; min-height: 40px; }
+}
+
+/* 触屏(含 iPad 外接键盘/触控板 maxTouchPoints>0): 输入 16px + 40px 热区。
+   比 pointer:coarse 更可靠, 桌面无触屏设备不受影响。 */
+html.is-touch .tx-input,
+html.is-touch .tx-files-search input,
+html.is-touch .svc-input,
+html.is-touch .diag-probe input,
+html.is-touch .send-dialog-addr-input,
+html.is-touch .send-dialog-text,
+html.is-touch .cg-row input,
+html.is-touch .connect-card input {
+    font-size: 16px;
+}
+html.is-touch .send-dialog-overlay {
+    top: var(--app-vv-top, 0);
+    bottom: auto;
+    height: var(--app-vh, 100dvh);
+    align-items: flex-end;
+}
+html.is-touch .send-dialog { max-height: 100%; }
+html.is-touch .tx-hbtn { min-width: 40px; min-height: 40px; }
+html.is-touch .shell.has-mobile-tabs .tx-plus { width: 40px; min-width: 40px; height: 40px; }
+html.is-touch .tx-send { min-height: 40px; }
+html.is-touch .tx-me, html.is-touch .tx-idcard-history { min-width: 40px; min-height: 40px; }
+/* 文件行操作在触屏上至少 40px, 避免 iPad 横屏 26px 误触 */
+html.is-touch .tx-frow-acts button { width: 40px; height: 40px; }
+
+/* 直发引用快照来源不可验证, 用弱标记与房间内引用区分 */
+.tx-quote-ext { font: 9px/1 var(--mono); color: var(--text3); font-style: normal; margin: 0 4px; opacity: .8; }
+
+/* 移动壳设置页“本机服务”启停按钮 */
+.m-service-acts { display: flex; gap: 6px; flex: none; }
+.m-service-acts .m-mode-btn { min-width: 48px; }
+
+/* 触屏剩余小控件补齐 40px 热区 */
+html.is-touch .theme-sw,
+html.is-touch .m-mode-btn,
+html.is-touch .tx-dev-btn,
+html.is-touch .tx-idcard-history {
+    min-width: 40px;
+    min-height: 40px;
+}

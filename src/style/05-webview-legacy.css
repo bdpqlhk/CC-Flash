@@ -1,0 +1,522 @@
+.tx-files.collapsed { display: none; }
+
+.tx-grab { display: none; }
+
+.tx-files-head { height: 54px; flex-shrink: 0; display: flex; align-items: center; gap: 7px; padding: 0 16px 0 12px; border-bottom: 1px solid var(--card-border); }
+
+.tx-files-head b { font-size: 14px; color: var(--text); }
+
+.tx-count { font-size: 11px; font-family: "SF Mono", Menlo, Consolas, monospace; background: var(--bg2); color: var(--text2); border-radius: 9px; padding: 2px 6px; }
+
+/* 共享文件有新内容但抽屉关闭时的提示点 */
+.tx-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 24%, transparent); vertical-align: middle; }
+
+.tx-files-head-acts { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+
+.tx-files-open {
+    border: none; background: none; color: var(--text3); cursor: pointer;
+    padding: 3px 5px; border-radius: 5px; display: inline-flex; align-items: center;
+}
+
+.tx-files-open:hover { color: var(--accent-text); background: var(--accent-bg); }
+
+.tx-files-close { margin-left: 0; border: none; background: none; color: var(--text3); font-size: 18px; cursor: pointer; padding: 0 4px; }
+
+.tx-files-tools { display: flex; align-items: center; gap: 6px; padding: 7px 12px 7px 9px; border-bottom: 1px solid var(--card-border); }
+
+.tx-sort { display: flex; gap: 2px; }
+
+.tx-sort button { border: none; background: none; color: var(--text2); font-size: 13px; padding: 4px 9px; border-radius: 5px; cursor: pointer; }
+
+.tx-sort button.on { background: var(--accent-bg); color: var(--accent-text); font-weight: 600; }
+
+.tx-selall { display: flex; align-items: center; gap: 5px; margin-left: auto; font-size: 13px; color: var(--text3); cursor: pointer; white-space: nowrap; }
+
+.tx-mini { width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--card-border); background: var(--card); color: var(--text2); cursor: pointer; font-size: 13px; display: grid; place-items: center; }
+
+.tx-mini.spinning { animation: btnSpin .55s linear infinite; }
+
+.tx-files-list {
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    /* 行高随窗口高度适度伸缩: 矮窗口紧凑, 高窗口舒展;
+       底部预留一行高度, 列表末尾不贴死在分页栏上 */
+    --frow-thumb: clamp(28px, 4.6vh, 40px);
+    --frow-pad: clamp(6px, 1.05vh, 12px);
+    padding: 4px 10px calc(var(--frow-thumb) + var(--frow-pad) * 2 + 7px) 6px;
+}
+
+.tx-frow {
+    display: grid; grid-template-columns: 14px var(--frow-thumb) minmax(0, 1fr) auto;
+    gap: 7px; align-items: center; padding: var(--frow-pad) 5px; border-radius: 7px;
+}
+
+.tx-frow:hover, .tx-frow.located { background: var(--card-hover); }
+
+.tx-frow.located { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+.tx-check { display: flex; align-items: center; justify-content: center; }
+
+.tx-check input { width: 13px; height: 13px; accent-color: var(--accent); }
+
+.tx-thumb {
+    width: var(--frow-thumb); height: var(--frow-thumb); border-radius: 6px; position: relative; overflow: hidden;
+    display: grid; place-items: center; color: #fff; flex-shrink: 0;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 6.5px; font-weight: 800;
+}
+
+.tx-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* 可点击缩略图: 点击 = 打开(桌面)/预览或下载(浏览器端) */
+.tx-ficon.clickable, .tx-thumb.clickable { cursor: pointer; }
+
+.tx-ficon.clickable:hover, .tx-thumb.clickable:hover { filter: brightness(1.12); }
+
+.tx-finfo2 { min-width: 0; }
+
+.tx-fname2 { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tx-fmeta2 { font-size: 11px; color: var(--text3); margin-top: 1px; font-family: "SF Mono", Menlo, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.tx-frow-acts { display: flex; gap: 2px; opacity: 0; pointer-events: none; transition: opacity .15s; }
+
+/* 键盘 Tab 聚焦行内按钮时必须显形: 只有 :hover 会让不可见控件可操作且无焦点提示 */
+.tx-frow:hover .tx-frow-acts, .tx-frow:focus-within .tx-frow-acts, .tx-frow.located .tx-frow-acts { opacity: 1; pointer-events: auto; }
+
+@media (hover: none) {
+ .tx-frow-acts { opacity: 1; pointer-events: auto; }
+}
+
+/* 行内操作: 统一线性图标 + 同尺寸热区, 删除走危险色, 避免 emoji/字符混排 */
+.tx-frow-acts button {
+    width: 26px; height: 26px; padding: 0; border: 1px solid transparent; background: none;
+    color: var(--text3); border-radius: 7px; cursor: pointer; font-size: 12px;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s, color .15s, border-color .15s;
+}
+
+.tx-frow-acts button:hover { background: var(--accent-bg); color: var(--accent-text); border-color: var(--card-border); }
+
+.tx-frow-acts button.danger:hover { background: var(--danger-bg); color: var(--danger); }
+
+.tx-files-foot { flex-shrink: 0; border-top: 1px solid var(--card-border); padding: 7px 9px; display: flex; align-items: center; gap: 6px; }
+
+.tx-del { border: none; background: var(--danger-bg); color: var(--danger); border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+
+.tx-files-tip { font-size: 12px; color: var(--text3); min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-files-trunc {
+    font-size: 11.5px; line-height: 1.5; color: var(--warning);
+    background: var(--warning-bg); border: 1px solid color-mix(in srgb, var(--warning) 22%, transparent);
+    border-radius: 8px; padding: 7px 10px; margin: 0 0 8px;
+}
+
+.tx-pg { margin: 0 auto; display: flex; gap: 2px; align-items: center; font-size: 12px; color: var(--text2); min-width: 0; max-width: 100%; flex-shrink: 0; overflow-x: auto; }
+
+.tx-pg button { min-width: 24px; height: 24px; border: none; background: none; color: var(--text2); border-radius: 5px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
+
+.tx-pg button.on { background: var(--accent); color: var(--on-accent); }
+
+.tx-pg button:disabled { opacity: .35; }
+
+.tx-files-empty { text-align: center; padding: 32px 10px; color: var(--text3); font-size: 11px; }
+
+.tx-files-empty > div { font-size: 28px; margin-bottom: 4px; }
+
+.tx-files-empty p { margin: 0 0 10px; }
+
+
+/* 移动端文件操作面板 */
+.tx-action-overlay { position: fixed; inset: 0; z-index: 980; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; }
+
+.tx-action-sheet {
+    width: 100%; max-width: 440px; background: var(--panel); border-radius: 16px 16px 0 0;
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    display: flex; flex-direction: column; gap: 1px; box-shadow: var(--shadow-lg);
+}
+
+.tx-action-title { font-size: 11px; color: var(--text3); padding: 8px 10px; border-bottom: 1px solid var(--card-border); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tx-action-sheet button { border: none; background: none; color: var(--text); font-size: 14px; padding: 12px 8px; border-radius: 8px; cursor: pointer; }
+
+.tx-action-sheet button:hover { background: var(--accent-bg); }
+
+.tx-action-sheet button.danger { color: var(--danger); }
+
+
+@media (max-width: 980px) {
+    /* fixed + visualViewport 高度/偏移: 键盘弹出时整页不滚动, 输入区始终贴键盘上方 */
+    .shell.transfer-active { position: fixed; top: var(--app-vv-top, 0); left: 0; right: 0; height: 100vh; height: var(--app-vh, 100dvh); min-height: 0; }
+
+    .tx-head { height: 52px; padding: 0 11px; gap: 7px; }
+
+    .tx-room { width: 32px; height: 32px; font-size: 16px; }
+
+    .tx-room-title h2 { font-size: 15px; }
+
+    .tx-room-title p { font-size: 11px; }
+
+    .tx-hbtn { height: 27px; padding: 0 7px; font-size: 10px; }
+
+    .tx-hbtn.icon { width: 27px; }
+
+    /* 窄屏页头只留高频入口: 清空消息收进「⋯」菜单, 标题不再被挤压 */
+    .tx-clear-btn { display: none; }
+
+    .app-foot { font-size: 10.5px; padding: 6px 0; }
+
+    .tx-me { width: 27px; height: 27px; font-size: 14px; }
+
+    /* 移动 App 适配: 刘海/状态栏/横屏安全区 + 触控热区 */
+    .tx-head { height: calc(52px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); padding-left: max(11px, env(safe-area-inset-left, 0px)); padding-right: max(11px, env(safe-area-inset-right, 0px)); }
+
+    .tx-hbtn { min-height: 30px; }
+
+    .tx-list { padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+
+    .tx-composer { padding-left: max(10px, env(safe-area-inset-left, 0px)); padding-right: max(10px, env(safe-area-inset-right, 0px)); }
+
+    .tx-files-head { padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+    .tx-files-tools { padding-left: max(9px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+
+    .tx-files-list { padding-left: max(6px, env(safe-area-inset-left, 0px)); padding-right: max(10px, env(safe-area-inset-right, 0px)); }
+
+    .tx-empty-actions .btn { min-height: 34px; }
+
+    .tx-list { padding: 10px 12px 4px; }
+
+    .tx-msg .tx-ava, .tx-file .tx-ava { width: 28px; height: 28px; font-size: 14px; }
+
+    .tx-bubble { font-size: 13.5px; padding: 8px 10px; }
+
+    .tx-filecard { width: 260px; max-width: 100%; }
+
+    .tx-groupcard { width: 270px; max-width: 100%; }
+
+    .tx-composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); }
+
+    .tx-plus { width: 32px; height: 32px; }
+
+    /* iOS Safari 聚焦 <16px 的输入框会自动放大整页, 导致右侧发送按钮被裁切 */
+    .tx-input { height: 40px; max-height: 140px; font-size: 16px; padding: 8px 12px; }
+
+    .tx-send { height: 38px; padding: 0 18px; font-size: 13px; }
+
+    /* 手机浏览器: 正文与文件列表字号整体上调, 提升可读性 */
+    .tx-bubble { font-size: 15px; }
+
+    .tx-fname2 { font-size: 13px; }
+
+    .tx-fmeta2 { font-size: 11px; }
+
+    .tx-files-head b { font-size: 15px; }
+
+    .tx-count { font-size: 12px; }
+
+    .tx-sort button { font-size: 14px; }
+
+    .tx-selall { font-size: 14px; }
+
+    .tx-files-tip { font-size: 12.5px; }
+
+    .tx-del { font-size: 13px; padding: 5px 9px; }
+
+    .tx-pg { font-size: 13px; }
+
+    .tx-pg button { min-width: 25px; height: 25px; font-size: 13px; }
+
+    .tx-gtitle b { font-size: 14px; }
+
+    .tx-gtitle small { font-size: 12px; }
+
+    .tx-gtoggle { font-size: 12px; }
+
+    .tx-grow { font-size: 12.5px; }
+
+    .tx-gmeta { font-size: 11px; }
+
+    .tx-grow button { font-size: 12px; }
+
+    .tx-plus-panel { padding: 10px 12px; }
+
+    .tx-pa .ic { width: 40px; height: 40px; font-size: 18px; }
+
+    .tx-more { top: 48px; right: 8px; }
+
+    .tx-files {
+        position: fixed; left: 0; right: 0; width: auto;
+        /* 跟随 visualViewport: 键盘弹出时 --app-vh 缩小, 抽屉整体上移而不是被遮住 86% */
+        top: calc(var(--app-vv-top, 0px) + var(--app-vh, 100dvh) * 0.14);
+        bottom: auto;
+        height: calc(var(--app-vh, 100dvh) * 0.86);
+        border-left: none; border-top: 1px solid var(--card-border);
+        border-radius: 18px 18px 0 0; transform: translateY(105%);
+        transition: transform .22s ease; z-index: 960;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        box-shadow: 0 -18px 50px rgba(0, 0, 0, .3);
+    }
+
+    .tx-files.sheet.open { transform: none; }
+
+    .tx-grab { display: flex; height: 20px; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; }
+
+    .tx-grab i { width: 38px; height: 4px; border-radius: 2px; background: var(--card-border); }
+
+    .tx-sheet-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 950; }
+
+    .tx-files-head { height: 44px; }
+
+    .tx-files-close { font-size: 14px; color: var(--accent-text); font-weight: 600; padding: 0 6px; }
+
+    .tx-frow-acts { opacity: 1; }
+
+    /* 触屏可读性/可点性: iOS 输入框 <16px 会缩放整页; 操作热区放大到接近 44px */
+    .svc-input, .cg-row input, .connect-card input { font-size: 16px; }
+
+    .tx-file-actions button { font-size: 12.5px; padding: 7px 5px; }
+
+    .tx-check input { width: 16px; height: 16px; }
+
+    .tx-frow { grid-template-columns: 18px var(--frow-thumb) minmax(0, 1fr) auto; }
+
+    .tx-pg button { min-width: 28px; height: 28px; font-size: 13px; }
+}
+
+/* 横屏/矮屏: 收起空态插画, 文件面板略高, 把高度让给列表 */
+@media (max-width: 980px) and (max-height: 500px) {
+    .tx-files { height: 92dvh; }
+    .tx-head { height: calc(46px + env(safe-area-inset-top, 0px)); }
+    .tx-empty .tx-empty-ic { display: none; }
+    .tx-list { padding-top: 6px; }
+}
+
+
+@media (max-width: 560px) {
+
+    /* 昵称头像就是唯一的改昵称入口, 手机端不能隐藏 */
+    /* 微信内置浏览器底部有"网页由 IP 提供"提示条, 会盖住输入区 —— 留出安全高度 */
+    /* 昵称头像就是唯一的改昵称入口, 手机端不能隐藏 */
+    /* 微信内置浏览器底部有"网页由 IP 提供"提示条, 会盖住输入区 —— 留出安全高度 */
+    .shell.has-wx-banner .tx-composer { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px) + 32px); }
+}
+
+
+/* 微信桌面客户端: 横幅必须是独立整行, 否则会变成左侧竖列压窄主区 */
+.shell.has-wx-banner { flex-wrap: wrap; }
+
+.shell.has-wx-banner > .wx-banner { flex: 0 0 auto; width: 100%; }
+
+
+/* 桌面壳传输页高度只认窗口视口: --app-vh 是移动端 visualViewport 变量,
+   首次安装/窗口尚未就绪时可能小于实际高度, 导致输入框下方留白 */
+/* 桌面壳传输页高度只认窗口视口: --app-vh 是移动端 visualViewport 变量,
+   首次安装/窗口尚未就绪时可能小于实际高度, 导致输入框下方留白 */
+.shell.real-desktop.transfer-active { height: 100vh; }
+
+
+/* ============================================================
+ * iOS / 触屏体验优化
+ * - 关闭移动端 backdrop-filter(滚动/键盘动画时重绘代价高)
+ * - 减少 transition:all 与滚动容器内的无谓重绘
+ * - 加大附近设备/头按钮的触控热区(Snapdrop 式大目标)
+ * ============================================================ */
+html { -webkit-text-size-adjust: 100%; }
+
+button, a, [role="button"], .tx-frow, .tx-hbtn {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+}
+
+.tx-list { -webkit-overflow-scrolling: touch; }
+
+
+.tx-more-hint {
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--text3);
+    padding: 8px 0 2px;
+}
+
+@media (max-width: 980px) {
+
+    /* 全屏遮罩/预览层在 iOS 上 blur 很贵, 背景本身已足够不透明 */
+    .dialog-overlay, .pv-overlay {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+
+
+    .dialog-overlay { background: rgba(0, 0, 0, .68); }
+
+    /* 高频交互元素只过渡真正变化的属性 */
+    .btn, .tx-hbtn, .tx-frow, .tx-send {
+        transition: background-color .15s ease, color .15s ease,
+                    border-color .15s ease, transform .15s ease;
+    }
+
+    /* 触控热区: 设备条与头部按钮不小于 32/34px */
+
+
+    .tx-hbtn { min-height: 34px; }
+
+    .tx-more-hint { padding-top: 6px; }
+}
+
+
+/* 视口基准: 主壳是 position:fixed, body 高度为 0 时 iOS WebKit 的滚动/地址栏行为会异常 */
+html, body { height: 100%; }
+
+
+/* ============================================================
+ * 移动端安全区修正(横屏刘海/竖屏 Home 条)
+ * 原媒体查询里后置的 padding shorthand 会把 left/right 的 safe-area 覆盖掉;
+ * 这里用完整四边 padding 重新落地, 并修正菜单/跳转按钮的定位。
+ * ============================================================ */
+@media (max-width: 980px) {
+    .tx-list {
+        padding: 10px max(12px, env(safe-area-inset-right, 0px)) 4px max(12px, env(safe-area-inset-left, 0px));
+    }
+    .tx-composer {
+        padding: 8px max(10px, env(safe-area-inset-right, 0px))
+                 calc(8px + env(safe-area-inset-bottom, 0px))
+                 max(10px, env(safe-area-inset-left, 0px));
+    }
+    .tx-more {
+        top: calc(48px + env(safe-area-inset-top, 0px));
+        right: max(8px, env(safe-area-inset-right, 0px));
+    }
+    .tx-jump { bottom: calc(70px + env(safe-area-inset-bottom, 0px)); }
+    /* iOS 聚焦 < 16px 输入框会自动放大整页 */
+}
+
+/* 手机窄屏: 三个模式按钮等分剩余宽度, 跟随系统不再被卡片右侧裁切 */
+@media (max-width: 560px) {
+    .skin-label { width: 34px; font-size: 12px; }
+    .mode-btn { gap: 3px; padding: 6px 5px; font-size: 12px; }
+    .mode-ico { width: 14px; height: 14px; flex: none; }
+}
+@media (max-width: 360px) {
+    .mode-btn { gap: 4px; padding: 6px 3px; font-size: 11.5px; }
+}
+
+
+/* 移动端“加载更早的消息” */
+.tx-more-btn {
+    border: 1px solid var(--card-border);
+    background: var(--card);
+    color: var(--accent-text);
+    border-radius: 999px;
+    padding: 6px 16px;
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.tx-more-btn:active { transform: scale(.98); }
+
+
+/* 附近设备: 对方配对码输入 */
+
+
+
+
+/* 触屏点击后不常驻焦点环; 键盘导航仍保留可见焦点 */
+button:focus:not(:focus-visible) { outline: none; }
+
+button:focus-visible, [role="button"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+
+/* 超窄屏(≤380): 头部信息过密, 状态胶囊只留呼吸点, 隐藏副标题, 标题不再被截断 */
+@media (max-width: 380px) {
+    .tx-head .tx-room-title p { display: none; }
+    .tx-head .chip { padding: 4px 8px; }
+}
+
+/* 桌面壳窄窗: 顶栏副标题与房间头 brief 重复, 只留顶栏 */
+@media (max-width: 980px) {
+    .tx-room-brief { display: none; }
+}
+
+
+/* 桌面壳窄窗: 顶栏副标题与主区标题重复, 隐藏以把高度让给时间线 */
+@media (max-width: 980px) {
+    .topbar .sub { display: none; }
+}
+
+
+/* ============================================================
+ * 移动端三标签(发现 / 发送 / 设置) + 发现页 + LocalSend 式发送面板
+ * ============================================================ */
+
+/* 底部标签栏: 作为 .shell 的 flex 子项占真实高度, 不遮挡输入框 */
+/* ============================================================
+ * 移动端三标签(发现 / 发送 / 设置) + 发现页 + LocalSend 式发送面板
+ * ============================================================ */
+
+/* 底部标签栏: 作为 .shell 的 flex 子项占真实高度, 不遮挡输入框 */
+.mobile-tabs {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    border-top: 1px solid var(--card-border);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    z-index: 30;
+}
+
+.mtab {
+    flex: 1;
+    border: none;
+    background: none;
+    color: var(--text3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border-radius: 12px;
+    cursor: pointer;
+    font: inherit;
+    transition: color .15s, background .15s;
+}
+
+.mtab:active { background: var(--accent-bg); }
+
+.mtab.on { color: var(--accent-text); }
+
+.mtab-label { font-size: 11.5px; font-weight: 600; line-height: 1; }
+
+.mtab-dot {
+    position: absolute; top: -3px; right: -8px; min-width: 15px; height: 15px;
+    padding: 0 4px; border-radius: 8px; background: var(--accent); color: #0b0e0d;
+    font-size: 9px; font-style: normal; font-weight: 700; line-height: 15px; text-align: center;
+    border: 1.5px solid var(--panel);
+}
+
+.mtab-dot.unread { background: var(--danger); }
+
+.shell.has-mobile-tabs .app-foot { display: none; }
+
+
+/* 移动设置页头 */
+.m-pagehead {
+    flex: 0 0 auto;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 6px;
+}
+
+.m-pagehead h2 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -.3px; }
+
+.m-pagehead p { margin: 2px 0 0; font-size: 12px; color: var(--text3); }
+
+@media (max-width: 980px) {
+
+    .shell.has-mobile-tabs .main { padding-bottom: 8px; }
+
+    .shell.has-mobile-tabs.transfer-active .main { padding-bottom: 0; }
+}

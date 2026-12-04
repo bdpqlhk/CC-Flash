@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, onErrorCaptured } from "vue";
 // 二维码库只在需要出码时动态加载: 手机浏览器/聊天首屏不必下载 qrcode 整包,
 // 主 bundle 更小、首屏更快; 真正点二维码/桌面悬浮码时才拉取该 chunk。
 let qrLibPromise = null;

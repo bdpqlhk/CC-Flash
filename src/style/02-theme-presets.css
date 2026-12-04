@@ -1,0 +1,522 @@
+/* 文件表 */
+.list-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
+
+.list-head h3 { margin-bottom: 0; }
+
+.lh-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+.badge { font-size: 11.5px; color: var(--text2); background: rgba(255,255,255,0.05); padding: 4px 10px; border-radius: 20px; border: 1px solid var(--card-border); white-space: nowrap; }
+
+@keyframes btnSpin { to { transform: rotate(360deg); } }
+
+/* 行/按钮 hover 不做位移(translateY): 按下与抬起之间目标移动会让 click 丢失
+   (表现为"点一次没反应要双击") —— 反馈只用颜色/背景, 位置永远稳定可点 */
+/* 行/按钮 hover 不做位移(translateY): 按下与抬起之间目标移动会让 click 丢失
+   (表现为"点一次没反应要双击") —— 反馈只用颜色/背景, 位置永远稳定可点 */
+.file-row { display: flex; align-items: center; gap: 12px; padding: 9px 11px; border-radius: var(--radius-sm); transition: background var(--transition), border-color var(--transition); border: 1px solid transparent; margin-bottom: 2px; }
+
+.file-row:hover { background: var(--card-hover); border-color: var(--card-border); }
+
+/* 时间整体换行, 不在 "月-日" 与 "时:分" 之间拆开 */
+
+/* 五按钮统一几何:30×30 图标钮 / 下载为蓝色主实底,其余中性底+彩色悬停 */
+
+/* 不用 :active 缩放: 过渡期内按钮缩离指针, 快速单击的 mouseup 落到行上 → click 不触发 */
+
+/* 五色区分:打开蓝 / 下载紫 / 复制橙 / 删除灰→红 / 分享绿 */
+
+
+
+
+
+
+
+
+
+
+.btn { display: inline-flex; align-items: center; gap: 5px; padding: 7px 15px; border: none; border-radius: var(--radius-xs); font-size: 13px; font-weight: 500; cursor: pointer; transition: all var(--transition); text-decoration: none; font-family: inherit; white-space: nowrap; }
+
+.btn-ghost { background: transparent; color: var(--text2); border: 1px solid var(--card-border); }
+
+/* 危险按钮: 实心红; hover 加深(勿用半透明规则 —— :not(:disabled) 特异性
+   高于无冒号定义, 旧的 rgba 背景会让实心红悬停时褪成淡粉, 像被禁用) */
+/* 危险按钮: 实心红; hover 加深(勿用半透明规则 —— :not(:disabled) 特异性
+   高于无冒号定义, 旧的 rgba 背景会让实心红悬停时褪成淡粉, 像被禁用) */
+.btn-danger { background: var(--danger); color: #0b0e0d; border: 1px solid transparent; }
+
+.btn-danger:hover:not(:disabled) { background: #d9485a; }
+
+.btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: var(--on-accent); box-shadow: 0 2px 8px rgba(79,138,247,0.25); }
+
+.btn:disabled { opacity: 0.4; cursor: default; }
+
+/* 极窄屏下「昵称:」不能被拆成两行; 输入框允许收缩, 不顶出容器 */
+
+/* 消息内代码块与行内代码 */
+.chat-code { background: #0b0f16; border: 1px solid var(--card-border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 12px; line-height: 1.6; color: #c9d6e8; margin: 4px 0; }
+
+.chat-code code { background: none; padding: 0; border: none; }
+
+.chat-inline { background: rgba(255,255,255,0.08); border-radius: 4px; padding: 1px 6px; font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 12px; color: #c9d6e8; }
+
+/* 单条消息操作: 桌面悬停/键盘聚焦显现, 触屏常驻半透明 —— 不挤压正文, 也不抢视觉 */
+
+/* 聊天消息内链接: 悬停变绿 + 提示跳转 */
+.chat-link { color: #6ea8ff; text-decoration: none; border-bottom: 1px dashed rgba(110,168,255,0.55); cursor: pointer; transition: all var(--transition); word-break: break-all; }
+
+.chat-link:hover { color: #5de8a0; border-bottom: 1px solid #5de8a0; }
+
+
+/* 服务与日志页: 控制卡通栏, 底部日志拉伸吃满剩余高度(扫码卡/顶部地址重复区已删 —— 与顶栏冗余) */
+.svc-ctrl { display: flex; flex-direction: column; }
+
+.svc-fields { display: grid; grid-template-columns: minmax(110px, 150px) minmax(0, 1fr); gap: 16px; padding: 0 0 14px; }
+
+.svc-field label { display: block; font-size: 11.5px; color: var(--text3); letter-spacing: 0.5px; margin-bottom: 7px; }
+
+.svc-field .field-hint { font-size: 11.5px; color: var(--text3); margin-top: 7px; }
+
+.svc-field .dir-row { display: flex; gap: 8px; }
+
+.svc-actions { display: flex; gap: 10px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--card-border); }
+
+.svc-actions .btn { padding: 9px 20px; font-size: 13px; border-radius: 8px; }
+
+.qr-empty { width: 204px; height: 204px; border-radius: 10px; border: 1px dashed var(--card-border); display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--text3); line-height: 1.6; }
+
+/* 日志卡是服务页最后的弹性元素: 去掉 max-height 让它撑满剩余高度,
+   底部留白才与其他页面恒定一致(否则窗口越高下方死空白越大) */
+/* 日志卡是服务页最后的弹性元素: 去掉 max-height 让它撑满剩余高度,
+   底部留白才与其他页面恒定一致(否则窗口越高下方死空白越大) */
+.svc-log-card { flex: 1 0 320px; display: flex; flex-direction: column; margin-bottom: 8px; min-height: 320px; overflow: hidden; }
+
+.svc-log-card .svc-box { overflow: hidden; }
+
+.svc-skin { margin-bottom: 12px; }
+
+.svc-log-card .logs { flex: 1; height: auto; min-height: 0; }
+
+.svc-skin h3 { margin-bottom: 12px; }
+
+.svc-about { flex: 0 0 auto; margin-bottom: 0; }
+
+.main > .svc-about:last-child { flex: 0 0 auto; }
+
+.svc-about .about-text { font-size: 13px; color: var(--text2); margin: 0; line-height: 1.7; }
+
+.svc-box { background: rgba(255,255,255,0.03); border: 1px solid var(--card-border); border-radius: var(--radius-sm); padding: 12px 14px; }
+
+.svc-box .logs { height: 170px; overflow-y: auto; overflow-x: hidden; font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 12px; line-height: 1.7; color: var(--text2); word-break: break-all; overflow-wrap: anywhere; }
+
+/* 结构化日志行(loguru 形态): 行内流式排布 —— 换行自然折回行首, 不产生悬挂缩进 */
+.log-line { padding: 1px 0; font-size: 12px; line-height: 1.7; color: var(--text2); word-break: break-all; }
+
+.log-ts { color: var(--text3); }
+
+.log-sep { color: var(--text3); opacity: 0.55; }
+
+.log-lvl { display: inline-block; min-width: 52px; font-weight: 700; letter-spacing: 0.5px; }
+
+.lvl-info { color: var(--accent); }
+
+.lvl-ok { color: var(--success); }
+
+.lvl-warn { color: var(--warning); }
+
+.lvl-err { color: var(--danger); }
+
+.log-loc { color: var(--text3); }
+
+.log-msg { color: inherit; }
+
+.log-method { color: var(--accent); font-weight: 600; }
+
+.log-st.st-ok { color: var(--success); }
+
+.log-st.st-bad { color: var(--danger); font-weight: 600; }
+
+.log-empty { color: var(--text3); text-align: center; padding: 24px 0; }
+
+/* 日志关键词搜索: 标题行右侧, 与清空按钮同高 */
+.log-search {
+    display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
+    border: 1px solid var(--card-border); border-radius: 7px; background: var(--bg2);
+    color: var(--text3); min-width: 120px; flex: 0 1 220px; margin-left: auto;
+    transition: border-color var(--transition), background var(--transition);
+}
+
+.log-search:focus-within { border-color: var(--accent); background: var(--card); }
+
+.log-search svg { flex-shrink: 0; opacity: .75; }
+
+.log-search input {
+    flex: 1; min-width: 0; border: none; outline: none; background: none;
+    color: var(--text); font-size: 12px; font-family: inherit; padding: 0;
+}
+
+.log-search input::placeholder { color: var(--text3); }
+
+.log-search-clear {
+    border: none; background: none; color: var(--text3); cursor: pointer;
+    padding: 0 2px; font-size: 11px; line-height: 1;
+}
+
+.log-search-clear:hover { color: var(--text); }
+
+@media (prefers-reduced-motion: reduce) {
+    .chip.run .live-dot, .tx-state-dot.on, .tx-radar-dot.online, .tx-device-dot.online, .tx-radar-sweep { animation: none !important; }
+}
+
+@media (max-width: 980px) {
+ .log-search { flex: 1 1 150px; }
+}
+
+@media (max-width: 720px) {
+ .log-search { flex: 1 1 100%; order: 3; margin-left: 0; }
+}
+
+
+/* ===== 网页端(PyQt 风格单页布局): 顶部品牌+状态, 左文件右聊天 ===== */
+
+/* 断连横幅: 服务停止/地址变更时提示已打开的旧页面 */
+/* 页脚: 版权信息(内容不满一屏时贴底, 超出时顺延在末尾) */
+/* 断连横幅: 服务停止/地址变更时提示已打开的旧页面 */
+/* 页脚: 版权信息(内容不满一屏时贴底, 超出时顺延在末尾) */
+.app-foot { margin-top: auto; padding-top: 10px; text-align: center; color: var(--text3); font-size: 12px; user-select: none; }
+
+/* 版本更新: 关于页版本行 + 更新弹框 */
+.about-ver { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+
+.ver-chip { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: rgba(255,255,255,0.06); border: 1px solid var(--card-border); color: var(--text2); }
+
+.ver-chip.new { color: var(--success); border-color: rgba(52,201,124,0.45); background: var(--success-bg); }
+
+.update-box { max-width: 460px; width: min(460px, calc(100vw - 28px)); }
+
+.upd-rows { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
+
+.upd-row { display: flex; align-items: center; gap: 12px; }
+
+.upd-label { width: 60px; flex-shrink: 0; font-size: 13px; color: var(--text2); }
+
+.upd-notes { margin: 0 0 4px; padding: 10px 12px; border-radius: var(--radius-xs); background: rgba(255,255,255,0.04); border: 1px solid var(--card-border); font-family: inherit; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow-y: auto; color: var(--text2); text-align: left; }
+
+/* CC设置页: 设置行 + iOS 风格开关 */
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 0; }
+
+.setting-info { flex: 1; min-width: 0; }
+
+.setting-title { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+
+.setting-desc { font-size: 12px; color: var(--text3); line-height: 1.5; }
+
+.switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; border-radius: 999px; border: none; cursor: pointer; background: rgba(255,255,255,0.14); transition: background 0.2s; padding: 0; }
+/* 触控热区: 视觉保持紧凑, 实际可点范围至少 48×32, 手机设置页更容易点中 */
+.switch::before { content: ""; position: absolute; inset: -7px; }
+
+.switch.on { background: var(--accent); }
+
+.switch .knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+
+.switch.on .knob { transform: translateX(20px); }
+
+.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 失联全屏: 电视"无信号"测试卡(网页端专用, 电脑/手机浏览器表现一致); 层级低于 toast, 高于其余全部 */
+.nosignal-overlay { position: fixed; inset: 0; z-index: 1002; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+
+/* 移动壳连接门: 未配置电脑地址时的全屏引导(压过一切页面内容, 高于 nosignal) */
+.cg-loading { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 5px var(--accent-bg); animation: dotWave 1.2s ease-in-out infinite; }
+
+.connect-gate { position: fixed; inset: 0; z-index: 1005; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
+
+.connect-card { max-width: 420px; width: 100%; background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius); padding: 26px 24px; box-shadow: var(--shadow-lg); }
+
+.connect-card h3 { margin-bottom: 10px; font-size: 17px; }
+
+.connect-card p { color: var(--text2); font-size: 13px; line-height: 1.7; margin-bottom: 16px; }
+
+.connect-card code { background: rgba(127,176,255,.12); color: var(--accent-text); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; }
+
+.cg-row { display: flex; gap: 10px; }
+
+.cg-row input { flex: 1; min-width: 0; padding: 11px 14px; font-size: 15px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--bg2); color: var(--text); outline: none; font-family: inherit; }
+
+.cg-row input:focus { border-color: var(--accent); }
+
+.cg-row .btn { white-space: nowrap; height: auto; padding: 0 20px; }
+
+.cg-err { margin-top: 12px; color: var(--danger); font-size: 12.5px; }
+
+.nosignal-overlay .ns-img { width: min(68vmin, 420px); max-width: 86vw; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,0.5); }
+
+.nosignal-overlay h3 { margin: 14px 0 0; font-size: 20px; }
+
+.nosignal-overlay .ns-line { margin: 4px 0 0; color: var(--text2); font-size: 13.5px; line-height: 1.7; max-width: 560px; }
+
+.nosignal-overlay .ns-sub { margin: 0; color: var(--text3); font-size: 12.5px; line-height: 1.7; max-width: 560px; }
+
+/* 网页端页头: 品牌左 + 状态/复制/二维码右, 单行排布; 窄屏标题区自动压缩 */
+
+/* 高度锁定为一屏(消息内部滚动), 卡片不随消息数无限拉长;
+   左列(文件列表)更长时卡片吸顶跟随, 聊天输入框始终可见 —— 常见聊天面板形态 */
+
+@media (max-width: 980px) {
+   /* 手机: 聊天走悬浮球 + 底部面板, 与 PyQt 版一致 */
+    /* 窄屏页头: 收紧间距与控件尺寸, 标题区可压缩, 保证一行放得下 */
+    /* 手机: 聊天走悬浮球 + 底部面板, 与 PyQt 版一致 */
+
+    /* 窄屏顶栏: 状态+复制/二维码/浏览器按钮与主标题同一行, 靠右; 标题区可收缩 */
+    .topbar { flex-wrap: nowrap; }
+
+    .topbar-head { flex: 1 1 auto; min-width: 0; }
+
+    .topbar .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .topbar-url { flex: 0 0 auto; margin-left: auto; justify-content: flex-end; }
+
+    .topbar-url .url-box { flex: 0 0 auto; }
+
+    /* 窄屏聊天面板: 清空数据放右侧第二行, 关闭钮独占右上角 */
+}
+
+/* 超窄屏(320px 级): 页头控件收紧, 保证品牌名与状态/图标同行不折行 */
+@media (max-width: 360px) {
+}
+
+/* 再窄就舍弃副标题(纯装饰), 优先保证品牌与状态可读 */
+@media (max-width: 340px) {
+  /* 超窄屏优先保住「消息发送」标题：状态胶囊只留呼吸点 */
+  .tx-room-head .chip-label { display: none; }
+  .tx-room-head .chip { padding: 4px 7px; gap: 0; }
+}
+
+/* Toast / 弹窗 */
+/* toast 必须高于所有弹层/启动门, 否则"启动失败/配对失败"提示会被遮罩吞掉 */
+/* Toast / 弹窗 */
+/* toast 必须高于所有弹层/启动门, 否则"启动失败/配对失败"提示会被遮罩吞掉 */
+.toast-container { position: fixed; bottom: 24px; right: 24px; display: flex; flex-direction: column-reverse; gap: 8px; z-index: 1010; max-width: 360px; }
+/* 底部有输入栏时把 toast 抬到输入栏上方: 否则「正在发送/已复制」会盖住发送按钮,
+   窄窗下直接挡住主操作。 */
+body:has(.tx-composer) .toast-container { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+/* 手机 App 底部还有「发送/设置」标签栏: 再抬 56px, 否则 toast 仍会压住输入栏/标签。 */
+body:has(.shell.has-mobile-tabs) .toast-container { bottom: calc(148px + env(safe-area-inset-bottom, 0px)); }
+body:has(.dialog-overlay) .toast-container { bottom: auto; top: calc(12px + env(safe-area-inset-top, 0px)); }
+
+.toast-msg { padding: 12px 18px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; box-shadow: var(--shadow-lg); animation: toastIn 0.3s ease; border: 1px solid var(--card-border); display: flex; align-items: center; gap: 12px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+
+/* Toast 内操作(撤销): 文本色按钮, 不抢提示本身 */
+.toast-act { flex-shrink: 0; padding: 2px 6px; border: none; border-radius: 5px; background: transparent; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+
+.toast-act:hover { background: rgba(255,255,255,0.08); text-decoration: underline; }
+
+@keyframes toastIn { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+
+/* 窄屏: 提示条抬高到悬浮球/聊天输入栏之上并右对齐, 避免遮挡发送按钮 */
+@media (max-width: 980px) {
+    .toast-container { left: 16px; right: 16px; max-width: none; align-items: flex-end; bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+}
+
+.toast-success { background: rgba(52,201,124,0.2); color: #5de8a0; }
+
+.toast-error { background: rgba(242,89,107,0.2); color: #f57483; }
+
+/* 点对点发送弹框 */
+
+
+
+
+
+
+
+
+/* ===== 应用内文件预览: 全屏层 + 顶部关闭按钮(关闭即回聊天) ===== */
+.pv-overlay {
+    position: fixed; inset: 0; z-index: 1004;
+    display: flex; flex-direction: column;
+    background: rgba(8, 10, 15, .96);
+    backdrop-filter: blur(10px);
+    animation: pvIn .16s ease;
+}
+
+@keyframes pvIn { from { opacity: 0; } to { opacity: 1; } }
+
+.pv-head {
+    flex-shrink: 0; display: flex; align-items: center; gap: 12px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+    color: #e9edf5; border-bottom: 1px solid rgba(255,255,255,.10);
+}
+
+.pv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; }
+
+.pv-close {
+    flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
+    height: 32px; padding: 0 12px; border: 1px solid rgba(255,255,255,.16);
+    border-radius: 16px; background: rgba(255,255,255,.08); color: #fff;
+    font-size: 13px; cursor: pointer; transition: background .15s, border-color .15s;
+}
+
+.pv-close:hover { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.26); }
+
+.pv-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; overflow: auto; overscroll-behavior: contain; }
+
+.pv-body img, .pv-body video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+
+.pv-body video { width: 100%; }
+
+.pv-body audio { width: min(520px, 100%); }
+
+.pv-body iframe { width: 100%; height: 100%; border: none; border-radius: 8px; background: #fff; }
+
+.pv-text {
+    /* 短文本不要缩成一条居中的横条: 铺满预览区、从左上开始排版 */
+    width: 100%; height: 100%; max-height: 100%; align-self: stretch; box-sizing: border-box;
+    margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    background: var(--card); color: var(--text); border: 1px solid var(--card-border);
+    border-radius: 10px; padding: 16px; font: 13px/1.65 "SF Mono", Menlo, Consolas, monospace;
+}
+
+.pv-tip { color: rgba(255,255,255,.7); font-size: 13px; }
+
+.pv-tip.err { color: #ff9aa7; }
+
+@media (max-width: 980px) {
+
+    .pv-head { padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px; }
+
+    .pv-close { height: 34px; padding: 0 14px; font-size: 14px; }
+
+    .pv-body { padding: 8px; }
+
+    .pv-text { font-size: 13.5px; padding: 12px; }
+}
+
+
+/* 弹层允许滚动: iOS 键盘弹出/横屏矮视口时按钮不能被挤出屏幕 */
+.dialog-overlay {
+    /* 配对/删除/二维码/昵称等模态必须高于预览与附近设备层: 401 时配对框不能被
+       预览层(1004)或 peer 层(1003)盖住, 否则用户只看到"加载失败"却找不到输入框 */
+    position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 1008;
+    display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(3px); overflow-y: auto; overscroll-behavior: contain;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.dialog-box { max-height: calc(100dvh - 32px); overflow-y: auto; }
+
+/* 统一确认框必须高于其它 .dialog-overlay(1008): 与传输历史等弹框同层时,
+   按 DOM 顺序后者在上, 确认框会被压在后面点不到(2026-11-28 清空历史实测)。
+   1009 高于全部常规弹框、低于 toast(1010), 反馈提示仍可见 */
+.app-confirm-overlay { z-index: 1009; }
+
+.dialog-box { background: var(--bg2); border: 1px solid var(--card-border); border-radius: 16px; padding: 20px; max-width: 380px; width: min(380px, calc(100vw - 28px)); box-shadow: var(--shadow-lg); text-align: center; }
+
+.dialog-box h4 { font-size: 17px; line-height: 1.3; margin-bottom: 8px; }
+
+.dialog-box p { font-size: 13px; line-height: 1.65; color: var(--text2); margin-bottom: 16px; word-break: break-all; }
+
+.dialog-box .dialog-actions { gap: 10px; }
+.dialog-box .dialog-actions .btn, .diag-actions .btn { border-radius: 10px; }
+.dialog-box .dialog-actions .btn { flex: 1; min-width: 0; min-height: 38px; justify-content: center; }
+
+input::placeholder, textarea::placeholder { color: var(--text3); opacity: 1; }
+
+.dialog-box .qr-img { width: 200px; height: 200px; border-radius: 8px; background: #fff; padding: 6px; margin: 10px auto; display: block; }
+
+.dialog-actions { display: flex; gap: 10px; justify-content: center; }
+
+
+/* 访问码配对弹框: 精简两行式 —— 标题 + 一句副题 + 居中输入 + 通栏渐变按钮 */
+.pin-box { max-width: 320px; }
+.dialog-ic { width: 42px; height: 42px; margin: 0 auto 10px; border-radius: 13px; display: grid; place-items: center; background: var(--accent-bg); color: var(--accent-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent); }
+
+.pin-box h4 { font-size: 17px; }
+
+.pin-box .pin-sub { margin: 0 0 16px; font-size: 12.5px; color: var(--text3); }
+
+.pin-box .pin-input { text-align: center; letter-spacing: 3px; font-size: 16px; padding: 12px; border-radius: 10px; }
+
+.pin-box .pin-input::placeholder { letter-spacing: 2px; }
+
+/* display:flex + justify-content:center: .btn 是 inline-flex 且无主轴居中,
+   通栏(width:100%)后文字会贴左端 —— 覆写为块级 flex 并主轴居中 */
+/* display:flex + justify-content:center: .btn 是 inline-flex 且无主轴居中,
+   通栏(width:100%)后文字会贴左端 —— 覆写为块级 flex 并主轴居中 */
+.pin-box .pin-btn { width: 100%; display: flex; align-items: center; justify-content: center; margin-top: 12px; padding: 12px 0; font-size: 14.5px; font-weight: 600; border-radius: 10px; letter-spacing: 6px; text-indent: 6px; }
+
+.pin-box .pin-btn:active { transform: scale(0.98); }
+
+
+/* 窄屏:侧栏变顶部导航 */
+@media (max-width: 980px) {
+    .shell { flex-direction: column; height: auto; min-height: 100vh; }
+    /* 侧栏此时变横向导航条 —— 常驻二维码塞进横条会撑出 ~140px 白卡(移动壳必然命中:
+       本机即服务端, running 恒真)。手机扫自身屏幕无意义, 需要时走顶栏二维码按钮弹窗 */
+    .sidebar { width: 100%; flex-direction: row; align-items: center; padding: 10px 14px; border-right: none; border-bottom: 1px solid var(--card-border); overflow-x: auto; gap: 8px; }
+    .brand { padding: 0 8px 0 0; }
+    .brand .t { display: none; }
+    .nav { flex-direction: row; flex: 1; }
+    .nav-item { width: auto; padding: 8px 12px; white-space: nowrap; }
+    .nav-item.active { box-shadow: none; }
+    .side-foot { display: none; }
+    .sidebar.collapsed { width: 100%; padding: 10px 14px; }
+    .sidebar.collapsed .brand { justify-content: flex-start; padding: 0 8px 0 0; }
+    .sidebar.collapsed .intro-entry { display: inline-flex; }
+    .sidebar.collapsed .nav-item { justify-content: flex-start; padding: 8px 12px; gap: 10px; }
+    .sidebar.collapsed .side-foot { padding: 0; align-items: center; }
+        .main { padding: 14px; }
+    .svc-fields { grid-template-columns: 1fr; }
+    .svc-log-card { flex: none; height: 340px; }
+}
+
+
+@media (min-width: 721px) and (max-width: 980px) {
+
+    .sidebar.collapsed .nav-label { display: inline; }
+}
+
+
+/* 更窄(桌面壳窗口最小可到 560px): 导航只留图标, 名称靠按钮 title 悬停提示 ——
+   品牌 + 4 个入口 + 运行状态在最小宽度也能一行放下, 不再横向滚动。
+   仅命中桌面壳专属类(.sidebar/.nav-item/.side-*), 网页端无这些节点不受影响 */
+/* 更窄(桌面壳窗口最小可到 560px): 导航只留图标, 名称靠按钮 title 悬停提示 ——
+   品牌 + 4 个入口 + 运行状态在最小宽度也能一行放下, 不再横向滚动。
+   仅命中桌面壳专属类(.sidebar/.nav-item/.side-*), 网页端无这些节点不受影响 */
+@media (max-width: 720px) {
+    .nav-item { padding: 8px 9px; }
+    .nav-label { display: none; }
+    /* 未读徽标改为角标, 贴在图标右上角(nav-item 本身 position:relative) */
+    .nav-badge { position: absolute; top: 2px; right: 0; margin-left: 0; }
+}
+
+/* display 必须是 flex 而非 none: v-show 真值时清掉内联 display, 回落到样式表值 ——
+   此前写成 none 导致未读徽标在任何设备上都永不显示(v-show 形同虚设) */
+
+@keyframes sheetUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+
+#sheet-chat-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* 面板关闭钮: 32px 圆形幽灵钮, 常态中性灰, 悬停泛红提示可关闭 */
+
+
+/* 微信内打开提示条 */
+.wx-banner { position: sticky; top: 0; z-index: 940; flex: 0 0 auto; width: 100%; background: rgba(7,193,96,0.15); color: var(--accent-text); border-bottom: 1px solid rgba(7,193,96,0.35); padding: 8px 14px; text-align: center; font-size: 12.5px; line-height: 1.5; }
+
+
+/* ===== 服务配置输入 ===== */
+.svc-input { width: 100%; padding: 8px 12px; font-size: 13.5px; font-family: "SF Mono","Cascadia Code",Consolas,monospace; border: 1px solid var(--card-border); border-radius: var(--radius-xs); background: rgba(255,255,255,0.04); color: var(--text); outline: none; transition: border-color var(--transition); }
+
+.svc-input:focus { border-color: var(--accent); }
+
+.svc-input::placeholder { color: var(--text3); opacity: 1; }
+
+.svc-input:disabled { opacity: 0.5; cursor: not-allowed; }
+
+
+/* ===== 外观主题 ===== */
+/* 皮肤设置: 两行"标签+控件"形态(macOS 设置页风格) —— 外观行 + 配色行 */
+.skin-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+
+.skin-label { width: 42px; flex-shrink: 0; font-size: 12.5px; color: var(--text2); }
+
+.theme-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }

@@ -58,7 +58,7 @@ getrandom = "0.2"
 # 仅保留实际用到的 http1/json/query/tokio/ws
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "io-util"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }
 # 自定义 accept 循环: 连接数上限 + HTTP 请求头读超时（防止未认证空连接 DoS）
 hyper-util = { version = "0.1", features = ["server", "http1", "tokio", "service"] }
 # 本机服务只提供明文 HTTP/1.1（含 WebSocket 升级），不引入 HTTP/2 自动协商以减体积

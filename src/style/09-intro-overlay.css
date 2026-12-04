@@ -1,0 +1,577 @@
+/* ---------- 发送页 ---------- */
+.shell.has-mobile-tabs .tx-head { align-items: flex-start; padding: calc(14px + env(safe-area-inset-top, 0px)) 20px 4px; }
+.shell.has-mobile-tabs .tx-room-title { flex: 1; min-width: 0; }
+.shell.has-mobile-tabs .tx-room-title h1 {
+    margin: 7px 0 0;
+    font: 600 28px/1 -apple-system, "PingFang SC", "Avenir Next", sans-serif;
+    letter-spacing: -.04em;
+    color: var(--text);
+}
+.shell.has-mobile-tabs .tx-room-title p { margin: 4px 0 0; font: 11px/1.5 var(--mono); color: var(--text2); }
+.shell.has-mobile-tabs .tx-acts { display: none; }
+.shell.has-mobile-tabs .m-head-dots { margin-top: 8px; letter-spacing: .1em; }
+.shell.has-mobile-tabs .tx-more { top: calc(58px + env(safe-area-inset-top, 0px)); border-radius: 0; background: var(--bg2); }
+.shell.has-mobile-tabs .tx-more button { border-radius: 0; font: 12px/1.2 var(--mono); }
+.shell.has-mobile-tabs .m-target-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 5px 20px 0;
+    padding: 8px 9px;
+    border: 1px solid var(--card-border);
+    background: color-mix(in srgb, var(--bg2) 75%, transparent);
+    font: 11.5px/1 var(--mono);
+    color: var(--text2);
+}
+.shell.has-mobile-tabs .m-target-bar b { color: var(--accent-text); font-weight: 500; }
+.shell.has-mobile-tabs .m-target-bar .m-tb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell.has-mobile-tabs .m-target-bar .m-sig { display: flex; align-items: flex-end; gap: 2px; height: 12px; flex-shrink: 0; }
+.shell.has-mobile-tabs .m-target-bar .m-sig i { width: 3px; background: var(--accent); }
+.shell.has-mobile-tabs .m-target-bar .m-sig i:nth-child(1) { height: 4px; }
+.shell.has-mobile-tabs .m-target-bar .m-sig i:nth-child(2) { height: 7px; }
+.shell.has-mobile-tabs .m-target-bar .m-sig i:nth-child(3) { height: 9px; }
+.shell.has-mobile-tabs .m-target-bar .m-sig i:nth-child(4) { height: 12px; }
+.shell.has-mobile-tabs .m-target-bar .m-sig i.off { background: var(--text3); opacity: .4; height: 12px; }
+.shell.has-mobile-tabs .m-target-bar .m-ip { margin-left: auto; color: var(--text3); white-space: nowrap; }
+.shell.has-mobile-tabs .m-tb-clear { flex-shrink: 0; width: 24px; height: 24px; border: 1px solid var(--card-border); border-radius: 0; background: transparent; color: var(--text3); font: 10px/1 var(--mono); cursor: pointer; }
+.shell.has-mobile-tabs .tx-target-note { display: none; }
+
+.shell.has-mobile-tabs .tx-list { padding: 8px 20px 10px; }
+.shell.has-mobile-tabs .tx-date {
+    margin: 8px 0 12px;
+    font: 11px/1 var(--mono);
+    letter-spacing: .08em;
+    color: var(--text3);
+    text-align: left;
+}
+.shell.has-mobile-tabs .tx-composer {
+    /* 底部 tab 栏已用 env(safe-area-inset-bottom) 预留 Home 指示条高度,
+       输入栏再加一次会多出约 34px 空白 */
+    margin: 0 12px 10px;
+    padding: 8px 4px 0;
+    gap: 7px;
+    border-top: 1px solid var(--card-border);
+    background: transparent;
+}
+.shell.has-mobile-tabs .tx-plus {
+    width: 38px;
+    min-width: 38px;
+    height: 38px;
+    border-radius: 0;
+    border: 1px solid var(--card-border);
+    background: transparent;
+    color: var(--text2);
+}
+.shell.has-mobile-tabs .tx-input {
+    height: 38px;
+    min-height: 38px;
+    /* 上下留白 + 22px 行高 = 38px 内容区: 单行占位文案垂直居中。
+       旧值 padding:0 会把文字顶在输入框上沿。 */
+    padding: 7px 10px;
+    border: 1px solid var(--card-border);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg2) 82%, transparent);
+    font-size: 16px;
+    line-height: 22px;
+    font-family: var(--mono);
+    color: var(--text);
+}
+.shell.has-mobile-tabs .tx-input::placeholder { color: var(--text3); }
+.shell.has-mobile-tabs .tx-send {
+    width: 54px;
+    height: 38px;
+    padding: 0;
+    white-space: nowrap;
+    border-radius: 0;
+    background: var(--accent);
+    color: #0b0e0d;
+    font: 700 12px/1 var(--mono);
+}
+
+/* ---------- 文件页 ---------- */
+.shell.has-mobile-tabs .tx-files.sheet { background: var(--bg); border-radius: 0; }
+.shell.has-mobile-tabs .tx-grab,
+.shell.has-mobile-tabs .tx-files-head { display: none; }
+/* 保留排序/全选/刷新功能，但收成 dir-2 的等宽小控件 */
+.shell.has-mobile-tabs .tx-files-tools { align-items: center; gap: 10px; padding: 6px 20px 2px; }
+.shell.has-mobile-tabs .tx-sort { display: flex; gap: 10px; }
+.shell.has-mobile-tabs .tx-sort button { padding: 4px 0; border: 0; background: transparent; color: var(--text3); font: 11px/1 var(--mono); letter-spacing: .04em; cursor: pointer; }
+.shell.has-mobile-tabs .tx-sort button.on { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.shell.has-mobile-tabs .tx-selall { margin-left: auto; display: flex; align-items: center; gap: 4px; font: 11px/1 var(--mono); color: var(--text3); }
+.shell.has-mobile-tabs .tx-mini { width: 28px; height: 28px; border: 1px solid var(--card-border); border-radius: 3px; background: transparent; color: var(--text2); }
+.shell.has-mobile-tabs .tx-files-list { padding: 4px 20px 0; }
+.shell.has-mobile-tabs .tx-frow {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    padding: 9px 0;
+    border: 0;
+    border-top: 1px solid var(--card-border);
+    border-radius: 0;
+    background: transparent;
+}
+.shell.has-mobile-tabs .tx-frow .tx-thumb,
+.shell.has-mobile-tabs .tx-frow .tx-frow-acts { display: none; }
+.shell.has-mobile-tabs .tx-frow .tx-check { display: none; }
+.shell.has-mobile-tabs .tx-files.m-select .tx-frow { grid-template-columns: 16px 28px minmax(0, 1fr); }
+.shell.has-mobile-tabs .tx-files.m-select .tx-check { display: grid; grid-column: 2; grid-row: 1; }
+.shell.has-mobile-tabs .tx-files.m-select .tx-finfo2 { grid-column: 3; }
+.shell.has-mobile-tabs .m-file-no { display: block; font: 11px/1 var(--mono); color: var(--text3); }
+.shell.has-mobile-tabs .tx-finfo2 { min-width: 0; }
+.shell.has-mobile-tabs .tx-fname2 {
+    font: 13.5px/1.4 var(--mono);
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.shell.has-mobile-tabs .tx-fmeta2 { font: 11.5px/1.5 var(--mono); color: var(--text3); }
+.shell.has-mobile-tabs .m-pbar { height: 2px; margin-top: 5px; background: var(--card-border); }
+.shell.has-mobile-tabs .m-pbar i { display: block; height: 100%; background: var(--accent); }
+.shell.has-mobile-tabs .m-drop {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 52px;
+    margin: 10px 0 14px;
+    border: 1px dashed var(--card-border);
+    border-radius: 0;
+    background: transparent;
+}
+.shell.has-mobile-tabs .m-drop b { font: 11.5px/1.4 var(--mono); letter-spacing: .1em; color: var(--accent-text); }
+.shell.has-mobile-tabs .m-drop span { font: 11px/1.4 var(--mono); color: var(--text3); }
+
+/* HISTORY: 手机端按 dir-2 改为底部 sheet */
+.shell.has-mobile-tabs .history-overlay { align-items: flex-end; padding: 0; }
+.shell.has-mobile-tabs .history-overlay .history-box {
+    width: 100%;
+    max-width: none;
+    max-height: 74vh;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 发送页里的文件消息 / 批量卡片同样收成 dir-2 的分隔行 */
+.shell.has-mobile-tabs .tx-file { margin: 0; padding: 9px 0; border-top: 1px solid var(--card-border); }
+.shell.has-mobile-tabs .tx-file .tx-ava { display: none; }
+.shell.has-mobile-tabs .tx-file .tx-file-col { max-width: 100%; }
+.shell.has-mobile-tabs .tx-file .tx-name .nm { font: 11px/1.5 var(--mono); color: var(--success); }
+.shell.has-mobile-tabs .tx-file.out .tx-name .nm { color: var(--accent-text); }
+.shell.has-mobile-tabs .tx-file .tx-name .tm { font: 11px/1.4 var(--mono); color: var(--text3); }
+.shell.has-mobile-tabs .tx-filecard,
+.shell.has-mobile-tabs .tx-groupcard {
+    border-radius: 0;
+    border: 1px solid var(--card-border);
+    background: color-mix(in srgb, var(--bg2) 75%, transparent);
+}
+.shell.has-mobile-tabs .tx-file-actions button,
+.shell.has-mobile-tabs .tx-group-head,
+.shell.has-mobile-tabs .tx-gtitle b,
+.shell.has-mobile-tabs .tx-gtitle small { font-family: var(--mono); }
+.shell.has-mobile-tabs .tx-file-actions button { border-radius: 0; font-size: 12.5px; }
+.shell.has-mobile-tabs .tx-files-empty .btn-primary { border-radius: 0; font-family: var(--mono); font-size: 10px; }
+.shell.has-mobile-tabs .tx-upload-strip,
+.shell.has-mobile-tabs .tx-jump { font-family: var(--mono); }
+
+.shell.has-mobile-tabs .tx-file .tx-fmeta { font-size: 12px; }
+.shell.has-mobile-tabs .tx-fname { font-size: 13.5px; }
+
+.shell.has-mobile-tabs .tx-ficon { font-size: 11px; }
+.shell.has-mobile-tabs .tx-file .tx-name .tm { font-size: 11px; }
+
+/* iOS 聚焦 <16px 输入框会缩放整页: 手机端历史搜索统一 16px */
+.shell.has-mobile-tabs .history-search { font-size: 16px; }
+
+/* 浅色主题的危险色更深: 未读角标/危险按钮改用白字 (深色主题用深字) */
+[data-mode="light"] .nav-badge,
+[data-mode="light"] .mtab-dot.unread,
+[data-mode="light"] .btn-danger { color: #fff; }
+
+[data-mode="light"][data-theme="signal"] .tx-file-actions button.danger { color: #a33629; }
+
+/* 介绍页: 图标改为标题左侧的行内字形, 不再用「图标方块 + 标题」的卡片模板 */
+.intro-overlay .cards .card {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    column-gap: 12px;
+    align-content: start;
+}
+.intro-overlay .cards .card .cico {
+    grid-column: 1;
+    grid-row: 1;
+    width: 28px;
+    height: 28px;
+    margin: 1px 0 0;
+    border-radius: 0;
+    background: transparent;
+    border: 0;
+    color: var(--accent-text);
+}
+.intro-overlay .cards .card h3 { grid-column: 2; grid-row: 1; margin: 2px 0 8px; }
+.intro-overlay .cards .card p { grid-column: 1 / -1; grid-row: 2; }
+.intro-overlay .cards .card .tags { grid-column: 1 / -1; grid-row: 3; }
+
+.intro-overlay .points .pt {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    column-gap: 10px;
+    align-content: start;
+}
+.intro-overlay .points .pt .pico {
+    grid-column: 1;
+    grid-row: 1;
+    width: 26px;
+    height: 26px;
+    margin: 1px 0 0;
+    border-radius: 0;
+    background: transparent;
+    border: 0;
+    color: var(--success);
+}
+.intro-overlay .points .pt h3 { grid-column: 2; grid-row: 1; margin: 2px 0 8px; }
+.intro-overlay .points .pt p { grid-column: 1 / -1; grid-row: 2; }
+
+[data-mode="light"] .chip.run {
+    background: rgba(40,122,86,0.10);
+    color: #1f6a49;
+    border-color: rgba(40,122,86,0.35);
+}
+
+/* 历史面板: 根级弹层不在 .shell 内, 用 is-mobile 类做底部 sheet */
+.history-overlay.is-mobile { align-items: flex-end; padding: 0; }
+.history-overlay.is-mobile .history-box {
+    width: 100%;
+    max-width: none;
+    max-height: 74vh;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 手机雷达点位: 加大实心圆 + 高低对比描边, 取消呼吸透明度, 选中用实心强调环 */
+.shell.has-mobile-tabs .tx-radar-dot {
+    width: 15px;
+    height: 15px;
+    border: 3px solid var(--bg2);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 45%, transparent),
+                0 2px 6px rgba(0, 0, 0, 0.28);
+    opacity: 1;
+}
+.shell.has-mobile-tabs .tx-radar-dot.online { animation: none; }
+.shell.has-mobile-tabs .tx-radar-dot.busy { background: var(--warning); }
+.shell.has-mobile-tabs .tx-radar-dot.away { background: var(--text3); opacity: 0.9; }
+.shell.has-mobile-tabs .tx-radar-dot.on,
+.shell.has-mobile-tabs .tx-radar-dot:hover,
+.shell.has-mobile-tabs .tx-radar-dot:focus-visible {
+    transform: translate(-50%, -50%) scale(1.18);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 75%, transparent),
+                0 0 0 5px var(--bg2),
+                0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* ============================================================
+ * 2026-11-25 手机 App 细节打磨
+ * - 底栏选中态使用当前皮肤强调色
+ * - 未读角标收紧到标签旁
+ * - 发送页消息改为微信式左右气泡
+ * - 设备页去掉本机行、露出每台设备的历史入口、雷达收小
+ * - 设置页补齐关于/版本/检查更新/版权
+ * ============================================================ */
+
+/* 底栏: 选中块跟随 --accent, 六套皮肤自动换色 */
+.shell.has-mobile-tabs .mtab { transition: color .15s, background .15s; }
+.shell.has-mobile-tabs .mtab.on {
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    color: var(--accent-text);
+}
+.shell.has-mobile-tabs .mtab.on::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 22px;
+    height: 2px;
+    transform: translateX(-50%);
+    background: var(--accent);
+}
+.shell.has-mobile-tabs .mtab .mtab-dot.unread {
+    top: 21px;
+    right: auto;
+    left: calc(50% + 12px);
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    border: 2px solid var(--panel);
+    font: 700 8px/14px var(--mono);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
+}
+
+/* 发送页: 微信式消息气泡。头像回到消息行, 自己/对方分列两边 */
+.shell.has-mobile-tabs .tx-list { padding: 8px 16px 10px; }
+.shell.has-mobile-tabs .tx-list > .tx-msg,
+.shell.has-mobile-tabs .tx-list > .tx-file,
+.shell.has-mobile-tabs .tx-list > .tx-date,
+.shell.has-mobile-tabs .tx-list > .tx-receipt-block {
+    width: 100%;
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+}
+.shell.has-mobile-tabs .tx-date {
+    margin: 10px auto 12px;
+    font: 11px/1.3 var(--mono);
+    letter-spacing: .06em;
+    text-align: center;
+    color: var(--text3);
+}
+.shell.has-mobile-tabs .tx-msg {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    margin: 10px auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.shell.has-mobile-tabs .tx-msg .tx-ava {
+    display: grid;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    font-size: 15px;
+}
+.shell.has-mobile-tabs .tx-msg .tx-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: auto;
+    max-width: calc(100% - 38px);
+    min-width: 0;
+}
+.shell.has-mobile-tabs .tx-msg.out .tx-col { align-items: flex-end; }
+.shell.has-mobile-tabs .tx-msg .tx-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    margin: 0 2px 4px;
+    font-size: 11px;
+}
+.shell.has-mobile-tabs .tx-msg .tx-name .nm {
+    display: inline-block;
+    max-width: 140px;
+    margin: 0;
+    font: 500 11px/1.4 var(--mono);
+    color: var(--text2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.shell.has-mobile-tabs .tx-msg.out .tx-name .nm { color: var(--accent-text); }
+.shell.has-mobile-tabs .tx-msg .tx-name .tm {
+    display: inline-block;
+    margin: 0;
+    font: 11px/1.4 var(--mono);
+    color: var(--text3);
+}
+.shell.has-mobile-tabs .tx-msg .tx-bubble {
+    grid-column: auto;
+    grid-row: auto;
+    max-width: 100%;
+    min-height: 0;
+    padding: 8px 11px;
+    border: 1px solid var(--card-border);
+    border-radius: 4px 12px 12px 12px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.6;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 6%, transparent);
+}
+.shell.has-mobile-tabs .tx-msg.out .tx-bubble {
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--card-border));
+    border-radius: 12px 4px 12px 12px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--card));
+    color: var(--text);
+}
+.shell.has-mobile-tabs .tx-msg .tx-bubble .chat-link { color: var(--accent-text); }
+.shell.has-mobile-tabs .tx-msg .tx-bubble .chat-code,
+.shell.has-mobile-tabs .tx-msg .tx-bubble code.chat-inline {
+    border-color: color-mix(in srgb, var(--text) 10%, transparent);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.shell.has-mobile-tabs .tx-msg .tx-foot {
+    grid-column: auto;
+    grid-row: auto;
+    display: none;
+    width: 100%;
+    margin-top: 4px;
+}
+.shell.has-mobile-tabs .tx-msg.active .tx-foot { display: flex; }
+/* 系统回执/时间提示居中, 不再画横贯整行的虚线框 */
+.shell.has-mobile-tabs .tx-receipt-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    margin: 10px auto;
+    max-width: min(88%, 560px);
+}
+.shell.has-mobile-tabs .tx-receipt-time {
+    font: 11px/1.3 var(--mono);
+    letter-spacing: .04em;
+    color: var(--text3);
+    text-align: center;
+}
+.shell.has-mobile-tabs .tx-receipt {
+    display: block;
+    padding: 4px 9px;
+    border: 0;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--bg2) 80%, transparent);
+    color: var(--text3);
+    font: 11px/1.55 var(--mono);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.shell.has-mobile-tabs .tx-receipt.err {
+    color: var(--danger);
+    background: var(--danger-bg);
+}
+
+/* 文件消息与文字消息同样带头像, 不再像一条独立的分隔清单 */
+.shell.has-mobile-tabs .tx-file {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    margin: 10px auto;
+    padding: 0;
+    border: 0;
+}
+.shell.has-mobile-tabs .tx-file .tx-ava {
+    display: grid;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    font-size: 15px;
+}
+.shell.has-mobile-tabs .tx-file .tx-file-col { max-width: calc(100% - 38px); }
+
+/* 设备页: 每台设备都露出历史入口; 雷达收小, 把高度留给设备列表 */
+.shell.has-mobile-tabs .tx-device-actions {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    width: auto;
+    gap: 0;
+}
+.shell.has-mobile-tabs .tx-device-fav,
+.shell.has-mobile-tabs .tx-device-history {
+    display: grid;
+    width: 28px;
+    height: 28px;
+}
+.shell.has-mobile-tabs .tx-radar-wrap { padding: 6px 0 0; }
+.shell.has-mobile-tabs .tx-radar,
+.shell.has-mobile-tabs .tx-devices.is-inline .tx-radar {
+    width: min(178px, 52vw);
+    height: min(178px, 52vw);
+    margin: 6px auto 5px;
+}
+@media (max-height: 520px) and (orientation: landscape) {
+    /* 横屏高度本来就紧张: 保留原来的小雷达, 不让新尺寸把它撑大 */
+    .shell.has-mobile-tabs .tx-devices.is-inline .tx-radar { width: 96px; height: 96px; }
+}
+.shell.has-mobile-tabs .tx-radar::before { inset: 14%; }
+.shell.has-mobile-tabs .tx-radar::after { inset: 31%; }
+.shell.has-mobile-tabs .tx-radar-sweep { inset: 8%; }
+.shell.has-mobile-tabs .tx-radar-self { width: 38px; height: 38px; }
+
+/* 设置页: 关于区保持简单三段式, 不与上方开关抢夺注意力 */
+.m-about {
+    margin-top: 14px;
+    padding: 16px 0 2px;
+    border-top: 1px solid var(--card-border);
+}
+.m-about-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+}
+.m-about-head h2 {
+    margin: 0;
+    font: 11px/1 var(--mono);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--text3);
+}
+.m-about-kicker {
+    flex-shrink: 0;
+    font: 11px/1 var(--mono);
+    letter-spacing: .03em;
+    color: var(--text3);
+}
+.m-about-text {
+    margin: 10px 0 12px;
+    font: 12.5px/1.75 var(--sans);
+    color: var(--text2);
+}
+.m-about-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.m-about .ver-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--card-border);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text2);
+    font: 11px/1 var(--mono);
+    font-weight: 500;
+}
+.m-update-btn {
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--card-border));
+    border-radius: 3px;
+    background: transparent;
+    color: var(--accent-text);
+    font: 11px/1 var(--mono);
+    cursor: pointer;
+}
+.m-update-btn:active { background: var(--accent-bg); }
+.m-update-btn:disabled { opacity: .5; cursor: default; }
+.m-copyright {
+    margin: 16px 0 0;
+    font: 10px/1.5 var(--mono);
+    letter-spacing: .01em;
+    color: var(--text3);
+    text-align: center;
+}
+.m-copyright span { display: inline; }
+.m-copyright span + span { margin-left: .35em; }
+@media (max-width: 340px) {
+    .m-copyright span { display: block; }
+    .m-copyright span + span { margin-left: 0; }
+}

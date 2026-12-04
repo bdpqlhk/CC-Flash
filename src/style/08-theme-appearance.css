@@ -1,0 +1,570 @@
+/* ============================================================
+ * 2026-11-22 全端可用性/审美收口
+ * - 宽屏平板/折叠屏主区居中限宽, 避免聊天/文件/设置被拉成 1300px 宽
+ * - 中文标签与可读字号, 触控热区不小于 ~32px
+ * - 横屏矮视口压缩页头/上传条, 把高度还给列表
+ * ============================================================ */
+@media (min-width: 981px) {
+  .shell.has-mobile-tabs > .main {
+    width: 100%;
+    max-width: 1080px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+.shell.has-mobile-tabs .mtab {
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: .06em;
+  text-transform: none;
+}
+.shell.has-mobile-tabs .mtab-label { font-size: 11px; }
+.shell.has-mobile-tabs .m-sub { font-size: 11px; }
+.shell.has-mobile-tabs .m-dev-head .m-sub { font-size: 10.5px; }
+.shell.has-mobile-tabs .m-files-acts button { height: 36px; font-size: 11px; }
+.shell.has-mobile-tabs .m-file-no { font-size: 9px; }
+.shell.has-mobile-tabs .m-drop { font-size: 11px; }
+.shell.has-mobile-tabs .m-drop b { font-size: 12px; }
+.shell.has-mobile-tabs .m-dev-stats small { font-size: 10px; }
+.shell.has-mobile-tabs .main .card h3 { font-size: 11.5px; }
+.shell.has-mobile-tabs .main .setting-title { font-size: 13px; }
+.shell.has-mobile-tabs .main .setting-desc { font-size: 11.5px; line-height: 1.6; color: var(--text2); }
+.shell.has-mobile-tabs .tx-room-title p { font-size: 11px; }
+.shell.has-mobile-tabs .tx-files .tx-frow-acts button { width: 36px; height: 36px; }
+.send-quick button { height: 30px; font-size: 10.5px; }
+.shell.has-mobile-tabs .main .mode-row { max-width: 560px; }
+
+
+/* 触控设备: 视觉尺寸不喧宾夺主, 但把高频控件的实际可点范围抬到拇指可用 */
+@media (pointer: coarse) {
+    .tx-hbtn.icon { width: 36px; height: 36px; }
+    .tx-plus { width: 40px; height: 40px; }
+    .tx-send { min-height: 42px; }
+    .tx-empty .btn, .tx-files-empty .btn, .m-drop { min-height: 44px; }
+    .tx-msg-acts button { width: 34px; height: 34px; }
+    .tx-devices-scan { width: 30px; height: 30px; }
+    .tx-idcard-history { width: 30px; height: 30px; }
+    .tx-diag-entry { min-height: 30px; padding: 6px 12px; }
+    .mode-btn { min-height: 44px; }
+    .theme-sw { width: 40px; height: 40px; }
+    .tx-device-fav { min-width: 28px; min-height: 28px; }
+}
+
+
+/* 手机 App「设备」是独立整页: 平板/横屏也不与聊天并排, 避免底部标签与页面语义不一致 */
+.shell.has-mobile-tabs .tx-devices.is-inline {
+    width: 100%;
+    flex: 1 0 100%;
+    border-right: none;
+}
+.shell.has-mobile-tabs .transfer-page.m-devices-page .tx-chat { display: none; }
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .shell.has-mobile-tabs .mobile-tabs { height: calc(48px + env(safe-area-inset-bottom, 0px)); }
+  .shell.has-mobile-tabs .mtab { height: 48px; }
+  .shell.has-mobile-tabs .m-pagehead {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: 6px;
+  }
+  .shell.has-mobile-tabs .m-pagehead h1 { font-size: 20px; }
+    .shell.has-mobile-tabs .m-sub { font-size: 10.5px; }
+  .shell.has-mobile-tabs .m-dev-head .m-sub { font-size: 10px; }
+  .shell.has-mobile-tabs .m-drop {
+    height: 38px;
+    margin: 4px 10px 2px;
+    flex-direction: row;
+    gap: 8px;
+  }
+  .shell.has-mobile-tabs .m-drop span { display: none; }
+  .shell.has-mobile-tabs .tx-files .tx-frow { padding: 6px 2px; }
+  .shell.has-mobile-tabs .tx-files .tx-files-foot { padding: 4px 12px; }
+  .shell.has-mobile-tabs .tx-files .tx-frow-acts button { width: 34px; height: 34px; }
+  .shell.has-mobile-tabs .m-dev-actions { padding: 2px 10px; }
+  .shell.has-mobile-tabs .m-dev-actions button { height: 34px; }
+  .shell.has-mobile-tabs .tx-devices.is-inline .tx-radar { width: 96px; height: 96px; }
+  .shell.has-mobile-tabs .tx-devices.is-inline .tx-radar-wrap { margin: 2px auto; padding: 4px; }
+  .shell.has-mobile-tabs .tx-devices.is-inline .tx-dev-legend { display: none; }
+  .shell.has-mobile-tabs .tx-idcard { margin-top: 2px; margin-bottom: 2px; }
+  .shell.has-mobile-tabs .m-dev-stats { margin-top: 2px; }
+  .shell.has-mobile-tabs .m-dev-stats > div { padding: 3px 8px; }
+  .shell.has-mobile-tabs .tx-head { min-height: 56px; padding: 6px 12px; }
+  .shell.has-mobile-tabs .tx-room-title h1,
+  .shell.has-mobile-tabs .tx-room-title h2 { font-size: 18px; }
+  .shell.has-mobile-tabs .tx-room-title p { display: none; }
+    body:has(.shell.has-mobile-tabs) .toast-container { bottom: calc(110px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* 内联 SVG 图标统一基线, 避免文字旁的图标下沉或撑高按钮 */
+.tx-drag-ic { color: var(--accent-text); }
+.tx-drag-ic svg { display: block; }
+.tx-files-empty > div svg { display: block; margin: 0 auto; color: var(--text3); }
+.tx-devices-empty span svg { display: block; margin: 0 auto; color: var(--text3); }
+.tx-service-bar span { display: inline-flex; align-items: center; gap: 6px; }
+.tx-service-bar span svg { flex: none; }
+.tx-del { display: inline-flex; align-items: center; gap: 5px; }
+.intro-overlay .hv-qr-ph svg { display: block; }
+.nosignal-overlay h3 { display: inline-flex; align-items: center; gap: 7px; }
+.tx-pa .ic svg { display: block; }
+.wx-banner svg { vertical-align: -2px; margin-right: 4px; }
+@media (max-width: 360px) {
+  .shell.has-mobile-tabs .m-files-local { display: none; }
+}
+
+@media (min-width: 600px) {
+  .shell.has-mobile-tabs .m-dev-stats,
+  .shell.has-mobile-tabs .m-dev-actions { width: min(calc(100% - 20px), 560px); margin-left: auto; margin-right: auto; }
+}
+.tx-finfo2.mobile-tap { cursor: pointer; }
+
+/* 文件类型色块: 亮色底用深色字, 蓝/红底压深保证白字 ≥4.5:1 */
+.tone-img, .tone-doc { background: linear-gradient(135deg, #3468c9, #244f9e); }
+.tone-pdf { background: linear-gradient(135deg, #c73d3d, #a82d2d); }
+.tone-zip, .tone-xls, .tone-vid, .tone-ppt, .tone-key, .tone-file { color: #17130a; }
+
+/* 介绍页: 功能是编辑式双栏，不再用六张同尺寸卡片堆叠 */
+.intro-overlay .cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    border-top: 1px solid var(--card-border);
+    margin-top: 38px;
+}
+.intro-overlay .cards .card {
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--card-border);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 28px 30px 32px;
+}
+.intro-overlay .cards .card:nth-child(odd) { border-right: 1px solid var(--card-border); }
+.intro-overlay .cards .card:hover { background: rgba(255,255,255,0.025); transform: none; box-shadow: none; border-color: var(--card-border); }
+.intro-overlay .cards .card h3 {
+    font: 700 17px/1.35 var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text);
+    margin-bottom: 9px;
+}
+@media (max-width: 760px) {
+    .intro-overlay .cards { grid-template-columns: 1fr; }
+    .intro-overlay .cards .card { border-right: 0; padding: 24px 0 26px; }
+    .intro-overlay .cards .card:hover { background: transparent; }
+}
+
+/* Android 壳: 系统状态栏 inset 已由 MainActivity 处理, 这里只留视觉呼吸位 */
+html[data-android-app="1"] .shell.has-mobile-tabs .m-pagehead,
+html[data-android-app="1"] .shell.has-mobile-tabs .tx-devices.is-inline .m-dev-head,
+html[data-android-app="1"] .shell.has-mobile-tabs .tx-files.sheet.open .m-files-head {
+    padding-top: 8px;
+}
+html[data-android-app="1"] .shell.has-mobile-tabs .tx-head {
+    min-height: 58px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+html[data-android-app="1"] .shell.has-mobile-tabs > .main { padding-top: 0; }
+
+/* ============================================================
+ * 手机 App 设置页 · 按 （本地设计原型已归档）/cc-flash-app/dir-5.html 收口
+ * 发丝分隔行 + 等宽读数 + 方形开关 + 宋体令牌 + 方色板 + 版本尾注。
+ * ============================================================ */
+.shell.has-mobile-tabs > .main { padding-top: 0; }
+.m-settings-head .m-settings-kicker {
+    font: 11px/1 var(--mono);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--text3);
+    margin-bottom: 6px;
+}
+.m-settings-head h1 { font-size: 28px; margin-top: 0; }
+.m-settings { padding: 0 20px calc(18px + env(safe-area-inset-bottom, 0px)); }
+/* dir-5：发丝分隔行 + 等宽读数 + 方形开关 + 宋体令牌 + 方色板 + 版本尾注 */
+.m-settings .m-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--card-border); }
+.m-settings .m-setting-main { flex: 1; min-width: 0; }
+.m-settings .m-setting-main b { display: block; font: 600 13px/1.4 var(--mono); letter-spacing: .02em; color: var(--text); }
+.m-settings .m-setting-main small { display: block; margin-top: 3px; font: 11px/1.5 var(--mono); letter-spacing: .02em; color: var(--text3); }
+.m-settings .m-setting-side { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.m-settings .m-setting-link { border: 0; background: transparent; color: var(--accent-text); font: 500 11px/1.2 var(--mono); padding: 7px 2px; min-height: 32px; cursor: pointer; white-space: nowrap; }
+.m-settings .m-setting-link:active { opacity: .65; }
+.m-settings .m-setting-appearance { align-items: flex-start; }
+.m-theme-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.m-settings .theme-sw { width: 28px; height: 28px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.m-settings .theme-sw.active { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--accent); }
+.m-mode-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.m-mode-btn { min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--text3); font: 500 11px/1 var(--mono); letter-spacing: .04em; cursor: pointer; }
+.m-mode-btn.on { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.m-mode-btn:disabled { opacity: .45; cursor: default; }
+.m-token { display: block; margin: 7px 0 0; padding: 0; border: 0; background: none; color: var(--accent-text); font: 400 26px/1.15 "Songti SC", "Noto Serif SC", serif; letter-spacing: .18em; cursor: pointer; }
+.m-token:active { opacity: .65; }
+.m-token-off { color: var(--text3); font: 400 13px/1.4 var(--mono); letter-spacing: .08em; cursor: default; }
+.m-settings .switch { width: 44px; height: 26px; border-radius: 5px; background: color-mix(in srgb, var(--text3) 16%, transparent); border: 1px solid var(--card-border); }
+.m-settings .switch .knob { width: 18px; height: 18px; top: 3px; left: 3px; border-radius: 3px; background: var(--text3); box-shadow: none; }
+.m-settings .switch.on { background: transparent; border-color: var(--accent); }
+.m-settings .switch.on .knob { transform: translateX(20px); background: var(--accent); box-shadow: none; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+@media (max-width: 360px) {
+    .m-settings { padding-left: 16px; padding-right: 16px; }
+    .m-settings-head h1 { font-size: 26px; }
+}
+.m-settings .m-setting-danger { color: var(--danger); }
+
+/* 发送面板跟随当前皮肤：所有色值走主题 token，不再写死墨绿/薄荷绿 */
+.send-dialog {
+    --sd-bg: var(--panel);
+    --sd-panel: var(--card);
+    --sd-line: var(--card-border);
+    --sd-ink: var(--text);
+    --sd-muted: var(--text2);
+    --sd-faint: var(--text3);
+    --sd-accent: var(--accent);
+    --sd-btn-ink: #0b0f0d;
+    background: var(--sd-bg);
+    border-color: var(--sd-line);
+}
+[data-mode="light"][data-theme="signal"] .send-dialog { --sd-btn-ink: #fff; }
+.send-dialog-overlay { background: rgba(0, 0, 0, .56); }
+.send-tabs button.on {
+    color: var(--accent-text);
+    background: var(--accent-bg);
+    border-color: color-mix(in srgb, var(--accent) 38%, var(--card-border));
+    box-shadow: none;
+}
+.send-drop {
+    border-color: var(--sd-line);
+    background:
+        radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 60%),
+        var(--sd-panel);
+}
+.send-drop:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--sd-line)); }
+.send-drop-ic {
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--sd-line));
+    background: var(--accent-bg);
+}
+.send-quick button {
+    border-color: var(--sd-line);
+    background: var(--sd-panel);
+    color: var(--sd-muted);
+}
+.send-quick button:hover { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--sd-line)); }
+.send-file-ic { background: var(--accent-bg); color: var(--accent-text); }
+.send-file button:hover { color: var(--danger); }
+.send-clip-load { border-color: var(--sd-line); background: var(--accent-bg); color: var(--accent-text); }
+.send-dialog-send { color: var(--on-accent); }
+.send-dialog-send:hover { background: var(--accent); filter: brightness(1.08); }
+
+/* 侧栏品牌行：给「介绍」胶囊留出稳定空间，避免右侧被裁切/滚动条压住 */
+.brand { gap: 4px; padding-left: 0; padding-right: 0; }
+.brand .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.intro-entry { gap: 3px; padding-left: 6px; padding-right: 6px; }
+
+/* Pet 是独立透明窗口，主题的 body 背景规则不能把它重新刷成 --bg。
+   这条必须放在所有 [data-theme] body 规则之后。 */
+body:has(.qr-pet),
+body.pet-bg-clear {
+    background: transparent !important;
+}
+
+/* 配对码弹框: 取消是低优先级出口，做成居中的轻量文字按钮，不和主 CTA 抢视觉 */
+.pin-box .pin-cancel {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 38px;
+    margin-top: 8px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text3);
+    font: 500 12.5px/1 var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+    cursor: pointer;
+    border-radius: 8px;
+}
+.pin-box .pin-cancel:hover { color: var(--text); background: color-mix(in srgb, var(--card) 60%, transparent); }
+.pin-box .pin-cancel:active { opacity: .7; }
+
+/* 附近设备卡：主体是发送按钮，右侧独立动作栏（收藏上、传输历史下），
+   避免在 <button> 内嵌套可点击元素。 */
+.tx-device {
+    align-items: center;
+    gap: 7px;                 /* 把省下的横向空间留给设备名 */
+    padding: 5px 6px 5px 8px;
+}
+/* 桌面设备栏: 名称占满整行, 收藏/历史两个次要动作放到状态行右侧,
+   既避免名称换行, 也消掉右侧竖排按钮撑出的行内空白。 */
+.shell:not(.has-mobile-tabs) .tx-device { position: relative; }
+.shell:not(.has-mobile-tabs) .tx-device-actions {
+    position: absolute;
+    right: 5px;
+    bottom: 2px;
+    width: auto;
+    height: 24px;
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px;
+}
+.shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 50px; }
+/* 多选态: 右侧让给勾选框, 收藏/历史隐藏, 避免勾选框与图标重叠 */
+.tx-device.multi .tx-device-actions { display: none; }
+.shell:not(.has-mobile-tabs) .tx-device.multi .tx-device-info small { padding-right: 0; }
+.tx-device.multi .tx-device-check { margin-left: 2px; }
+/* 触屏桌面: 动作按钮热区被统一抬到 28px, 行高留足, 让动作落在状态行而不是名称行。 */
+@media (pointer: coarse) {
+    .shell:not(.has-mobile-tabs) .tx-device { min-height: 62px; }
+    .shell:not(.has-mobile-tabs) .tx-device-actions { height: 28px; bottom: 3px; }
+    .shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 58px; }
+}
+.tx-device-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 1px 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+}
+.tx-device-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.tx-device-actions {
+    flex: none;
+    width: 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    gap: 2px;
+}
+.tx-device-fav,
+.tx-device-history {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text3);
+    cursor: pointer;
+}
+.tx-device-fav:hover,
+.tx-device-history:hover { color: var(--accent-text); background: var(--accent-bg); }
+.tx-device-fav.on { color: var(--warning); }
+.tx-device-fav.on svg { fill: currentColor; }
+.tx-device-fav svg,
+.tx-device-history svg { display: block; }
+
+/* 空 toast 容器不得吞掉弹框点击；弹框态同时清掉移动端遗留的 bottom，
+   否则 top:12 + bottom:148 会把容器拉成整屏高。 */
+.toast-container { pointer-events: none; }
+.toast-msg { pointer-events: auto; }
+body:has(.dialog-overlay) .toast-container {
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    bottom: auto !important;
+    height: auto;
+}
+
+/* Android 手机浏览器：浏览器自身已占用状态栏/地址栏，头部不再重复加 safe-area */
+html[data-android-browser="1"] .tx-head {
+    height: 52px;
+    padding-top: 0;
+}
+
+/* ============================================================
+ * 手机 App · 发送 / 设备 / 文件 三个内容页 + 设置页（design-demos dir-2 信号台）
+ * 石墨底 + 琥珀读数 + 等宽字体 + 方形控件；仅作用于 mobileShell，
+ * 桌面端 / 浏览器保持原布局。
+ * ============================================================ */
+.shell.has-mobile-tabs .m-kicker {
+    font: 11px/1 var(--mono);
+    letter-spacing: .15em;
+    text-transform: uppercase;
+    color: var(--text3);
+}
+.shell.has-mobile-tabs .m-head-act {
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--card-border);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text2);
+    font: 11px/1 var(--mono);
+    letter-spacing: .04em;
+    cursor: pointer;
+}
+.shell.has-mobile-tabs .m-head-act:active { color: var(--accent-text); border-color: var(--accent); }
+/* 手机文件页刷新按钮: 与桌面 tx-mini 共用 btnSpin 旋转反馈 */
+.shell.has-mobile-tabs .m-head-act.spinning { animation: btnSpin .55s linear infinite; }
+
+/* ---------- 设备页 ---------- */
+.shell.has-mobile-tabs .m-dev-head,
+.shell.has-mobile-tabs .m-files-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 20px 8px;
+}
+.shell.has-mobile-tabs .m-dev-head h1,
+.shell.has-mobile-tabs .m-files-head h1 {
+    margin: 7px 0 0;
+    font: 600 28px/1 -apple-system, "PingFang SC", "Avenir Next", sans-serif;
+    letter-spacing: -.04em;
+    color: var(--text);
+}
+.shell.has-mobile-tabs .m-dev-head .m-sub,
+.shell.has-mobile-tabs .m-files-head .m-sub {
+    margin: 4px 0 0;
+    font: 11px/1.5 var(--mono);
+    color: var(--text2);
+}
+.shell.has-mobile-tabs .m-files-acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.shell.has-mobile-tabs .m-count { font: 11px/1 var(--mono); letter-spacing: .08em; color: var(--accent-text); }
+
+.shell.has-mobile-tabs .tx-devices-head,
+.shell.has-mobile-tabs .tx-idcard,
+.shell.has-mobile-tabs .tx-dev-legend { display: none; }
+.shell.has-mobile-tabs .tx-device-actions { width: 24px; }
+
+.shell.has-mobile-tabs .tx-radar-wrap { padding: 14px 0 0; }
+.shell.has-mobile-tabs .tx-radar {
+    position: relative;
+    width: min(236px, 62vw);
+    height: min(236px, 62vw);
+    margin: 10px auto 8px;
+    border-radius: 50%;
+    border: 1px solid var(--card-border);
+    background: repeating-conic-gradient(from 0deg,
+        color-mix(in srgb, var(--accent) 8%, transparent) 0deg .7deg,
+        transparent .7deg 24deg);
+}
+.shell.has-mobile-tabs .tx-radar-ring { display: none; }
+.shell.has-mobile-tabs .tx-radar::before,
+.shell.has-mobile-tabs .tx-radar::after {
+    content: "";
+    position: absolute;
+    border: 1px dashed var(--card-border);
+    border-radius: 50%;
+    pointer-events: none;
+}
+.shell.has-mobile-tabs .tx-radar::before { inset: 32px; }
+.shell.has-mobile-tabs .tx-radar::after { inset: 74px; }
+.shell.has-mobile-tabs .tx-radar-sweep {
+    inset: 18px;
+    background: conic-gradient(from 0deg, transparent 0 300deg,
+        color-mix(in srgb, var(--accent) 24%, transparent) 350deg, transparent 360deg);
+}
+.shell.has-mobile-tabs .tx-radar-self {
+    width: 48px;
+    height: 48px;
+    border-radius: 0;
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--bg2) 82%, transparent);
+    color: var(--accent-text);
+}
+.shell.has-mobile-tabs .tx-radar-self::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+    border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.shell.has-mobile-tabs .tx-radar-dot { border-radius: 50%; }
+
+.shell.has-mobile-tabs .m-dev-stats { display: flex; gap: 6px; padding: 0 20px; margin-top: 6px; }
+.shell.has-mobile-tabs .m-dev-stats > div {
+    flex: 1;
+    padding: 7px 8px;
+    border: 1px solid var(--card-border);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg2) 70%, transparent);
+}
+.shell.has-mobile-tabs .m-dev-stats small {
+    display: block;
+    font: 11px/1 var(--mono);
+    letter-spacing: .06em;
+    color: var(--text3);
+}
+.shell.has-mobile-tabs .m-dev-stats b {
+    display: block;
+    margin-top: 5px;
+    font: 500 16px/1 var(--mono);
+    color: var(--accent-text);
+}
+.shell.has-mobile-tabs .m-dev-actions { display: flex; gap: 6px; padding: 10px 20px 4px; }
+.shell.has-mobile-tabs .m-dev-actions button {
+    flex: 1;
+    height: 34px;
+    border: 1px solid var(--card-border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text2);
+    font: 11px/1 var(--mono);
+    letter-spacing: .02em;
+    cursor: pointer;
+}
+.shell.has-mobile-tabs .m-dev-actions button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+}
+.shell.has-mobile-tabs .tx-devices-sub {
+    padding: 12px 20px 4px;
+    font: 11px/1 var(--mono);
+    letter-spacing: .08em;
+    color: var(--text3);
+}
+.shell.has-mobile-tabs .tx-devices-sub .tx-devices-multi { margin-left: auto; height: 30px; border-radius: 3px; font-size: 11px; }
+.shell.has-mobile-tabs .tx-devices-list { padding: 0 20px 12px; gap: 0; }
+.shell.has-mobile-tabs .tx-device {
+    width: 100%;
+    padding: 0;
+    gap: 8px;
+    border: 0;
+    border-top: 1px solid var(--card-border);
+    border-radius: 0;
+    background: transparent;
+    text-align: left;
+}
+.shell.has-mobile-tabs .tx-device:hover { background: transparent; border-color: var(--card-border); }
+.shell.has-mobile-tabs .tx-device.on {
+    margin: 0 -8px;
+    padding: 0 8px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-top-color: color-mix(in srgb, var(--accent) 35%, var(--card-border));
+}
+.shell.has-mobile-tabs .tx-device-pick { padding: 10px 0; gap: 8px; }
+.shell.has-mobile-tabs .m-dev-st { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex-shrink: 0; }
+.shell.has-mobile-tabs .m-dev-st.online { background: var(--accent); }
+.shell.has-mobile-tabs .m-dev-st.busy { background: var(--warning); }
+.shell.has-mobile-tabs .m-dev-st.unreachable { background: var(--panel); box-shadow: 0 0 0 1.5px var(--warning); }
+.shell.has-mobile-tabs .m-dev-st.away { background: var(--text3); }
+.shell.has-mobile-tabs .m-dev-nm { flex: 1; min-width: 0; }
+.shell.has-mobile-tabs .m-dev-nm b {
+    display: block;
+    font: 14px/1.4 var(--mono);
+    letter-spacing: .01em;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.shell.has-mobile-tabs .m-dev-nm small {
+    display: block;
+    font: 11px/1.5 var(--mono);
+    color: var(--text3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.shell.has-mobile-tabs .m-rssi { display: flex; align-items: flex-end; gap: 1px; height: 12px; }
+.shell.has-mobile-tabs .m-rssi i { width: 2px; background: var(--text3); opacity: .45; }
+.shell.has-mobile-tabs .m-rssi i.on { background: var(--accent); opacity: 1; }
+.shell.has-mobile-tabs .tx-device-check { margin-left: 4px; border-radius: 3px; }

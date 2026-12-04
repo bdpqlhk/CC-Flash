@@ -1,0 +1,543 @@
+/* 聊天头与日志气泡 */
+[data-theme="signal"] .tx-head { background: rgba(12,16,13,0.94); border-bottom: 1px solid var(--card-border); }
+[data-mode="light"][data-theme="signal"] .tx-head { background: rgba(248,246,239,0.94); }
+[data-theme="signal"] .tx-room-title h2 { font: 600 16px/1.2 "SF Mono","PingFang SC",monospace; letter-spacing: .04em; }
+[data-theme="signal"] .tx-room-title p, [data-theme="signal"] .tx-room-brief span { font: 11px/1.5 "SF Mono","PingFang SC",monospace; letter-spacing: .06em; color: var(--text3); }
+[data-theme="signal"] .tx-date { font-family: "SF Mono",Menlo,monospace; letter-spacing: .12em; text-transform: uppercase; }
+[data-theme="signal"] .tx-bubble {
+    background: var(--card); border-color: var(--card-border); color: var(--text);
+    border-radius: 3px 9px 9px 9px; box-shadow: none;
+}
+[data-theme="signal"] .tx-msg.out .tx-bubble {
+    background: color-mix(in srgb, var(--accent) 9%, var(--card));
+    border-color: rgba(242,180,65,0.26); color: var(--text);
+    border-radius: 9px 3px 9px 9px;
+}
+[data-theme="signal"] .tx-bubble .chat-link { color: var(--accent-text); }
+[data-theme="signal"] .tx-bubble .chat-code, [data-theme="signal"] .tx-bubble code.chat-inline { background: rgba(0,0,0,0.22); border-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .tx-bubble .chat-code,
+[data-mode="light"][data-theme="signal"] .tx-bubble code.chat-inline { background: rgba(27,33,28,0.07); }
+[data-theme="signal"] .tx-name .nm { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .02em; }
+[data-theme="signal"] .tx-name .tm, [data-theme="signal"] .tx-fmeta, [data-theme="signal"] .tx-fmeta2 { font-family: "SF Mono",Menlo,monospace; }
+[data-theme="signal"] .tx-filecard { border-radius: 4px; box-shadow: none; background: var(--card); }
+[data-theme="signal"] .tx-ficon, [data-theme="signal"] .tx-thumb { border-radius: 3px; }
+[data-theme="signal"] .tx-receipt { border-style: dashed; border-radius: 3px; background: rgba(242,180,65,0.06); }
+[data-theme="signal"] .tx-receipt-time { color: var(--accent-text); }
+
+/* 设备栏 / 雷达盘 */
+[data-theme="signal"] .tx-devices { background: rgba(10,14,11,0.92); border-right-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .tx-devices { background: rgba(248,246,239,0.94); }
+[data-theme="signal"] .tx-devices-head { background: inherit; border-bottom-color: var(--card-border); }
+[data-theme="signal"] .tx-devices-head b { font: 600 9.5px/1 "SF Mono",Menlo,monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--text2); }
+[data-theme="signal"] .tx-devices-head span { color: var(--accent); font-family: "SF Mono",Menlo,monospace; }
+[data-theme="signal"] .tx-devices-manual, [data-theme="signal"] .tx-devices-collapse, [data-theme="signal"] .tx-devices-scan { border-radius: 3px; background: transparent; }
+[data-theme="signal"] .tx-idcard { background: #121814; border-radius: 4px; border-color: var(--card-border); background-image: none; }
+[data-mode="light"][data-theme="signal"] .tx-idcard { background: #fffdf7; }
+[data-theme="signal"] .tx-idcard-ava { border-radius: 3px; background: var(--accent); color: #17130a; }
+[data-theme="signal"] .tx-idcard-main b { font: 500 11px/1.35 "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .tx-idcard-main small { font: 10px/1.35 "SF Mono",Menlo,monospace; color: var(--text3); }
+[data-theme="signal"] .tx-idcard-history { color: var(--accent); opacity: 1; }
+[data-theme="signal"] .tx-radar {
+    background:
+        radial-gradient(circle at 50% 50%, rgba(242,180,65,0.10) 0 22%, transparent 23%),
+        repeating-conic-gradient(from 0deg, rgba(242,180,65,0.08) 0 .7deg, transparent .7deg 24deg),
+        var(--panel);
+    border-color: rgba(242,180,65,0.28);
+}
+[data-theme="signal"] .tx-radar-ring { border-style: dashed; border-color: rgba(242,180,65,0.22); }
+[data-theme="signal"] .tx-radar-sweep { background: conic-gradient(from 0deg, transparent 0 300deg, rgba(242,180,65,0.25) 338deg, transparent 360deg); }
+[data-theme="signal"] .tx-radar-self { border-radius: 3px; background: transparent; border: 1px solid var(--accent); color: var(--accent); box-shadow: none; }
+[data-theme="signal"] .tx-radar-self svg { stroke: currentColor; }
+[data-theme="signal"] .tx-radar-dot { border-color: #0a0e0b; }
+[data-theme="signal"] .tx-dev-legend { border-top-color: var(--card-border); font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .05em; }
+[data-theme="signal"] .tx-device { border-radius: 3px; background: transparent; border: 1px solid transparent; }
+[data-theme="signal"] .tx-device:hover { background: #131a15; border-color: var(--card-border); }
+[data-theme="signal"] .tx-device.on { background: #1a2118; border-color: rgba(242,180,65,0.34); }
+/* 亮色信号台: hover/选中不能沿用上面的暗色硬编码底 —— 深色文字落在近黑底上
+   对比度≈1:1 完全不可读(审查 F2-7); 亮色改用纸面 hover/强调底 */
+[data-mode="light"][data-theme="signal"] .tx-device:hover { background: var(--card-hover); border-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .tx-device.on { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border)); }
+/* 亮色信号台计数小字: 裸 --accent 在浅底≈3.9:1 低于 AA, 走加深的 --accent-text(F3-3) */
+[data-mode="light"][data-theme="signal"] .tx-devices-head span { color: var(--accent-text); }
+[data-theme="signal"] .tx-device-info b { font: 500 11px/1.4 "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .tx-device-info small { font: 11px/1.45 "SF Mono",Menlo,monospace; color: var(--text3); }
+[data-theme="signal"] .tx-hist-legend, [data-theme="signal"] .tx-devices-sub { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .08em; }
+
+/* 共享文件：清单面 */
+[data-theme="signal"] .tx-files { background: rgba(10,14,11,0.94); border-left-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .tx-files { background: rgba(248,246,239,0.96); }
+[data-theme="signal"] .tx-files-head { border-bottom-color: var(--card-border); }
+[data-theme="signal"] .tx-files-head b { font: 600 9.5px/1 "SF Mono",Menlo,monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--text2); }
+[data-theme="signal"] .tx-count { border-radius: 2px; background: rgba(242,180,65,0.12); color: var(--accent-text); font-family: "SF Mono",Menlo,monospace; }
+[data-theme="signal"] .tx-files-tools { border-bottom-color: var(--card-border); background: rgba(16,21,17,0.6); }
+/* 纸面亮色下工具条也要变浅: 深底 + --text2 深字会让「最新/名称/大小」几乎不可读 */
+[data-mode="light"][data-theme="signal"] .tx-files-tools { background: rgba(232,229,219,0.55); }
+[data-theme="signal"] .tx-sort button { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; font-size: 11px; }
+[data-theme="signal"] .tx-sort button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+[data-theme="signal"] .tx-frow { border-radius: 0; border-bottom: 1px solid rgba(242,180,65,0.08); }
+[data-theme="signal"] .tx-frow:hover { background: rgba(242,180,65,0.055); }
+[data-theme="signal"] .tx-fname, [data-theme="signal"] .tx-fname2 { font-family: "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .tx-fmeta, [data-theme="signal"] .tx-fmeta2 { color: var(--text3); }
+[data-theme="signal"] .tx-files-foot { border-top-color: var(--card-border); }
+
+/* 设置 / 控制台：方形开关是琥珀 LED */
+[data-theme="signal"] .card { border-radius: 4px; background: rgba(18,24,20,0.92); box-shadow: none; }
+[data-mode="light"][data-theme="signal"] .card { background: rgba(255,253,247,0.92); }
+[data-theme="signal"] .card h3 { font: 600 9.5px/1 "SF Mono",Menlo,monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--text2); }
+[data-theme="signal"] .setting-title { font: 500 11.5px/1.4 "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .setting-desc { font: 11px/1.5 "SF Mono","PingFang SC",monospace; color: var(--text3); }
+[data-theme="signal"] .switch { width: 42px; height: 24px; border-radius: 4px; border: 1px solid var(--card-border); background: #0b0f0d; }
+[data-theme="signal"] .switch .knob { width: 16px; height: 16px; top: 3px; left: 3px; border-radius: 2px; background: var(--text3); box-shadow: none; }
+[data-theme="signal"] .switch.on { background: transparent; border-color: var(--accent); }
+[data-theme="signal"] .switch.on .knob { transform: translateX(18px); background: var(--accent); box-shadow: 0 0 9px rgba(242,180,65,0.55); }
+[data-mode="light"][data-theme="signal"] .switch { background: #e4e1d7; }
+[data-theme="signal"] .mode-row { background: #0b0f0d; border-radius: 3px; }
+[data-mode="light"][data-theme="signal"] .mode-row { background: #e8e5db; }
+[data-theme="signal"] .mode-btn { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; font-size: 11px; }
+[data-theme="signal"] .mode-btn.active { background: var(--accent); color: var(--on-accent); }
+[data-theme="signal"] .theme-sw { border-radius: 3px; }
+[data-theme="signal"] .skin-cur, [data-theme="signal"] .sub-hint { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .02em; }
+
+/* 按钮 / 弹框 / 移动底栏 */
+[data-theme="signal"] .btn { border-radius: 3px; }
+[data-theme="signal"] .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: var(--on-accent); box-shadow: none; }
+[data-theme="signal"] .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+[data-theme="signal"] .tx-send { background: var(--accent); color: var(--on-accent); border-radius: 3px; font-family: "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .tx-hbtn { border-radius: 3px; font-family: "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .tx-jump { background: var(--accent); color: var(--on-accent); text-shadow: none; border-color: rgba(23,19,10,0.15); border-radius: 3px; }
+[data-theme="signal"] .dialog-box { border-radius: 4px; background: #121814; border-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .dialog-box { background: #fffdf7; }
+[data-theme="signal"] .dialog-box h4, [data-theme="signal"] .app-confirm h4 { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .04em; }
+[data-theme="signal"] .dialog-box .dialog-actions .btn, [data-theme="signal"] .diag-actions .btn { border-radius: 3px; }
+[data-theme="signal"] .mobile-tabs { background: rgba(10,14,11,0.96); border-top-color: var(--card-border); }
+[data-mode="light"][data-theme="signal"] .mobile-tabs { background: rgba(248,246,239,0.96); }
+[data-theme="signal"] .mtab { border-radius: 3px; font-family: "SF Mono","PingFang SC",monospace; }
+[data-theme="signal"] .mtab.on { background: rgba(242,180,65,0.10); color: var(--accent-text); }
+[data-theme="signal"] .mtab-dot.unread { border-radius: 2px; }
+[data-theme="signal"] .toast-msg { border-radius: 3px; background: #171d18; color: var(--text); border-color: color-mix(in srgb, var(--accent) 42%, var(--card-border)); }
+[data-theme="signal"] .toast-success { background: rgba(143,224,176,0.14); color: var(--success); }
+[data-theme="signal"] .toast-error { background: rgba(232,111,90,0.16); color: var(--danger); }
+
+/* 窄屏：网格更疏，避免手机上看成噪点 */
+@media (max-width: 980px) {
+    [data-theme="signal"] .shell { background-size: 36px 36px, 36px 36px, 100% 100%, 100% 100%; }
+    [data-theme="signal"] .tx-devices-head b { font-size: 11px; }
+}
+
+/* 信号台专属：桌面设备栏里的雷达盘放大到接近栏宽，强化「调台」主视觉 */
+[data-theme="signal"] .tx-devices:not(.is-inline) .tx-radar { width: 156px; height: 156px; }
+[data-theme="signal"] .tx-radar-wrap { background: rgba(12,16,13,0.55); border-color: rgba(242,180,65,0.14); }
+[data-theme="signal"] .tx-dev-legend i.online { background: var(--success); }
+[data-theme="signal"] .tx-dev-legend i.busy { background: var(--accent); }
+
+/* 信号台亮色：雷达盘外框跟随纸面，避免深色半透明在亮色下变成灰块 */
+[data-mode="light"][data-theme="signal"] .tx-radar-wrap { background: rgba(255,253,247,0.78); border-color: rgba(27,33,28,0.14); }
+[data-mode="light"][data-theme="signal"] .tx-radar { border-color: rgba(169,111,18,0.28); }
+[data-mode="light"][data-theme="signal"] .tx-radar-ring { border-color: rgba(169,111,18,0.22); }
+[data-mode="light"][data-theme="signal"] .tx-dev-legend { color: var(--text2); }
+[data-mode="light"][data-theme="signal"] .tx-dev-legend i.away { background: var(--text3); }
+[data-mode="light"][data-theme="signal"] .tx-idcard { background: #fffdf7; }
+[data-mode="light"][data-theme="signal"] .tx-files { background: rgba(248,246,239,0.96); }
+[data-mode="light"][data-theme="signal"] .tx-devices { background: rgba(248,246,239,0.94); }
+
+/* 全屏设备面板/文件 sheet 必须是不透明的：半透明会让聊天文本从面板后面透出来 */
+[data-theme="signal"] .tx-devices.is-inline { background: var(--bg); }
+[data-mode="light"][data-theme="signal"] .tx-devices.is-inline { background: var(--bg); }
+[data-theme="signal"] .tx-files, [data-theme="signal"] .tx-files.sheet { background: var(--panel); }
+[data-mode="light"][data-theme="signal"] .tx-files,
+[data-mode="light"][data-theme="signal"] .tx-files.sheet { background: var(--panel); }
+
+/* 全屏设备面板/文件 sheet 打开时，Toast 同样移到顶部，不遮住底部列表/操作 */
+body:has(.tx-devices.is-inline) .toast-container,
+body:has(.tx-files.sheet.open) .toast-container { bottom: auto; top: calc(12px + env(safe-area-inset-top, 0px)); }
+/* 手机四页的页头是信息与操作入口: 文件/设备页的 toast 下移到页头下方, 不再盖住标题和「选择」 */
+body:has(.shell.has-mobile-tabs):has(.tx-files.sheet.open) .toast-container,
+body:has(.shell.has-mobile-tabs):has(.tx-devices.is-inline) .toast-container {
+    top: auto; bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+    left: 16px; right: 16px; max-width: none;
+}
+
+/* ============================================================
+ * 手机 App · Signal Desk 四页导航 (SEND / DEVICES / FILES / CONFIG)
+ * 设计稿: （本地设计原型已归档）/cc-flash-app/dir-2.html
+ * 仅作用于移动端 App，桌面壳与浏览器保持原布局。
+ * ============================================================ */
+.shell.has-mobile-tabs .mobile-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+    padding: 0 10px;
+}
+.shell.has-mobile-tabs .mtab {
+    height: 58px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    position: relative;
+    font: 9.5px/1 var(--mono);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+}
+.shell.has-mobile-tabs .mtab.on {
+    background: transparent;
+    color: var(--accent-text);
+}
+.shell.has-mobile-tabs .mtab-label { font-size: 9.5px; font-weight: 600; line-height: 1; }
+.shell.has-mobile-tabs .mtab .mtab-dot {
+    position: absolute;
+    top: 8px;
+    left: calc(50% + 17px);
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    font: 700 8px/15px var(--mono);
+    text-align: center;
+}
+
+/* 手机 App · Signal Desk 页面骨架 */
+.shell.has-mobile-tabs .transfer-page,
+.shell.has-mobile-tabs .tx-files.sheet.open {
+    background-color: var(--bg);
+    background-image:
+        linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
+    background-size: 32px 32px;
+}
+/* 手机 App 的 FILES 页是整页 sheet: 未打开时彻底隐藏(否则宽屏会当普通列显示) */
+.shell.has-mobile-tabs .tx-files.sheet:not(.open) { display: none; }
+.shell.has-mobile-tabs .tx-devices.is-inline {
+    background-color: var(--bg);
+    background-image:
+        linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
+    background-size: 32px 32px;
+}
+.shell.has-mobile-tabs .tx-devices-head,
+.shell.has-mobile-tabs .tx-files-head,
+.shell.has-mobile-tabs .tx-grab { display: none; }
+.shell.has-mobile-tabs .m-pagehead {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 20px 12px;
+    border-bottom: 1px solid var(--card-border);
+}
+.shell.has-mobile-tabs .tx-devices.is-inline .m-dev-head,
+.shell.has-mobile-tabs .tx-files.sheet.open .m-files-head {
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+}
+.shell.has-mobile-tabs .m-pagehead h1 {
+    margin: 5px 0 3px;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: -.03em;
+    font-weight: 700;
+}
+.shell.has-mobile-tabs .m-sub {
+    font: 9.5px/1.3 var(--mono);
+    color: var(--text2);
+    letter-spacing: .04em;
+}
+.shell.has-mobile-tabs .m-dev-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    margin: 10px 10px 0;
+    border: 1px solid var(--card-border);
+    background: var(--card-border);
+}
+.shell.has-mobile-tabs .m-dev-stats > div {
+    background: var(--card);
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.shell.has-mobile-tabs .m-dev-stats small { font: 10px/1 var(--mono); letter-spacing: .08em; color: var(--text3); }
+.shell.has-mobile-tabs .m-dev-stats b { font: 700 17px/1 var(--mono); color: var(--accent); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.shell.has-mobile-tabs .m-dev-actions {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--card-border);
+}
+.shell.has-mobile-tabs .m-dev-actions button {
+    height: 38px;
+    border: 1px solid var(--card-border);
+    border-radius: 7px;
+    background: var(--card);
+    color: var(--text2);
+    font-size: 11px;
+    font-weight: 600;
+}
+.shell.has-mobile-tabs .m-dev-actions button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+}
+.shell.has-mobile-tabs .m-dev-actions button:disabled { opacity: .45; }
+.shell.has-mobile-tabs .tx-files.sheet.open {
+    position: absolute;
+    inset: 0;
+    z-index: 45;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    transform: none;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.shell.has-mobile-tabs .m-drop {
+    flex: 0 0 auto;
+    margin: 8px 12px 4px;
+    height: 52px;
+    border: 1px dashed var(--line2);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font: 8px/1.3 var(--mono);
+}
+.shell.has-mobile-tabs .m-drop b { color: var(--accent); font: 700 9px/1.3 var(--mono); letter-spacing: .08em; }
+
+/* 手机 App · SEND 页头: 设计稿的 TARGET / 标题 / LOCKED 读数 */
+.shell.has-mobile-tabs .tx-head {
+    height: auto;
+    min-height: 68px;
+    padding: 10px 14px 8px;
+    align-items: center;
+}
+.shell.has-mobile-tabs .tx-room-title { min-width: 0; }
+.shell.has-mobile-tabs .tx-room-title h1,
+.shell.has-mobile-tabs .tx-room-title h2 { font-size: 22px; letter-spacing: -.03em; margin: 0; }
+.shell.has-mobile-tabs .tx-room-title p { margin-top: 4px; font: 11px/1.35 var(--mono); letter-spacing: .05em; color: var(--text3); }
+.shell.has-mobile-tabs .tx-room-head .chip { padding: 3px 8px; font-size: 11px; }
+
+/* 手机 App · 头部对齐修正: 设计稿的标题从左侧起, 右侧只留一个更多入口 */
+.shell.has-mobile-tabs .tx-dev-btn-left { display: none; }
+.shell.has-mobile-tabs .tx-acts .tx-hbtn[title="共享文件"] { display: none; }
+.shell.has-mobile-tabs .tx-head { justify-content: flex-start; }
+.shell.has-mobile-tabs .tx-room-title { flex: 1; min-width: 0; text-align: left; }
+.shell.has-mobile-tabs .tx-room-head { justify-content: flex-start; }
+.shell.has-mobile-tabs .m-dev-head > div:first-child,
+.shell.has-mobile-tabs .m-files-head > div:first-child { flex: 1; min-width: 0; }
+.shell.has-mobile-tabs .m-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell.has-mobile-tabs .m-pagehead h2 { font-size: 24px; line-height: 1; letter-spacing: -.03em; margin: 5px 0 3px; }
+.shell.has-mobile-tabs .m-pagehead p { margin: 0; font: 9.5px/1.3 var(--mono); color: var(--text2); letter-spacing: .04em; }
+
+/* 手机 App · DEVICES 页头只保留 HISTORY（雷达本身可点扫描），避免副标题被按钮挤断 */
+.shell.has-mobile-tabs .m-dev-head .m-sub { font-size: 9px; letter-spacing: .02em; }
+
+/* 手机 App · 保留真实状态栏/刘海安全区（覆盖上面为桌面视觉写死的 padding-top） */
+.shell.has-mobile-tabs .tx-head { padding-top: calc(10px + env(safe-area-inset-top, 0px)); }
+.shell.has-mobile-tabs .m-pagehead { padding-top: calc(18px + env(safe-area-inset-top, 0px)); }
+
+/* 手机 App · FILES 页: 设计稿的 manifest 列表（编号 + 分隔线，去掉桌面排序/勾选行） */
+.shell.has-mobile-tabs .tx-files .tx-files-tools { display: none; }
+.shell.has-mobile-tabs .tx-files .tx-check { display: none; }
+.shell.has-mobile-tabs .tx-files .tx-frow {
+    border-top: 1px solid var(--card-border);
+    border-radius: 0;
+    padding: 9px 2px;
+    gap: 9px;
+}
+.shell.has-mobile-tabs .tx-files .tx-frow:first-child { border-top: 0; }
+.shell.has-mobile-tabs .m-file-no {
+    width: 17px;
+    flex: none;
+    font: 8px/1 var(--mono);
+    color: var(--text3);
+    letter-spacing: .04em;
+}
+.shell.has-mobile-tabs .tx-files .tx-files-list { padding: 0 16px; }
+.shell.has-mobile-tabs .tx-files .tx-files-foot { padding-left: 16px; padding-right: 16px; }
+
+/* 手机 App · CONFIG 页: 卡片压平成设计稿的纵向行 */
+.shell.has-mobile-tabs .main .card {
+    background: transparent;
+    border: 0;
+    border-top: 1px solid var(--card-border);
+    border-radius: 0;
+    box-shadow: none;
+    margin: 0;
+    padding: 12px 20px;
+}
+.shell.has-mobile-tabs .main .card h3 {
+    font: 9px/1 var(--mono);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--text3);
+    margin-bottom: 10px;
+}
+.shell.has-mobile-tabs .main .setting-row { padding: 10px 0; border-bottom: 1px solid var(--card-border); }
+.shell.has-mobile-tabs .main .setting-row:last-child { border-bottom: 0; }
+.shell.has-mobile-tabs .main .setting-title { font-size: 12px; }
+.shell.has-mobile-tabs .main .setting-desc { font-size: 11px; line-height: 1.55; }
+
+/* 手机 FILES: 默认保持设计稿的干净 manifest；需要批量操作时再进入选择模式 */
+.shell.has-mobile-tabs .m-files-acts { display: flex; align-items: center; gap: 8px; }
+.shell.has-mobile-tabs .m-files-acts button {
+    height: 26px; padding: 0 8px; border: 1px solid var(--card-border); border-radius: 5px;
+    background: var(--card); color: var(--text2); font: 8.5px/1 var(--mono); letter-spacing: .06em;
+}
+.shell.has-mobile-tabs .tx-files.m-select .tx-check { display: grid; }
+.shell.has-mobile-tabs .tx-files.m-select .tx-files-tools { display: flex; }
+.shell.has-mobile-tabs .tx-files.m-select .tx-frow { padding-left: 0; }
+
+/* ============================================================
+ * 发送到设备 / 手动发送面板 — 设计稿「发送到 iPhone 15」
+ * 深墨绿底 + 薄荷绿强调；独立于主题色，桌面与手机 App 共用。
+ * ============================================================ */
+.send-dialog-overlay {
+    /* 必须低于 .dialog-overlay(1008)/toast(1010): 401 配对码弹框和失败提示
+       要能盖在发送面板之上, 否则用户看不到、也无法输入对方配对码。 */
+    position: fixed; inset: 0; z-index: 1006;
+    background: rgba(2, 8, 5, .72);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+}
+.send-dialog {
+    --sd-bg: #0a1712;
+    --sd-panel: #0e1f18;
+    --sd-line: #224034;
+    --sd-ink: #eaf6ef;
+    --sd-muted: #86a395;
+    --sd-faint: #5f7a6c;
+    --sd-accent: #4ade9a;
+    width: min(560px, calc(100vw - 28px));
+    max-height: min(88vh, 660px);
+    background: var(--sd-bg);
+    color: var(--sd-ink);
+    border: 1px solid var(--sd-line);
+    border-radius: 16px;
+    box-shadow: 0 30px 90px rgba(0, 0, 0, .55);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    text-align: left;
+}
+.send-dialog-head {
+    flex: 0 0 auto;
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 18px 20px 12px;
+}
+.send-dialog-title { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.send-dialog-title h4 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 600; color: var(--sd-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.send-dialog-title h4 b { color: var(--sd-ink); font-weight: 700; }
+.send-dialog-title p { margin: 0; font-size: 10.5px; line-height: 1.4; color: var(--sd-muted); }
+.send-dialog-x {
+    width: 28px; height: 28px; flex: none; border-radius: 8px;
+    border: 1px solid transparent; background: transparent; color: var(--sd-muted);
+    display: grid; place-items: center; cursor: pointer;
+}
+.send-dialog-x:hover { color: var(--sd-ink); border-color: var(--sd-line); background: var(--sd-panel); }
+.send-dialog-addr { padding: 0 20px 10px; }
+.send-dialog-addr-input {
+    width: 100%; box-sizing: border-box; height: 36px; padding: 0 11px;
+    border: 1px solid var(--sd-line); border-radius: 8px;
+    background: var(--sd-panel); color: var(--sd-ink); font: 12px/1 var(--mono); outline: none;
+}
+.send-dialog-addr-input::placeholder { color: var(--sd-faint); }
+.send-dialog-addr-input:focus { border-color: color-mix(in srgb, var(--sd-accent) 55%, var(--sd-line)); }
+.send-tabs { flex: 0 0 auto; display: flex; gap: 4px; padding: 0 20px 10px; flex-wrap: wrap; }
+.send-tabs button {
+    height: 26px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
+    background: transparent; color: var(--sd-muted); font: 10.5px/1 var(--sans); cursor: pointer;
+}
+.send-tabs button:hover { color: var(--sd-ink); background: var(--sd-panel); }
+.send-tabs button.on {
+    color: var(--sd-ink); background: #143326; border-color: #23513c;
+    box-shadow: inset 0 0 0 1px rgba(74, 222, 154, .08);
+}
+.send-dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 10px; }
+.send-drop {
+    border: 1px dashed #2d5743; border-radius: 10px;
+    background: radial-gradient(120% 90% at 50% 0%, rgba(74, 222, 154, .06), transparent 60%), var(--sd-panel);
+    min-height: 208px; padding: 20px 18px 14px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+}
+.send-drop:hover { border-color: color-mix(in srgb, var(--sd-accent) 55%, #2d5743); }
+.send-drop-ic {
+    width: 48px; height: 48px; margin-bottom: 4px; border-radius: 13px;
+    display: grid; place-items: center; color: var(--sd-accent);
+    border: 1px solid #2a4a3b; background: #0d241b;
+}
+.send-drop b { font-size: 14px; font-weight: 600; color: var(--sd-ink); }
+.send-drop > span { font-size: 10px; line-height: 1.5; color: var(--sd-muted); }
+.send-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; }
+.send-quick button {
+    height: 24px; padding: 0 10px; border: 1px solid #2a4a3b; border-radius: 6px;
+    background: #0c1d16; color: var(--sd-muted); font: 9.5px/1 var(--sans); cursor: pointer;
+}
+.send-quick button:hover { color: var(--sd-accent); border-color: color-mix(in srgb, var(--sd-accent) 45%, #2a4a3b); }
+.send-file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 150px; overflow-y: auto; }
+.send-file { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--sd-line); border-radius: 7px; background: var(--sd-panel); font-size: 10.5px; }
+.send-file-ic { width: 30px; height: 26px; border-radius: 5px; display: grid; place-items: center; background: #123326; color: var(--sd-accent); font: 700 7px/1 var(--mono); flex: none; }
+.send-file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sd-ink); }
+.send-file-size { font: 8.5px/1 var(--mono); color: var(--sd-muted); white-space: nowrap; }
+.send-file button { border: none; background: transparent; color: var(--sd-faint); cursor: pointer; font-size: 12px; }
+.send-file button:hover { color: #ff8f7a; }
+.send-dialog-text {
+    width: 100%; box-sizing: border-box; min-height: 180px; resize: vertical;
+    border: 1px solid var(--sd-line); border-radius: 9px; background: var(--sd-panel);
+    color: var(--sd-ink); padding: 10px 11px; font: 12.5px/1.65 var(--sans); outline: none;
+}
+.send-dialog-text:focus { border-color: color-mix(in srgb, var(--sd-accent) 55%, var(--sd-line)); }
+.send-clip-load { margin-top: 8px; height: 28px; padding: 0 10px; border: 1px solid #2a4a3b; border-radius: 6px; background: #0c1d16; color: var(--sd-accent); font: 10px/1 var(--sans); cursor: pointer; }
+.send-dialog-foot {
+    flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 20px 14px; border-top: 1px solid var(--sd-line);
+}
+.send-dialog-status { min-width: 0; font-size: 10px; line-height: 1.4; color: var(--sd-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.send-dialog-status b { color: var(--sd-ink); font-weight: 600; }
+.send-dialog-send {
+    flex: none; min-width: 78px; height: 36px; padding: 0 16px;
+    border: 0; border-radius: 7px; background: var(--sd-accent); color: #062015;
+    font: 700 12px/1 var(--sans); cursor: pointer;
+}
+.send-dialog-send:hover { background: #6ef0b4; }
+.send-dialog-send:disabled { opacity: .45; cursor: default; }
+@media (max-width: 760px) {
+    /* iOS/Android WebView 键盘不改变 layout viewport: 用 visualViewport 变量
+       缩短面板, 保证底部发送按钮不被键盘盖住。 */
+    .send-dialog-overlay {
+        top: var(--app-vv-top, 0);
+        bottom: auto;
+        height: var(--app-vh, 100dvh);
+    }
+    /* iOS 输入框 <16px 会放大整页 */
+    .send-dialog-addr-input, .send-dialog-text { font-size: 16px !important; }
+}
+@media (max-width: 560px) {
+    .send-dialog-overlay { padding: 10px; align-items: flex-end; }
+    .send-dialog { width: 100%; max-height: 92vh; border-radius: 16px 16px 12px 12px; }
+    .send-dialog-head { padding: 16px 16px 10px; }
+    .send-dialog-title { display: block; }
+    .send-dialog-title p { margin-top: 3px; }
+    .send-dialog-addr { padding: 0 16px 10px; }
+    .send-tabs { padding: 0 16px 10px; }
+    .send-dialog-body { padding: 0 16px 10px; }
+    /* iOS 输入框 <16px 会放大整页, 与项目其它输入框保持一致 */
+    .send-dialog-addr-input, .send-dialog-text { font-size: 16px !important; }
+    .send-drop { min-height: 180px; }
+    .send-dialog-foot { padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }
+}

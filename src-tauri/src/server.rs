@@ -10602,6 +10602,7 @@ fn router(share: PathBuf) -> Router {
         // 慢请求不能占用全局 body 许可。
         .layer(axum::middleware::from_fn(body_gate_mw))
         .layer(axum::middleware::from_fn(log_middleware))
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(tower_http::cors::CorsLayer::permissive()) // 桌面窗口跨源调用 API
         .with_state(share)
 }
