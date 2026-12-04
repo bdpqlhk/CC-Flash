@@ -304,11 +304,7 @@ function resetSessionState() {
   chatCount.value = 0;
   seenChatId.value = 0;
   jumpCount.value = 0;
-  loadFiles._sig = null;
-  loadChat._sig = null;
-  loadChat._lastSig = null;
-  loadChat._filesSig = null;
-  loadChat._init = false;
+  loadMetaReset();
   clearedTs.value = 0;
   timelineStart.value = 0;
   // 引用快照来自旧服务端的消息, 切会话后必须作废 —— 否则切换后发送会把
@@ -2317,9 +2313,9 @@ async function loadFiles(manual = false) {
     const wasTruncated = filesTruncated.value;
     filesTruncated.value = truncated;
     const filesSig = JSON.stringify(nextFiles.map(f => [f.name, f.size, f.modified]));
-    if (filesSig !== loadFiles._sig) {
+    if (filesSig !== loadMeta.filesSig) {
       shareTicketCache.reconcile(allFiles.value, nextFiles);
-      loadFiles._sig = filesSig;
+      loadMeta.filesSig = filesSig;
       allFiles.value = nextFiles;
       // 不在列表签名变化时批量预取票据: 批量上传会每次换页签 10 张，
       // 60 张/分钟额度很快耗尽，分享/下载反而失败。预取改为用户意图触发。
@@ -3837,6 +3833,23 @@ const chatInputEl = ref(null);
 // 与服务端一致的 Unicode 字符计数(不能直接用 .length: 浏览器按 UTF-16 码元算)
 const chatCharCount = computed(() => Array.from(chatInput.value || "").length);
 let chatOverWarned = false;
+// 会话加载元数据集中收口(2026-12-04 审查 P1-5): 内容签名/首载标记不再挂在
+// 函数属性上, 重置只有 loadMetaReset() 一条路径 —— 新增会话切换路径漏调
+// 不再产生"永久空白/永久陈旧"类难复现 bug。
+const loadMeta = {
+  filesSig: null,
+  chatSig: null,
+  chatLastSig: null,
+  chatFilesSig: null,
+  chatInit: false,
+};
+function loadMetaReset() {
+  loadMeta.filesSig = null;
+  loadMeta.chatSig = null;
+  loadMeta.chatLastSig = null;
+  loadMeta.chatFilesSig = null;
+  loadMeta.chatInit = false;
+}
 function onChatInput(e) {
   autoGrowInput();
   const n = Array.from((e && e.target && e.target.value) || "").length;
@@ -5412,19 +5425,19 @@ async function loadChat() {
     const sig = visible
       .map((m) => `${m.id}${m.quote ? "q" + m.quote.id : "-"}`)
       .join(",") + "|" + clearedTs.value;
-    if (sig !== loadChat._sig) {
-      loadChat._sig = sig;
+    if (sig !== loadMeta.chatSig) {
+      loadMeta.chatSig = sig;
       chatMsgs.value = visible;
     }
     // 文件投递事件(持久化): 内容不变就不替换数组, 避免 3s 轮询反复重渲染时间线
     const files = Array.isArray(d.files) ? d.files : [];
     const filesSig = files.map((f) => `${f.name}:${f.timestamp}:${f.size}`).join("|");
-    if (filesSig !== loadChat._filesSig) {
-      loadChat._filesSig = filesSig;
+    if (filesSig !== loadMeta.chatFilesSig) {
+      loadMeta.chatFilesSig = filesSig;
       fileEvents.value = files;
     }
     chatCount.value = msgs.length;
-    const firstLoad = !loadChat._init;
+    const firstLoad = !loadMeta.chatInit;
     // 服务端聊天 id 回退(历史文件丢失/崩溃丢未落盘尾部): 已读水位还是旧高值时,
     // 新消息 id 全部小于 seenChatId, 未读角标会永久失效 —— 检测到回退即清零,
     // 并把 fresh 计数基线一并归零, 交由下方 firstLoad/atBottom 分支重算
@@ -5452,15 +5465,15 @@ async function loadChat() {
     // 滚动判据用"最后一条消息 id"而非条数: 服务端封顶 200 条后条数恒定,
     // 旧判据 (msgs.length !== old) 永假 —— 聊天满 200 条后新消息不再自动滚到底
     const lastSig = msgs.length ? msgs[msgs.length - 1].id : 0;
-    if (lastSig !== loadChat._lastSig) {
-      loadChat._lastSig = lastSig;
+    if (lastSig !== loadMeta.chatLastSig) {
+      loadMeta.chatLastSig = lastSig;
       // 用户上翻看历史时不能被强制拽到底: 只有贴底或首拉才跟随;
       // 未读胶囊已在上面按实际新增条数累加, 这里不再重复计数
       if (firstLoad || atBottom.value) nextTick(scrollChats);
-    } else if (!loadChat._init) {
+    } else if (!loadMeta.chatInit) {
       nextTick(scrollChats);
     }
-    loadChat._init = true;
+    loadMeta.chatInit = true;
   } catch (e) {
     console.error(e);
     // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
@@ -6840,12 +6853,10 @@ async function refreshStatus() {
       chatHtmlCache.clear();   // 失联期间服务可能已重启, 恢复后 id 可能从头计数
       chatCount.value = 0;
       seenChatId.value = 0;
-      // 清空数组的同时必须让"内容签名"失效: 否则恢复后服务端内容与断网前一致,
-      // loadFiles/loadChat 会因签名相同跳过赋值, 界面永久停在空列表
-      loadFiles._sig = null;
-      loadChat._sig = null;
-      loadChat._lastSig = null;
-      loadChat._init = false;
+      // 清空数组的同时必须让"内容签名"失效(统一走 loadMetaReset): 否则恢复后
+      // 服务端内容与断网前一致, loadFiles/loadChat 会因签名相同跳过赋值,
+      // 界面永久停在空列表
+      loadMetaReset();
       knownFileNames = null;
       remoteFiles.value = [];
       // clearedTs 不重置: 本机清空意图不应被一次网络抖动(离线→恢复)作废,
