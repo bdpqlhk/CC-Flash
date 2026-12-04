@@ -6251,38 +6251,40 @@ onMounted(() => {
   // 分享票据预取: 悬停到分享按钮即开票(见 prefetchShareTicket)
   document.addEventListener("pointerover", onDocShareHover, true);
   onMountedCleanup(() => document.removeEventListener("pointerover", onDocShareHover, true));
-  // Esc 关闭最上层弹层: 预览 > 附近发送 > 配对 > 二维码 > 删除 > 昵称 > 介绍
+  // Esc 关闭最上层弹层(P2-9): 顺序表驱动 —— 新弹层只需在表中插入一项,
+  // 语义优先级即数组顺序; 特殊动作用专用 closer(确认框走 resolveConfirm(false),
+  // 文件面板按窄/宽分别收起, 配对走 snoozePin 与遮罩同语义)。
+  // 顺序与旧实现逐分支等价(预览 > 附近发送 > 配对 > 历史 > 二维码 > 删除 > 昵称 > 介绍)。
+  const escLayerList = [
+    { open: () => !!contextMenu.value, close: () => closeContextMenu() },
+    { open: () => !!confirmState.value, close: () => resolveConfirm(false) },   // =取消(审查 F2-2)
+    { open: () => !!showUpdate.value, close: () => { showUpdate.value = false; } },
+    { open: () => !!showAutostartTip.value, close: () => { showAutostartTip.value = false; } },
+    { open: () => !!pinDialogDevice.value, close: () => { pinDialogDevice.value = null; } },
+    { open: () => !!historyOpen.value, close: () => { historyOpen.value = false; } },
+    { open: () => !!fileMenuName.value, close: () => { fileMenuName.value = ""; } },
+    { open: () => !!plusOpen.value, close: () => { plusOpen.value = false; } },
+    { open: () => !!deviceInlineOpen.value, close: () => { deviceInlineOpen.value = false; } },
+    { open: () => !!mobileFileSelect.value, close: () => { mobileFileSelect.value = false; } },
+    { open: () => !!lanAskOpen.value, close: () => { lanAskOpen.value = false; } },
+    { open: () => !!copyFallbackShow.value, close: () => { copyFallbackShow.value = false; } },
+    { open: () => !!diagnosticsOpen.value, close: closeDiagnostics },
+    { open: () => !!manualSendOpen.value, close: closeManualSend },
+    { open: () => !!previewName.value, close: closePreview },
+    { open: () => !!moreOpen.value, close: () => { moreOpen.value = false; } },
+    { open: () => filePanelIsSheet() ? fileSheetOpen.value : !drawerCollapsed.value,
+      close: () => { if (isNarrow.value) fileSheetOpen.value = false; else drawerCollapsed.value = true; } },
+    { open: () => !!needPin.value, close: snoozePin },   // 与遮罩点击同语义: 60s 内不再自动弹出
+    { open: () => !!qrShow.value, close: () => { qrShow.value = false; } },
+    { open: () => !!showDel.value, close: closeDel },
+    { open: () => !!nickOpen.value, close: () => { nickOpen.value = false; } },
+    { open: () => !!introShow.value, close: closeIntro },
+  ];
   const escLayers = (e) => {
     if (e.key !== "Escape") return;
-    if (contextMenu.value) { closeContextMenu(); return; }
-    // 模态弹框按 z 序优先: 统一确认(=取消) / 更新 / 自启说明 / 设备配对 / 历史
-    // 必须走 resolveConfirm(false): 直接置 null 会让 await appConfirm 永久挂起
-    // (切共享目录时服务停在停止态不再恢复, 审查 F2-2)
-    if (confirmState.value) { resolveConfirm(false); return; }
-    if (showUpdate.value) { showUpdate.value = false; return; }
-    if (showAutostartTip.value) { showAutostartTip.value = false; return; }
-    if (pinDialogDevice.value) { pinDialogDevice.value = null; return; }
-    if (historyOpen.value) { historyOpen.value = false; return; }
-    if (fileMenuName.value) { fileMenuName.value = ""; return; }
-    // 移动壳/窄窗的三层: ＋面板、设备整页面板、文件多选态(审查 F3-19)
-    if (plusOpen.value) { plusOpen.value = false; return; }
-    if (deviceInlineOpen.value) { deviceInlineOpen.value = false; return; }
-    if (mobileFileSelect.value) { mobileFileSelect.value = false; return; }
-    if (lanAskOpen.value) { lanAskOpen.value = false; return; }
-    if (copyFallbackShow.value) { copyFallbackShow.value = false; return; }
-    if (diagnosticsOpen.value) { closeDiagnostics(); return; }
-    if (manualSendOpen.value) { closeManualSend(); return; }
-    if (previewName.value) { closePreview(); return; }
-    if (moreOpen.value) { moreOpen.value = false; return; }
-    if (filePanelIsSheet() ? fileSheetOpen.value : !drawerCollapsed.value) {
-      if (isNarrow.value) fileSheetOpen.value = false; else drawerCollapsed.value = true;
-      return;
+    for (const layer of escLayerList) {
+      if (layer.open()) { layer.close(); return; }
     }
-    if (needPin.value) { snoozePin(); return; }   // 与遮罩点击同语义: 60s 内不再自动弹出, 否则 Esc 等于关不掉
-    if (qrShow.value) { qrShow.value = false; return; }
-    if (showDel.value) { closeDel(); return; }
-    if (nickOpen.value) { nickOpen.value = false; return; }
-    if (introShow.value) closeIntro();
   };
   document.addEventListener("keydown", escLayers);
   onMountedCleanup(() => document.removeEventListener("keydown", escLayers));
