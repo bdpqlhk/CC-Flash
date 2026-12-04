@@ -77,6 +77,7 @@ import { createShareTicketCache } from "./share-ticket-cache.js";
 import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
 import { checkCancellation, interruptUpload } from "./cancellation.js";
 import { readText as readClipboardText, readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import { S } from "./strings.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
 import { invoke } from "@tauri-apps/api/core";
@@ -674,7 +675,7 @@ function pickPeer(p) {
   if (!p) { selectSendTarget(null); return; }
   // 确认制: 能听到宣告但回拨连不上的设备不允许选为发送目标, 直接说清原因
   if (p.reachable === false && !p.busy) {
-    showToast(`${p.nickname || p.ip} 可被发现但无法连接（对方防火墙 / 安全模式 / 单向网络过滤），请到「故障诊断」查看详情`, "error", { ms: 4200 });
+    showToast(S.unreachableToast(p.nickname || p.ip), "error", { ms: 4200 });
     return;
   }
   if (!multiSelectMode.value) { selectSendTarget(p); return; }
@@ -1408,8 +1409,8 @@ function openFile(name) {
 function copyFileToClipboard(name) {
   markFileViewed(name);
   tauriInvoke("copy_file_cmd", { name })
-    .then(d => d.ok ? showToast("已复制到剪贴板，可在访达/资源管理器中粘贴") : showToast(d.error || "复制失败", "error"))
-    .catch(() => showToast("复制失败", "error"));
+    .then(d => d.ok ? showToast(S.copiedToClipboard) : showToast(d.error || S.copyFailed, "error"))
+    .catch(() => showToast(S.copyFailed, "error"));
 }
 async function stopServer() {
   if (!isRealDesktop) return;
@@ -2151,9 +2152,9 @@ function copyUrl() {
   }
   // 浏览器首刷前 lanIp 还是占位 "--": 此刻复制出来的是 http://--:port 无效地址
   // (shareFile 对此有回落保护, copyUrl 之前漏了)
-  if (lanIp.value === "--") { showToast("地址还没同步好，稍等两秒再复制", "error"); return; }
+  if (lanIp.value === "--") { showToast(S.addrNotReady, "error"); return; }
   const text = shareUrl.value;
-  copyText(text, "链接已复制，发给同一局域网的小伙伴即可打开");
+  copyText(text, S.linkCopied);
   copied.value = true;
   setTimeout(() => { copied.value = false; }, COPIED_RESET_MS);
 }
@@ -2406,9 +2407,9 @@ async function loadFiles(manual = false) {
 
 /* ---------- 分享: 全平台统一复制纯链接 ---------- */
 async function shareFile(name) {
-  if (serviceDown()) { showToast("服务已停止，无法分享", "error"); return; }
+  if (serviceDown()) { showToast(S.serviceStoppedShare, "error"); return; }
   if (!lanActive.value) {
-    showToast("当前为仅本机模式，请重启本机服务", "error");
+    showToast(S.lanOnlyShare, "error");
     return;
   }   // 停服后链接打不开, 先拦截
   markFileViewed(name);
@@ -2435,7 +2436,7 @@ async function shareFile(name) {
     ? `${base}${API.download(name)}?ticket=${encodeURIComponent(ticket)}`
     : `${base}${API.download(name)}`;
   const displayName = name.split("/").pop() || name;
-  copyText(url, "分享链接已复制：" + displayName);
+  copyText(url, S.shareCopied(displayName));
 }
 
 /* 分享票据预取: 指针滑到「分享」按钮上就开票, 点击时命中缓存 → 复制在点击手势内
@@ -2654,7 +2655,7 @@ async function previewFileWeb(name) {
   // Android 纯浏览器(非 App)的 Chrome 不内建 PDF 查看器, iframe 可能整块空白:
   // 直接走下载, 不用一个没有错误兜底的 iframe。
   if (!mobileShell && /Android/.test(navigator.userAgent) && kind === "pdf") {
-    showToast("Android 浏览器请下载后查看 PDF", "success");
+    showToast(S.androidPdfHint, "success");
     downloadFileWeb(name);
     return;
   }
@@ -2674,7 +2675,7 @@ async function previewFileWeb(name) {
       url = await authedPreviewUrl(name);
     }
     if (!url) {
-      showToast("生成预览链接失败，请下载后查看", "error");
+      showToast(S.previewTicketFail, "error");
       return;
     }
     tauriInvoke("open_url_cmd", { url })
@@ -2770,12 +2771,12 @@ async function downloadFileWeb(name) {
     url = await authedDownloadUrl(name);
   } catch (e) {
     try { iosWin?.close(); } catch (_) {}
-    showToast("下载凭证生成失败，请重试", "error");
+    showToast(S.downloadTicketFail, "error");
     return;
   }
   if (!url) {
     try { iosWin?.close(); } catch (e) {}
-    showToast("下载凭证生成失败，请重试", "error");
+    showToast(S.downloadTicketFail, "error");
     return;
   }
   const base = name.split("/").pop() || name;   // download 属性不带子目录路径(部分移动端拒收)
@@ -2878,7 +2879,7 @@ async function downloadFileWeb(name) {
     // blob 阶段失败(内存/内核限制/超时): 原 ticket 已被上面的 GET 消费, 必须重新开票再交给浏览器
     const retryUrl = await authedDownloadUrl(name);
     if (!nativeDownload(retryUrl, base)) {
-      showToast("下载凭证生成失败，请重试", "error");
+      showToast(S.downloadTicketFail, "error");
       return;
     }
     showToast("已交由浏览器下载");
@@ -4754,7 +4755,7 @@ async function refreshDiscover() {
     await sendDiscoveryProbe(true);
     await new Promise((r) => setTimeout(r, 200));
     await Promise.all([sendHello(), refreshPeers()]);
-    showToast(peers.value.length ? `已发现 ${peers.value.length} 台设备` : "暂未发现其他设备，保持本页会自动刷新");
+    showToast(peers.value.length ? S.devicesFound(peers.value.length) : S.noDevicesYet);
   } finally {
     // 让雷达至少转一圈, 否则本地探测太快完成, 点击像没反应
     const wait = Math.max(0, 600 - (Date.now() - started));
@@ -6793,7 +6794,7 @@ async function refreshStatus() {
       lanIp.value = ip;
       lastLanIp = ip;
       if (changed && !first && running.value) {
-        showToast(`本机 IP 已变为 ${ip}，手机请改用新地址访问`, "error");
+        showToast(S.ipChanged(ip), "error");
       }
     } else if (ip) {
       lastLanIp = ip;
