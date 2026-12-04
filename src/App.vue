@@ -65,7 +65,7 @@ import {
   CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FEEDBACK_URL, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
   NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, OFFICIAL_SITE_URL, PAGE_SIZE, POLL_CHAT_MS,
   PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS, RELEASES_PAGE,
-  THEME_MIGRATE, TIP_COPY_URL, TIP_SHARE, TOAST_MS, UPDATE_CHECK_DELAY_MS,
+  THEME_MIGRATE, TOAST_MS, UPDATE_CHECK_DELAY_MS,
   UPDATE_CHECK_INTERVAL_MS, WS_HB_TIMEOUT_MS, WS_WATCHDOG_MS,
 } from "./config";
 import { fetchLatestRelease, isNewer } from "./update";
@@ -1411,54 +1411,6 @@ function copyFileToClipboard(name) {
     .then(d => d.ok ? showToast("已复制到剪贴板，可在访达/资源管理器中粘贴") : showToast(d.error || "复制失败", "error"))
     .catch(() => showToast("复制失败", "error"));
 }
-/* 浏览器端文件「复制」: 图片 → 复制位图(可直接粘贴进聊天/文档); 其他类型 → 复制下载链接。
-   ClipboardItem 里包 Promise 是 Safari 的激活保活写法: fetch 在后台完成,
-   但剪贴板写入仍发生在点击手势内, 不会因 await 丢激活被静默拦截。
-   位图复制失败(权限/编码/体积超限)统一退回复制链接, 不静默失败。 */
-async function copyImageClipboardWeb(name) {
-  const pngPromise = (async () => {
-    const url = await authedPreviewUrl(name);   // inline 内容 + 短时凭证, 不外泄长期 PIN
-    if (!url) throw new Error("no-url");
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(String(resp.status));
-    const bmp = await createImageBitmap(await resp.blob());
-    const canvas = document.createElement("canvas");
-    canvas.width = bmp.width; canvas.height = bmp.height;
-    canvas.getContext("2d").drawImage(bmp, 0, 0);
-    const out = await new Promise(res => canvas.toBlob(res, "image/png"));
-    if (!out) throw new Error("encode-failed");
-    return out;
-  })();
-  // Safari: ClipboardItem 必须在点击手势内带着未决 Promise 创建, 否则丢激活;
-  // Chromium 系: Promise 形态会让 write 永久挂起, 必须先解析出 blob 再写。
-  const safariLike = /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)|Edg\//.test(navigator.userAgent);
-  if (safariLike) {
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
-  } else {
-    const blob = await pngPromise;
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-  }
-}
-async function copyFileWeb(name) {
-  if (serviceDown()) { showToast("服务已停止，无法复制", "error"); return; }
-  markFileViewed(name);
-  const meta = allFiles.value.find(f => f.name === name);
-  const canImage = ["png", "jpg", "jpeg", "webp", "bmp", "avif"].includes(extFor(name))
-    && (!meta || meta.size <= 20 * 1024 * 1024)   // 大图退回复制链接, 避免整图进内存
-    && navigator.clipboard && typeof window.ClipboardItem === "function"
-    && typeof createImageBitmap === "function";
-  if (canImage) {
-    try { await copyImageClipboardWeb(name); showToast("图片已复制，可直接粘贴"); return; }
-    catch (e) { /* 落到下面的链接复制 */ }
-  }
-  try {
-    const url = await authedDownloadUrl(name);
-    if (!url) throw new Error("no-ticket");
-    await copyText(url, "已复制下载链接");
-  } catch (e) {
-    showToast("复制失败", "error");
-  }
-}
 async function stopServer() {
   if (!isRealDesktop) return;
   try {
@@ -2200,8 +2152,8 @@ function copyUrl() {
   // 浏览器首刷前 lanIp 还是占位 "--": 此刻复制出来的是 http://--:port 无效地址
   // (shareFile 对此有回落保护, copyUrl 之前漏了)
   if (lanIp.value === "--") { showToast("地址还没同步好，稍等两秒再复制", "error"); return; }
-  const text = `📡 局域网访问地址\n${shareUrl.value}${TIP_COPY_URL}`;
-  copyText(text, "链接和提示已复制，发给同一局域网的小伙伴即可打开");
+  const text = shareUrl.value;
+  copyText(text, "链接已复制，发给同一局域网的小伙伴即可打开");
   copied.value = true;
   setTimeout(() => { copied.value = false; }, COPIED_RESET_MS);
 }
@@ -2452,7 +2404,7 @@ async function loadFiles(manual = false) {
   }
 }
 
-/* ---------- 分享: 全平台统一复制链接(带温馨提示话术) ---------- */
+/* ---------- 分享: 全平台统一复制纯链接 ---------- */
 async function shareFile(name) {
   if (serviceDown()) { showToast("服务已停止，无法分享", "error"); return; }
   if (!lanActive.value) {
@@ -2483,8 +2435,7 @@ async function shareFile(name) {
     ? `${base}${API.download(name)}?ticket=${encodeURIComponent(ticket)}`
     : `${base}${API.download(name)}`;
   const displayName = name.split("/").pop() || name;
-  const pinNote = pinOn ? "\n· 链接仅授权下载该文件，请仅发给可信对象" : "";
-  copyText(`📄 文件分享\n${displayName}\n${url}${TIP_SHARE}${pinNote}`, "分享链接已复制：" + name);
+  copyText(url, "分享链接已复制：" + displayName);
 }
 
 /* 分享票据预取: 指针滑到「分享」按钮上就开票, 点击时命中缓存 → 复制在点击手势内
@@ -2805,6 +2756,7 @@ async function retryPreview() {
   else previewErr.value = "加载失败";
 }
 async function downloadFileWeb(name) {
+  markFileViewed(name);   // 下载与预览/打开一致: 点击后卡片置灰, 未处理的文件一眼可辨
   // iOS Safari + 访问令牌: 开票是网络 await, 程序化 <a download> 会丢用户激活被
   // 静默拦截。这里在点击手势内同步打开一个空白窗, 拿到票据后再导航它。
   const iosPinWindow = isIOSFamily && !isDesktop &&
@@ -7267,10 +7219,11 @@ async function refreshStatus() {
                       </div>
                       <div class="tx-file-actions">
                         <button v-if="isRealDesktop" @click="openRemote(it.r)">打开</button>
-                        <button v-else-if="isPreviewable(it.r.name)" @click="previewFileWeb(it.r.name)">预览</button>
-                        <button v-else @click="openRemote(it.r)">下载</button>
+                        <template v-else>
+                          <button v-if="isPreviewable(it.r.name)" @click="previewFileWeb(it.r.name)">预览</button>
+                          <button @click="downloadFileWeb(it.r.name)">下载</button>
+                        </template>
                         <button v-if="isRealDesktop" @click="copyFileToClipboard(it.r.name)">复制</button>
-                        <button v-else @click="copyFileWeb(it.r.name)">复制</button>
                         <button @pointerenter="prefetchShareTicket(it.r.name)" @click="shareFile(it.r.name)">分享</button>
                         <button @click="locateFile(it.r.name)">定位</button>
                         <button class="danger" @click="confirmDelete(it.r.name)">删除</button>
@@ -7300,10 +7253,11 @@ async function refreshStatus() {
                       <div v-if="it.u.status === 'uploading' || it.u.status === 'waiting'" class="tx-progress"><i :style="{ width: (it.u.pct || 0) + '%' }"></i></div>
                       <div v-if="it.u.status === 'done'" class="tx-file-actions">
                         <button v-if="isRealDesktop" @click="openUpload(it.u)">打开</button>
-                        <button v-else-if="isPreviewable(uploadName(it.u))" @click="previewFileWeb(uploadName(it.u))">预览</button>
-                        <button v-else @click="openUpload(it.u)">下载</button>
+                        <template v-else>
+                          <button v-if="isPreviewable(uploadName(it.u))" @click="previewFileWeb(uploadName(it.u))">预览</button>
+                          <button @click="openUpload(it.u)">下载</button>
+                        </template>
                         <button v-if="isRealDesktop" @click="copyFileToClipboard(uploadName(it.u))">复制</button>
-                        <button v-else @click="copyFileWeb(uploadName(it.u))">复制</button>
                         <button @pointerenter="prefetchShareTicket(uploadName(it.u))" @click="shareUpload(it.u)">分享</button>
                         <button @click="locateUpload(it.u)">定位</button>
                         <button class="danger" @click="confirmDelete(uploadName(it.u))">删除</button>
