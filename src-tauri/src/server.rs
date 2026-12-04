@@ -2735,14 +2735,43 @@ async fn discovery_probe(
 
 /// 文件 → 上传者昵称(相对路径为键)。内存态: 服务重启后丢失, 列表回落为通用头像。
 /// 用途: 其他设备在时间线里看到的文件卡片能显示上传者头像, 与聊天消息一致。
-fn uploaders() -> &'static Mutex<HashMap<String, String>> {
-    static UP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// seq 为全局单调插入序号: 容量触顶时按"最旧插入"淘汰, 不再整体 clear()
+/// (审查 P3-4: 批量上传 1 万文件的合法用户会瞬间丢掉全部归属映射)。
+#[derive(Clone)]
+struct UpMeta {
+    val: String,
+    seq: u64,
+}
+
+static META_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn next_meta_seq() -> u64 {
+    META_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 淘汰 seq 最小的条目直到 len <= keep(每次 O(n) 扫描, 触发频率 = 每 1/10 容量一次)
+fn evict_oldest_meta(m: &mut HashMap<String, UpMeta>, keep: usize) {
+    while m.len() > keep {
+        let Some(oldest) = m
+            .iter()
+            .min_by_key(|(_, e)| e.seq)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        if m.remove(&oldest).is_none() {
+            break;
+        }
+    }
+}
+
+fn uploaders() -> &'static Mutex<HashMap<String, UpMeta>> {
+    static UP: OnceLock<Mutex<HashMap<String, UpMeta>>> = OnceLock::new();
     UP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// 文件相对路径 → 上传者稳定 id(内存态; 重启后由文件事件历史补齐)
-fn uploader_senders() -> &'static Mutex<HashMap<String, String>> {
-    static S: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn uploader_senders() -> &'static Mutex<HashMap<String, UpMeta>> {
+    static S: OnceLock<Mutex<HashMap<String, UpMeta>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -5766,20 +5795,18 @@ async fn files(
             let names: std::collections::HashSet<&str> =
                 out.iter().map(|f| f.name.as_str()).collect();
             up.retain(|k, _| names.contains(k.as_str()));
-            if up.len() > 10_000 {
-                up.clear();
-            }
+            evict_oldest_meta(&mut up, 9_000);
             for f in &mut out {
-                if let Some(nick) = up.get(&f.name) {
-                    f.uploader = Some(nick.clone());
+                if let Some(e) = up.get(&f.name) {
+                    f.uploader = Some(e.val.clone());
                 }
             }
         }
         {
             let senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
             for f in &mut out {
-                if let Some(sid) = senders.get(&f.name) {
-                    f.sender_id = Some(sid.clone());
+                if let Some(e) = senders.get(&f.name) {
+                    f.sender_id = Some(e.val.clone());
                 }
             }
         }
@@ -6591,17 +6618,13 @@ async fn upload(
     }
     if !uploader.is_empty() {
         let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-        if up.len() >= 10_000 {
-            up.clear(); // 防无界增长: 极端批量上传时整体重置, 旧文件回落通用头像
-        }
-        up.insert(final_name.clone(), uploader.clone());
+        evict_oldest_meta(&mut up, 10_000);
+        up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
     }
     if let Some(sid) = sender_id.as_deref().filter(|s| !s.is_empty()) {
         let mut senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
-        if senders.len() >= 10_000 {
-            senders.clear();
-        }
-        senders.insert(final_name.clone(), sid.to_string());
+        evict_oldest_meta(&mut senders, 10_000);
+        senders.insert(final_name.clone(), UpMeta { val: sid.to_string(), seq: next_meta_seq() });
     }
     // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
     // 时间线仍能看到发送过的文件; 内部会广播 chat:new 让所有端刷新。
@@ -8552,10 +8575,8 @@ pub async fn pet_upload_paths_cmd(
         };
         {
             let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-            if up.len() >= 10_000 {
-                up.clear();
-            }
-            up.insert(final_name.clone(), uploader.clone());
+            evict_oldest_meta(&mut up, 10_000);
+            up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
         }
         record_file_event(final_name.clone(), size, uploader.clone(), None);
         // 批量中第 N 个失败时, 前面已成功的文件也要让主窗/手机端立即看到;
@@ -12656,5 +12677,28 @@ mod tests {
         super::broadcast_devices_changed();
         let msg = rx.try_recv().expect("devices:changed 应被广播");
         assert_eq!(msg, "{\"type\":\"devices:changed\"}");
+    }
+}
+
+#[cfg(test)]
+mod meta_evict_tests {
+    use super::*;
+
+    #[test]
+    fn evict_oldest_meta_removes_lowest_seq_first_and_keeps_cap() {
+        let mut m: HashMap<String, UpMeta> = HashMap::new();
+        for (i, k) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            m.insert(
+                k.to_string(),
+                UpMeta { val: k.to_string(), seq: (i as u64) + 10 },
+            );
+        }
+        evict_oldest_meta(&mut m, 2);
+        assert_eq!(m.len(), 2);
+        assert!(!m.contains_key("a") && !m.contains_key("b") && !m.contains_key("c"));
+        // 再淘汰一轮: 剩余中 seq 最小的继续出局, 不会 panic/死循环
+        evict_oldest_meta(&mut m, 1);
+        assert_eq!(m.len(), 1);
+        assert!(m.contains_key("e"));
     }
 }
