@@ -254,8 +254,8 @@ fn chat_save_lock() -> &'static Mutex<u64> {
     &SAVED_SEQ
 }
 
-fn chat_history_json(q: &VecDeque<ChatMsg>) -> Option<Vec<u8>> {
-    serde_json::to_vec(q).ok()
+fn chat_history_json(msgs: &[ChatMsg]) -> Option<Vec<u8>> {
+    serde_json::to_vec(msgs).ok()
 }
 
 fn write_chat_history_bytes(path: &Path, json: &[u8]) -> bool {
@@ -4640,9 +4640,28 @@ fn drop_active(key: &Path) {
 }
 
 /// Serialize registration, publication and deletion, not the streaming copy.
+/// 保留给"上传会话注册"与"停服期恢复清理"(它们触碰全局注册表, 需与一切互斥)。
 fn file_op_lock() -> &'static tokio::sync::Mutex<()> {
     static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// 按目标父目录分片的文件锁(2026-12-04 审查 P2-2): 发布/删除只与"同一目录"的
+/// 操作互斥 —— 不同子目录的大文件转正不再全局排队。同一文件的 probe→publish
+/// 与 delete→publish 顺序不变(同目录必入同一分片); 跨目录无共享状态,
+/// 不覆盖语义仍由 hardlink/rename_exclusive 的原子性兜底。
+const FILE_DIR_SHARDS: usize = 16;
+fn file_dir_lock(dir: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
+    use std::hash::{BuildHasher, Hasher};
+    static SHARDS: OnceLock<[tokio::sync::Mutex<()>; FILE_DIR_SHARDS]> = OnceLock::new();
+    let shards = SHARDS.get_or_init(|| {
+        std::array::from_fn(|_| tokio::sync::Mutex::new(()))
+    });
+    // DefaultHasher::new() 固定 key: 同一目录每次调用必须命中同一分片
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(dir.to_string_lossy().as_bytes());
+    let idx = (h.finish() as usize) % FILE_DIR_SHARDS;
+    &shards[idx]
 }
 
 /// 上传会话令牌(16 位十六进制): 写入完整性标记首行, 用于区分"本会话的标记/成品"
@@ -6620,8 +6639,13 @@ async fn upload(
         );
     }
     let dest_name = name.clone();
+    let dir_key = share
+        .join(&dest_name)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| share.clone());
     let final_name = match tokio::task::spawn_blocking(move || {
-        let _op = file_op_lock().blocking_lock();
+        let _op = file_dir_lock(&dir_key).blocking_lock();
         let candidate = dedup_rel_name(&share, &dest_name);
         let dest = share.join(&candidate);
         let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
@@ -6993,7 +7017,13 @@ async fn delete_file(
         return err(StatusCode::NOT_FOUND, "文件不存在");
     };
     // Serialize the check and deletion with staging and publication.
-    let op_guard = file_op_lock().lock().await;
+    // 分片: 与"同目录"的发布互斥, 不同目录的删除不再全局排队。
+    let del_dir = share
+        .join(&resolved_name)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| share.clone());
+    let op_guard = file_dir_lock(&del_dir).lock().await;
     if is_stage_name(&resolved_name.rsplit('/').next().unwrap_or("").to_ascii_lowercase()) {
         return err(StatusCode::CONFLICT, "上传临时文件不可删除");
     }
@@ -7309,7 +7339,7 @@ async fn chat_post(
     // id 分配与入队必须在同一临界区: 分两段加锁时并发发送会算出重复 id,
     // 前端 :key="m.id" 出现重复键导致列表渲染错乱。
     // 锁内只做内存序列化, 落盘交给 schedule_chat_save 的阻塞线程(见函数注释)。
-    let (msg, save, seq) = {
+    let (msg, snap, seq) = {
         let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
         // 同一来源 + 同一 client_id 视为重试: 直接返回已有 id, 不重复入队/广播。
         // 必须比对来源(ip): 只比 client_id 时, 另一台设备提交相同 id 会被误判重复而静默丢消息。
@@ -7351,12 +7381,16 @@ async fn chat_post(
             let Some(old) = q.pop_front() else { break };
             total = total.saturating_sub(chat_msg_chars(&old));
         }
-        let save = chat_history_json(&q);
+        // 快照克隆进锁(纯 memcpy), serde 序列化移到锁外 —— 与 chat_get 同款纪律:
+        // 20 万字消息场景下锁内 to_vec 是毫秒级, 会与并发写者互相拖累(审查 P2-1)。
+        let snap: Vec<ChatMsg> = q.iter().cloned().collect();
         // 取号必须与快照在同一把锁内: 否则"先快照后取号"的线程可能拿到
         // 更大的序号，把更旧的快照放到最后落盘(丢最新消息/复活已删消息)。
-        let seq = if save.is_some() { chat_save_seq() } else { 0 };
-        (msg, save, seq)
+        let pending = true;
+        let seq = if pending { chat_save_seq() } else { 0 };
+        (msg, snap, seq)
     };
+    let save = chat_history_json(&snap);
     schedule_chat_save(seq, save);
     let id = msg.id;
     let preview: String = msg.message.chars().take(CHAT_PREVIEW_CHARS).collect();
@@ -7394,7 +7428,7 @@ async fn chat_delete(
                     m.quote = None;
                 }
             }
-            let save = chat_history_json(&q);
+            let save = chat_history_json(&q.iter().cloned().collect::<Vec<_>>());
             let seq = chat_save_seq();
             (true, save, seq)
         } else {
@@ -7492,7 +7526,7 @@ pub fn flush_persistents() {
     if let Some(path) = chat_history_file() {
         let snapshot = {
             let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
-            chat_history_json(&q).map(|json| (chat_save_seq(), json))
+            chat_history_json(&q.iter().cloned().collect::<Vec<_>>()).map(|json| (chat_save_seq(), json))
         };
         if let Some((seq, json)) = snapshot {
             persist_chat_snapshot(&path, seq, &json);
@@ -8388,7 +8422,7 @@ fn import_temp_name(share: &Path) -> PathBuf {
 async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> Result<String, String> {
     let (share, name) = (share.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
-        let _op = file_op_lock().blocking_lock();
+        let _op = file_dir_lock(&share).blocking_lock();
         let dest = unique_import_name(&share, &name);
         let name = dest.file_name().and_then(|s| s.to_str()).ok_or("非法的文件名")?;
         stage.publish(&dest).map_err(|e| format!("转正失败: {e}"))?;
