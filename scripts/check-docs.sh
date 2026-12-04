@@ -3,6 +3,7 @@
 # 没有任何机制保证与代码同步 —— 此脚本在 CI 里做低成本的静态断言。
 # 命中任何禁用模式即非零退出；新增禁用模式时在 FORBIDDEN 里加一行。
 set -euo pipefail
+export LC_ALL=en_US.UTF-8   # 多字节变量名歧义防护: 无 locale 时 $pat」 会被解析成超长变量名
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -21,30 +22,28 @@ done
 
 # 2) 禁用模式: 已移除的功能/已删除的文案不得再出现在"当前代码"文档里
 #    (docs/history、docs/design、docs/planning 是历史存档, 不参与校验)
+# 注: 只放"纯过期痕迹"类模式 —— 描述"某功能已移除"的合法表述不算过期
 FORBIDDEN=(
-  "跨网段扫描」入口"        # 已移除的设置入口
-  "手动「跨网段扫描"        # 同上旧文案
-  "TIP_QR"                  # 已删除的常量
   "43 项单测"               # 过期测试数字
   "Rust 单测 56 项"         # 过期测试数字
   "<tag> <asset"            # api-push.sh 旧用法
+  "未发版）"                # docs/README 版本行的历史状态残留
 )
 TARGETS=$(ls README.md README.en.md docs/*.md docs/site/*.html docs/guides/*.html docs/spec/*.html 2>/dev/null)
+# 注: 系统自带 bash 3.2 对 heredoc 里的数组展开会合并成单行, 这里用下标循环
 hit=0
-while IFS= read -r pat; do
-  [ -z "$pat" ] && continue
-  while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    if grep -qF "$pat" "$f" 2>/dev/null; then
-      echo "✘ $f 含过期表述「$pat」(文档与代码不同步)" >&2
+i=0
+while [ "$i" -lt "${#FORBIDDEN[@]}" ]; do
+  pat="${FORBIDDEN[$i]}"
+  i=$((i + 1))
+  for f in $TARGETS; do
+    [ -f "$f" ] || continue
+    if grep -qF -- "$pat" "$f" 2>/dev/null; then
+      echo "✘ $f 含过期表述「${pat}」(文档与代码不同步)" >&2
       hit=1
     fi
-  done <<EOF2
-$TARGETS
-EOF2
-done <<EOF1
-${FORBIDDEN[@]}
-EOF1
+  done
+done
 [ "$hit" = 0 ] || exit 1
 
 echo "✔ 文档一致性校验通过(版本=$LATEST_TAG)"
