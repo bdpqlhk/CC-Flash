@@ -135,6 +135,15 @@
 <li>校验：README/docs 相对链接全部可达（仅站点历史遗留的 <code>game/</code> 外链不在仓库内）；<code>npm run build</code> 通过、<code>node --test</code> 40/40；介绍页在 1440/768/393/320 无横向溢出、320 按钮自动堆叠。</li>
 </ul>
 
+
+<h2>十一、发版 v1.3.2 与发版后 CI 修复</h2>
+<ul>
+<li><b>发版</b>：使用项目脚本 <code>scripts/release.sh 1.3.2</code> 提交全部改动（73 文件，+15,066/−14,041）并打 tag <code>v1.3.2</code>（commit <code>1e251d9</code>）；Release 说明按“v1.3.1.5 之后”范围撰写（结构手术、发现可测化、8 项修复、行为质量批、测试与瘦身数据），CI 发布时自动追加未签名提示。产物：aarch64/x64 dmg、x64-setup.exe、android arm64 apk。</li>
+<li><b>发版中发现并修复</b>：<code>release.sh</code> 未加载 <code>scripts/guard-common.sh</code>，<code>SECRET_CONTENT_RE</code> 在 <code>set -u</code> 下 unbound，发版中途中断（版本文件由 trap 正确回滚）；已在发版提交内修复。</li>
+<li><b>发版后 CI 修复（main 跟进）</b>：① check-docs 依赖 <code>git tag</code>，CI checkout 默认 depth=1 不拉 tag → <code>fetch-depth: 0</code>；② android-check 的 rust-embed 需要 <code>../dist</code>，且 cc 构建脚本需要 NDK → 先 <code>npm ci && npm run build</code>，并用预装 sdkmanager 定位/安装 NDK（setup-android 在 preview 工具链上自身失败）；③ cargo-deny 升 v2 后实际评估许可证与 CVE：白名单补 BSL-1.0 / MPL-2.0 / Apache-2.0 WITH LLVM-exception / Unlicense，<code>url</code> 2.5.8→2.5.9（RUSTSEC-2026-0592）、<code>cookie</code> 0.18.2→0.18.3（RUSTSEC-2026-0594）、async-executor/pin-project-lite 解除 yanked。最终 main CI 全绿（<code>4b21f00</code>，6/6 job）。</li>
+<li><b>说明</b>：tag <code>1e251d9</code> 与发版后 CI 修复 <code>4b21f00</code> 分离；后者只改 CI/依赖补丁/许可证策略，不影响 v1.3.2 产物。仓库为 Private，匿名访问 Release 资产 404 属预期（登录用户与 <code>gh release download</code> 正常）。</li>
+</ul>
+
 <h2>九、剩余风险 / 未验证</h2>
 <ul>
 <li>iOS / Android 真机未验证（本轮改动均为等价重构 + 测试加强，但按六端标准真机仍需回归：输入框字号、键盘、弱网、前后台）。</li>
