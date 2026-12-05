@@ -18,7 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # check-docs 用 git tag 推算最新发布版本, 默认 depth=1 不拉 tag 会让脚本
+      # 在 set -e 下静默退出(2026-12-05 v1.3.2 CI 实测)
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       # ubuntu runner 无 GTK/WebKit: 编译 Tauri lib 需要系统开发包
       - name: 安装 Linux 系统依赖
@@ -96,6 +100,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-aarch64   # 与桌面检查缓存区分 target
+      # 依赖树里的 cc 构建脚本(embed-resource / zstd-sys 等)在 android target 下
+      # 仍会调用 aarch64-linux-android-clang；没有 NDK 时 check 直接失败。
+      - uses: android-actions/setup-android@v3
+      - name: 安装 Android NDK
+        run: |
+          sdkmanager --install "ndk;27.0.12077973" >/dev/null
+          NDK="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64"
+          echo "CC_aarch64_linux_android=$NDK/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$NDK/bin/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
       - name: Rust Android 编译检查
         run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib
 
@@ -108,7 +122,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: cargo-deny(依赖 CVE/许可证/重复检查)
-        uses: EmbarkStudios/cargo-deny-action@v1
+        uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: src-tauri/Cargo.toml
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
