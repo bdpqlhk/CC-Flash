@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, onErrorCaptured } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 // 二维码库只在需要出码时动态加载: 手机浏览器/聊天首屏不必下载 qrcode 整包,
 // 主 bundle 更小、首屏更快; 真正点二维码/桌面悬浮码时才拉取该 chunk。
 let qrLibPromise = null;
@@ -61,14 +61,13 @@ async function renderBrandedQr(lib, text, size = 440) {
 import noSignalImg from "./assets/no-signal.webp";
 // 可调参数集中管理(轮询/阈值/路径/文案等)
 import {
-  API, APP_VERSION_FALLBACK, AVATAR_POOL, BLOB_REVOKE_MS, COPIED_RESET_MS, CONTROL_RETRY_MS,
+  API, BLOB_REVOKE_MS, CONTROL_RETRY_MS,
   CONTROL_RETRY_TIMES, DEFAULT_NICK, DEFAULT_PORT, FEEDBACK_URL, FOOTER_TEXT, ICON_MAP, IMG_EXTS, LS, MSG_MAX,
   NARROW_MAX_PX, NICK_MAX, OFFLINE_FAILS, OFFICIAL_SITE_URL, PAGE_SIZE, POLL_CHAT_MS,
-  PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS, RELEASES_PAGE,
-  THEME_MIGRATE, TOAST_MS, UPDATE_CHECK_DELAY_MS, decideInitialTheme,
+  PEER_ONLINE_GRACE_SECS, POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, REFRESH_SPIN_MS,
+  UPDATE_CHECK_DELAY_MS,
   UPDATE_CHECK_INTERVAL_MS, WS_HB_TIMEOUT_MS, WS_WATCHDOG_MS,
 } from "./config";
-import { fetchLatestRelease, isNewer } from "./update";
 import { createPetActivityTracker } from "./pet-activity";
 import { checkedCommand, optIntoLan } from "./service-control.js";
 import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute, sortPeersForDisplay } from "./acquisition.js";
@@ -76,10 +75,23 @@ import { downloadBlob } from "./browser-download.js";
 import { createShareTicketCache } from "./share-ticket-cache.js";
 import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
 import { checkCancellation, interruptUpload } from "./cancellation.js";
-import { readText as readClipboardText, readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
+import { readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
 import { diagTick, diagSnapshot } from "./diag.js";
 import { mergeTimeline } from "./timeline.js";
+import { useUpdater } from "./composables/useUpdater.js";
+import { useToasts } from "./composables/useToasts.js";
+import { useMarkdown } from "./composables/useMarkdown.js";
+import { useNick } from "./composables/useNick.js";
+import { useClipboardSync } from "./composables/useClipboardSync.js";
+import { useWakeLock } from "./composables/useWakeLock.js";
+import { useTransferHistory } from "./composables/useTransferHistory.js";
+import { useTheme } from "./composables/useTheme.js";
+import { useLogs } from "./composables/useLogs.js";
+import { useManualSend } from "./composables/useManualSend.js";
+import { usePeerPins } from "./composables/usePeerPins.js";
+import { useQrShare } from "./composables/useQrShare.js";
+import { useIntro } from "./composables/useIntro.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
 import { invoke } from "@tauri-apps/api/core";
@@ -120,6 +132,9 @@ function applyServerConfig(c) {
   cfg.value = next;
   if (JSON.stringify(next.poll) !== oldPoll) startPolling();   // 间隔有变 → 重排定时器
 }
+
+/* ---------- 轻提示: composable useToasts 集中管理(最基础能力, 置顶供后续所有域注入) ---------- */
+const { toasts, showToast, runToastAction } = useToasts({ diagTick });
 
 /* ---------- 环境 ---------- */
 // 诊断落盘默认关闭: 需要排查时执行 localStorage.setItem("wft-diag","1") 并重启
@@ -696,132 +711,12 @@ function toggleMultiSelect() {
   }
   multiSelectMode.value = true;
 }
-const historyOpen = ref(false);        // 传输历史弹框(入口在本机身份卡右侧)
 // 窄屏设备面板: 复用宽屏设备栏的同一套内容, 竖屏整页展开(不是弹框)
 const deviceInlineOpen = ref(false);
-const directReceipts = ref([]);       // 直发回执只留本机时间线
-const pendingPeerOutcomes = ref([]);
-const TRANSFER_HISTORY_KEY = "wft-transfer-history";
-/* 本机稳定发送方 id: 仅用于判断消息归属(同昵称多设备/改昵称不再错位)。
-   非安全上下文(局域网 http)没有 crypto.randomUUID, 用时间戳+随机数兜底。 */
-const SENDER_ID_KEY = "wft-sender-id";
-const mySenderId = ref((() => {
-  try {
-    let v = localStorage.getItem(SENDER_ID_KEY);
-    if (!v) {
-      v = "s-" + (crypto.randomUUID
-        ? crypto.randomUUID()
-        : Date.now().toString(36) + Math.random().toString(36).slice(2));
-      localStorage.setItem(SENDER_ID_KEY, v);
-    }
-    return v;
-  } catch (e) {
-    return "s-session-" + Math.random().toString(36).slice(2);
-  }
-})());
-// WKWebView 的 localStorage 可能不落盘: 桌面/移动壳以 Rust pref 为准,
-// 两窗首启也不会各自生成不同 id 并导致自己的历史消息翻到左侧。
-if (isDesktop) {
-  tauriInvoke("load_text_pref_cmd", { key: "sender-id" })
-    .then((d) => {
-      const v = d && d.ok ? d.value : null;
-      if (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v)) {
-        mySenderId.value = v;
-        try { localStorage.setItem(SENDER_ID_KEY, v); } catch (e) { diagTick("app:catch", e); }
-      } else {
-        tauriInvoke("save_text_pref_cmd", { key: "sender-id", value: mySenderId.value }).catch(() => {});
-      }
-    })
-    .catch(() => {});
-}
-const transferHistory = ref((() => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(TRANSFER_HISTORY_KEY) || "[]");
-    return Array.isArray(saved) ? saved.slice(0, 120) : [];
-  } catch (e) { return []; }
-})());
-let transferHistorySaveTimer = null;
-let transferHistoryDirty = false;
-function saveTransferHistory() {
-  transferHistoryDirty = true;
-  const json = JSON.stringify(transferHistory.value);
-  try { localStorage.setItem(TRANSFER_HISTORY_KEY, json); } catch (e) { diagTick("app:catch", e); }
-  // WKWebView localStorage 可能不落盘: 桌面/移动壳额外写 Rust 文件。
-  // 批量直发会逐文件触发, 300ms 合并写避免 N 次主线程 fsync。
-  if (isDesktop) {
-    clearTimeout(transferHistorySaveTimer);
-    transferHistorySaveTimer = setTimeout(() => {
-      tauriInvoke("save_transfer_history_cmd", { json }).catch(() => {});
-    }, 300);
-  }
-}
-// 启动回读 Rust 侧历史(桌面/移动壳); 浏览器端继续用 localStorage
-if (isDesktop) {
-  tauriInvoke("load_transfer_history_cmd")
-    .then((d) => {
-      if (!d || !d.ok || !d.value) return;
-      if (transferHistoryDirty) return;   // 启动后已产生新记录/清空, 迟到的旧文件不覆盖
-      let arr;
-      try { arr = JSON.parse(d.value); } catch (e) { return; }
-      if (Array.isArray(arr) && arr.length && arr.length >= transferHistory.value.length) {
-        transferHistory.value = arr.slice(0, 120);
-      }
-    })
-    .catch(() => {});
-}
-const historyQuery = ref("");
-const historyPeer = ref(null);   // 从某台设备的身份卡进入时, 只看与它的记录
-const filteredHistory = computed(() => {
-  const peer = historyPeer.value;
-  let list = transferHistory.value;
-  if (peer) {
-    list = list.filter((h) => (peer.id && h.targetId === peer.id) || (peer.name && h.targetName === peer.name));
-  }
-  const q = historyQuery.value.trim().toLowerCase();
-  if (!q) return list;
-  return list.filter((h) => {
-    const type = h.kind === "file" ? "文件" : "消息";
-    return `${h.targetName} ${h.name} ${type}`.toLowerCase().includes(q);
-  });
-});
-function openPeerHistory(p) {
-  if (!p) return;
-  historyPeer.value = { id: p.id || p.ip || "", name: p.nickname || p.ip || "设备" };
-  historyOpen.value = true;
-}
-async function clearTransferHistory() {
-  if (!transferHistory.value.length) return;
-  const yes = await appConfirm({
-    title: "清空传输历史",
-    message: "将删除本机保存的全部直发记录（不影响对方设备），且无法恢复。",
-    confirmText: "清空", danger: true, icon: "trash",
-  });
-  if (!yes) return;
-  transferHistory.value = [];
-  historyQuery.value = "";
-  historyPeer.value = null;
-  saveTransferHistory();
-  // 清空完成即收起历史弹框: 留着一个空列表会让用户以为"点了没反应"
-  historyOpen.value = false;
-  showToast("传输历史已清空");
-}
-// 关闭弹框时清掉搜索词: 下次打开默认看全量, 避免"只看到几条"的错觉
-watch(historyOpen, (v) => { if (!v) { historyQuery.value = ""; historyPeer.value = null; } });
-function recordTransfer(p, kind, name, size) {
-  if (!p) return;
-  transferHistory.value = [{
-    id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-    targetId: p.id || p.ip || "",
-    targetName: p.nickname || p.ip || "设备",
-    kind,
-    name: kind === "file" ? name : clampChars(String(name || ""), 80),
-    ...(kind === "file" ? { size } : {}),
-    at: Date.now() / 1000,
-  }, ...transferHistory.value].slice(0, 120);
-  saveTransferHistory();
-}
-let directReceiptSeq = 0;
-const directSending = ref(false);
+/* ---------- 传输历史/直发回执: composable useTransferHistory 集中管理 ---------- */
+const { historyOpen, directReceipts, pendingPeerOutcomes, mySenderId, transferHistory, saveTransferHistory,
+  historyQuery, historyPeer, filteredHistory, openPeerHistory, clearTransferHistory, recordTransfer,
+  directReceiptSeq, directSending } = useTransferHistory({ diagTick, tauriInvoke, isDesktop, appConfirm, showToast, clampChars });
 const canTargetDevices = computed(() => (isDesktop || PREVIEW_MOBILE) && !isQrPetWindow);
 const DEVICE_RAIL_KEY = "wft-device-rail-collapsed";
 const deviceRailCollapsed = ref((() => {
@@ -973,151 +868,11 @@ function toggleSidebar() {
   try { localStorage.setItem("wft-side-collapsed", sidebarCollapsed.value ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
 }
 
-/* ---------- 外观主题 ---------- */
-/* 6 套低饱和配色(信号台/蓝/灰/绿/紫/琥珀): 去掉微信绿与相近的石墨玫瑰,
-   长时间阅读不刺眼; 被移除的选择在 main.js 启动时迁移(见 THEME_MIGRATE) */
-const THEMES = [
-    { id: "signal",   name: "曜石金",   preview: "linear-gradient(135deg,#0b0e0d,#f2b441)" },
-    { id: "default",  name: "深空蓝",   preview: "linear-gradient(135deg,#0d1017,#1a2233)" },
-    { id: "rose",     name: "石墨玫瑰", preview: "linear-gradient(135deg,#16151a,#4a2531)" },
-    { id: "mint",     name: "森林薄荷", preview: "linear-gradient(135deg,#0f1712,#1d4634)" },
-    { id: "purple",   name: "暗夜紫",   preview: "linear-gradient(135deg,#15121d,#33265a)" },
-    { id: "amber",    name: "墨色琥珀", preview: "linear-gradient(135deg,#141109,#4a3512)" },
-];
-const theme = ref(decideInitialTheme((() => { try { return localStorage.getItem(LS.theme); } catch (e) { return null; } })()));   // 信号台默认; 迁移/决策规则单一出处 decideInitialTheme(P2-10)
-let mobileSignalLock = false;  // 手机 App 四页改版首次进入时锁定信号台, 避免被服务端旧配色覆盖
-function applyTheme(t) {
-    if (t && t !== "default") document.documentElement.dataset.theme = t;
-    else delete document.documentElement.dataset.theme;
-}
-function setTheme(id) {
-    mobileSignalLock = false;
-    theme.value = id;
-    applyTheme(id);
-    try { localStorage.setItem(LS.theme, id); } catch (e) { diagTick("app:catch", e); }
-    saveTextPref("ui-theme", id);   // 桌面端选择: /api/info 下发给浏览器/移动壳跟随
-}
-try {
-  // 读取时同样应用迁移: 本模块先于 main.js 本体求值, 不迁移的话升级后
-  // 首次启动选择器高亮会停留在已被移除的旧 id 上(网格无高亮)
-  let t = localStorage.getItem(LS.theme);
-  if (!isRealDesktop) {
-    // 浏览器/移动壳首帧先用上次服务端下发的配色缓存, 避免默认蓝闪一下再变
-    const sv = localStorage.getItem("wft-ui-theme");
-    if (sv) t = sv;
-  }
-  if (!t) {
-    // 首装统一默认「信号台」；已有用户的显式选择保留
-    t = "signal";
-    try { localStorage.setItem(LS.theme, t); } catch (e) { diagTick("app:catch", e); }
-  }
-  if (THEME_MIGRATE[t]) {
-    t = THEME_MIGRATE[t];
-    try { localStorage.setItem(LS.theme, t); } catch (e) { diagTick("app:catch", e); }
-  }
-  // 一次性迁移：这次是整体视觉改造，旧皮肤首次升级统一进入「信号台」；
-  // 迁移只做一次，之后用户在 CC设置 里仍可自由切回其他配色。
-  try {
-    if (localStorage.getItem("wft-signal-theme-v1") !== "1") {
-      t = "signal";
-      localStorage.setItem("wft-signal-theme-v1", "1");
-      localStorage.setItem(LS.theme, t);
-    }
-  } catch (e) { diagTick("app:catch", e); }
-  // 手机 App 四页改版: 首次进入统一信号台, 并把选择写回本机服务偏好;
-  // 之后用户在 CONFIG 里仍可自由切换。
-  try {
-    if (mobileShell && localStorage.getItem("wft-mobile-signal-v2") !== "1") {
-      t = "signal";
-      mobileSignalLock = true;
-      localStorage.setItem(LS.theme, t);
-      localStorage.setItem("wft-mobile-signal-v2", "1");
-      saveTextPref("ui-theme", t);
-    }
-  } catch (e) { diagTick("app:catch", e); }
-  theme.value = t;
-  applyTheme(t);   // 模块自身先应用一次, 不依赖 main.js 的读取顺序
-} catch (e) { diagTick("app:catch", e); }
-/* 配色行的"当前"标注: 色板芯片不显示名字(走 tooltip), 选中名在此回显 */
-const currentThemeName = computed(() => THEMES.find(t => t.id === theme.value)?.name || "");
-/* 主题模式(亮/暗/跟随系统)与配色正交: 配色(data-theme)定色相, 模式(data-mode)定明暗 */
-const THEME_MODES = [
-    { id: "light",  name: "亮色" },
-    { id: "dark",   name: "暗色" },
-    { id: "system", name: "跟随系统" },
-];
-if (PREVIEW_MOBILE) {
-  const _pt = _previewQ.get("theme");
-  if (_pt) setTheme(_pt);
-}
-const systemDarkMq = window.matchMedia("(prefers-color-scheme: dark)");
-const themeMode = ref((() => {
-    try {
-      if (!isRealDesktop) {
-        const sv = localStorage.getItem("wft-ui-mode");
-        if (sv) return sv;
-      }
-      return localStorage.getItem(LS.mode) || "dark";
-    } catch (e) { return "dark"; }
-})());
-const themeModeName = computed(() => THEME_MODES.find(m => m.id === themeMode.value)?.name || "");
-function applyThemeMode() {
-    // 显式写 data-mode("dark" 无对应 CSS 规则 = 默认深色), system 按当前系统外观解析
-    const dark = themeMode.value === "system" ? systemDarkMq.matches : themeMode.value === "dark";
-    document.documentElement.dataset.mode = dark ? "dark" : "light";
-    // 同步原生控件(滚动条/自动填充/表单)的明暗, 否则系统深色 + 应用浅色时
-    // 会画出突兀的深色原生控件(index.html 的 meta 只是 JS 运行前的兜底)
-    document.documentElement.style.colorScheme = dark ? "dark" : "light";
-}
-function setThemeMode(m) {
-    themeMode.value = m;
-    applyThemeMode();
-    try { localStorage.setItem(LS.mode, m); } catch (e) { diagTick("app:catch", e); }
-    saveTextPref("ui-mode", m);   // 同步给浏览器/移动壳
-}
-// 悬浮球窗跟随主窗运行时切换: storage 事件只在同源的"其他"窗口触发, 主窗 setTheme/
-// setThemeMode/saveNick 写 localStorage 时这里即时应用, 不再停在启动时的旧皮肤(X2-7)
-const onStorageFollow = (e) => {
-  if (!isQrPetWindow || !e.key) return;
-  try {
-    if (e.key === LS.theme && e.newValue) {
-      const t = THEME_MIGRATE[e.newValue] || e.newValue;
-      theme.value = t;
-      applyTheme(t);
-    } else if (e.key === LS.mode && e.newValue) {
-      themeMode.value = e.newValue;
-      applyThemeMode();
-    } else if (e.key === LS.nick && e.newValue) {
-      nickInput.value = e.newValue;
-    }
-  } catch (_) { diagTick("app:catch", _); }
-};
-window.addEventListener("storage", onStorageFollow);
-/* 浏览器/移动壳跟随桌面端配色: 服务端 /api/info 下发 pref */
-function applyServerUiTheme(d) {
-    // 设计预览(?mobilePreview=1&theme=…)以 URL 为准, 不让模拟/真实服务的配色覆盖
-    if (PREVIEW_MOBILE) return;
-    if (isRealDesktop || !d || mobileSignalLock) return;
-    const t = typeof d.uiTheme === "string" ? d.uiTheme : "";
-    const m = typeof d.uiMode === "string" ? d.uiMode : "";
-    if (t && THEMES.some((x) => x.id === t) && t !== theme.value) {
-      theme.value = t;
-      applyTheme(t);
-      try { localStorage.setItem("wft-ui-theme", t); } catch (e) { diagTick("app:catch", e); }
-    }
-    if (m && ["light", "dark", "system"].includes(m) && m !== themeMode.value) {
-      themeMode.value = m;
-      applyThemeMode();
-      try { localStorage.setItem("wft-ui-mode", m); } catch (e) { diagTick("app:catch", e); }
-    }
-}
-if (typeof systemDarkMq.addEventListener === "function") systemDarkMq.addEventListener("change", applyThemeMode);
-else if (typeof systemDarkMq.addListener === "function") systemDarkMq.addListener(applyThemeMode);
-onUnmounted(() => {
-    if (typeof systemDarkMq.removeEventListener === "function") systemDarkMq.removeEventListener("change", applyThemeMode);
-    else if (typeof systemDarkMq.removeListener === "function") systemDarkMq.removeListener(applyThemeMode);
+/* ---------- 外观主题: composable useTheme 集中管理 ---------- */
+const { THEMES, theme, currentThemeName, THEME_MODES, themeMode, themeModeName, applyThemeMode, setTheme, setThemeMode, applyTheme, applyServerUiTheme } = useTheme({
+  diagTick, saveTextPref, isRealDesktop, isQrPetWindow, mobileShell, PREVIEW_MOBILE, _previewQ,
+  nickInputOf: () => nickInput,   // nickInput 定义在下方, getter 注入避免 TDZ
 });
-applyThemeMode();   // 初始落地(与 main.js 挂载前兜底双保险, 并覆盖系统外观在启动间隙的变化)
 
 /* ---------- 手机端(窄屏): 悬浮球 + 底部聊天面板 ---------- */
 const mq = window.matchMedia(`(max-width: ${NARROW_MAX_PX}px)`);
@@ -1441,9 +1196,6 @@ function openBrowser() {
 }
 
 /* ---------- 二维码 ---------- */
-// 单一数据源: watch [shareUrl, running] 驱动生成, 三处展示(服务中心/弹窗/介绍页)共用一份
-const qrData = ref("");
-const qrShow = ref(false);
 const qrFloatEnabled = ref((() => {
   try { return localStorage.getItem("wft-qr-float-enabled") !== "0"; } catch (e) { return true; }
 })());
@@ -2119,46 +1871,10 @@ function copyText(text, okMsg) {
     }
   });
 }
-/* IPv6 字面量在 URL 中必须加方括号: http://[fd00::1]:1688 */
-function formatHost(h) {
-  const s = String(h || "");
-  if (!s.includes(":")) return s;
-  if (s.startsWith("[")) return s;
-  // IPv6 link-local 的 zone(%en0)在 URL 中必须写成 %25en0, 否则浏览器不认。
-  return `[${s.replace(/%25/gi, "%").replace(/%/g, "%25")}]`;
-}
-const shareUrl = computed(() => `http://${formatHost(lanIp.value)}:${port.value}`);
-/* 地址栏宽度贴合内容: 宽屏不留大片空白; 窄屏(换行后)由 CSS 改为撑满整行 */
-// 地址(ip:端口)或运行状态一变就重生成二维码(覆盖 IP 变化/端口顺延/手动改端口/启停全场景);
-// 停服清空避免残留旧码; await 结果落地前校验地址未再变, 丢弃乱序的过期结果
-async function syncQr() {
-  // 安全模式(仅 127.0.0.1)下二维码指向局域网 IP 但没人能打开, 不生成误导性二维码
-  if (!running.value || !lanActive.value || lanIp.value === "--") { qrData.value = ""; return; }
-  const url = shareUrl.value;
-  try {
-    const lib = await loadQrLib();
-    const data = await renderBrandedQr(lib, url);
-    if (shareUrl.value === url && running.value) qrData.value = data;
-  } catch (e) { /* 生成失败由 refreshStatus 轮询兜底重试 */ }
-}
-watch([shareUrl, running, lanActive], syncQr);
-
-const copied = ref(false);
-function copyUrl() {
-  if (serviceDown()) { showToast("服务未启动", "error"); return; }
-  // 安全模式只监听回环: 复制出的局域网 IP 别人打不开
-  if (!lanActive.value) {
-    showToast("当前为仅本机模式，请重启电脑端服务", "error");
-    return;
-  }
-  // 浏览器首刷前 lanIp 还是占位 "--": 此刻复制出来的是 http://--:port 无效地址
-  // (shareFile 对此有回落保护, copyUrl 之前漏了)
-  if (lanIp.value === "--") { showToast(S.addrNotReady, "error"); return; }
-  const text = shareUrl.value;
-  copyText(text, S.linkCopied);
-  copied.value = true;
-  setTimeout(() => { copied.value = false; }, COPIED_RESET_MS);
-}
+/* ---------- 连接二维码/地址分享: composable useQrShare 集中管理 ---------- */
+const { formatHost, shareUrl, qrData, qrShow, syncQr, copied, copyUrl } = useQrShare({
+  showToast, copyText, serviceDown, running, lanActive, lanIp, port, loadQrLib, renderBrandedQr,
+});
 
 /* ---------- 文件列表 ---------- */
 const allFiles = ref([]);
@@ -3200,75 +2916,8 @@ async function acquireDrop(data, pin) {
 }
 /* 上传名: 文件夹拖入/选择时为相对路径(如 目录/子目录/文件名), 普通文件为原名 */
 function uploadRelName(file) { return file.webkitRelativePath || file.name; }
-/* 唤醒锁: 有上传进行中时申请屏幕常亮 —— iOS 锁屏/切后台会冻结上传连接(失败主因) */
-let wakeLock = null;
-/* iOS 屏幕保活(视频通路): Wake Lock API 在 HTTP 非安全上下文不存在(手机浏览器恰好是),
-   改用 2px 静音内联视频循环播放 —— 媒体播放通路不受 HTTP 限制, 可阻止 iOS 锁屏熄屏 */
-let keepAliveVideo = null, keepAliveStream = null;
-function setScreenKeepAlive(on) {
-  if (on) {
-    if (!keepAliveVideo) {
-      // **先在局部变量上构造, 全部成功才落全局**: captureStream 在微信 WebView/
-      // 部分 iOS 上会抛错, 半初始化对象一旦占了全局槽, 后续 `!keepAliveVideo`
-      // 永假 → 整个会话保活静默失效
-      try {
-        const v = document.createElement("video");
-        v.muted = true;
-        v.setAttribute("playsinline", "");
-        v.loop = true;
-        const c = document.createElement("canvas");
-        c.width = c.height = 2;
-        c.getContext("2d").fillRect(0, 0, 2, 2);
-        const s = c.captureStream(2);
-        v.srcObject = s;
-        v.style.cssText = "position:fixed;left:-20px;top:-20px;width:2px;height:2px;opacity:0.01;pointer-events:none";
-        document.body.appendChild(v);
-        keepAliveVideo = v;
-        keepAliveStream = s;
-      } catch (e) {
-        keepAliveVideo = null;
-        keepAliveStream = null;
-        return;   // 创建失败: 保持 null, 下次调用重试
-      }
-    }
-    try { keepAliveVideo.play().catch(() => {}); } catch (e) { diagTick("app:catch", e); }
-  } else if (keepAliveVideo) {
-    try { keepAliveVideo.pause(); } catch (e) { diagTick("app:catch", e); }
-  }
-}
-let wakeLockPending = null;
-async function updateWakeLock() {
-  const want = uploads.value.some(u => u.status === "uploading" || u.status === "waiting");
-  setScreenKeepAlive(want);
-  try {
-    if (!want) {
-      // 在途请求先等它落地再释放: 否则 request 迟到把 wakeLock 重新点亮
-      if (wakeLockPending) {
-        const s = await wakeLockPending.catch(() => null);
-        try { if (s) await s.release(); } catch (e) { diagTick("app:catch", e); }
-        wakeLockPending = null;
-        wakeLock = null;
-        return;
-      }
-      if (wakeLock) {
-        try { await wakeLock.release(); } catch (e) { diagTick("app:catch", e); }
-        wakeLock = null;
-      }
-      return;
-    }
-    // 同一时刻只允许一个 request: 多文件并发启动时不会创建多个 sentinel
-    if (wakeLock || wakeLockPending || !navigator.wakeLock) return;
-    wakeLockPending = navigator.wakeLock
-      .request("screen")
-      .then((s) => {
-        wakeLock = s;
-        s.addEventListener("release", () => { if (wakeLock === s) wakeLock = null; });
-        return s;
-      })
-      .catch(() => null)
-      .finally(() => { wakeLockPending = null; });
-  } catch (e) { diagTick("app:catch", e); }
-}
+/* ---------- 屏幕常亮/唤醒锁: composable useWakeLock 集中管理 ---------- */
+const { updateWakeLock } = useWakeLock({ uploads, diagTick });
 /* 时间线卡片上限: 成功/失败/取消都走同一裁剪, 否则"一次选几百个文件且全部
    失败"会一直保留 File 句柄与 XHR, 移动端 WebView 内存持续增长。 */
 function trimUploads() {
@@ -3695,25 +3344,6 @@ function groupStatusText(items) {
   if (done >= (items || []).length) return "已上传";
   return `上传中 ${done}/${(items || []).length}`;
 }
-/* 消息 HTML 按 id 缓存: 消息 id 单调且不复用, 内容不可编辑。没有缓存时
-   每来一条新消息/每轮轮询都会把最近 200 条全部重新跑一遍 Markdown,
-   iOS 上会明显卡顿(尤其滚动时同时触发布局)。 */
-const chatHtmlCache = new Map();
-function chatHtml(m) {
-  // id + timestamp + 引用摘要: 原消息被删除后服务端会清空 quote，
-  // 只用 id:timestamp 会让被删正文继续显示在引用气泡里(删除语义被缓存绕过)。
-  const qk = m.quote
-    ? `${m.quote.id}:${String(m.quote.nickname || "").length}:${String(m.quote.message || "").length}:${m.quote.external ? 1 : 0}`
-    : "0";
-  const key = `${m.id}:${m.timestamp}:${qk}`;
-  let h = chatHtmlCache.get(key);
-  if (h === undefined) {
-    h = renderQuote(m.quote) + mdChat(m.message);
-    if (chatHtmlCache.size > 400) chatHtmlCache.clear();
-    chatHtmlCache.set(key, h);
-  }
-  return h;
-}
 const timelineItems = computed(() => mergeTimeline({
   chatMsgs: chatMsgs.value,
   clearedTs: clearedTs.value,
@@ -4054,71 +3684,14 @@ function peerBase(p) {
 /* LocalSend 式发送面板: 文件 / 文本 / 剪贴板 三种来源 */
 // 浏览器/手机浏览器跨设备投递时, 对方可能开了访问令牌: 按 endpoint 记住对方配对码,
 // 请求带 X-Access-Pin; 401 时提示用户填写。
-const PEER_PINS_KEY = "wft-peer-pins";
-const peerPins = ref((() => {
-  try { return JSON.parse(localStorage.getItem(PEER_PINS_KEY) || "{}") || {}; } catch (e) { return {}; }
-})());
-const pinDialogDevice = ref(null);
-const pinDialogValue = ref("");
-function promptPeerPin(p) {
-  pinDialogDevice.value = p;
-  pinDialogValue.value = peerPins.value[peerKey(p)] || "";
-}
-async function savePeerPinDialog() {
-  const p = pinDialogDevice.value;
-  if (!p || pinChecking.value) return;
-  const pin = pinDialogValue.value.trim();
-  if (!pin) {
-    savePeerPin(p, "");
-    pinDialogDevice.value = null;
-    showToast("已清除配对码");
-    return;
-  }
-  pinChecking.value = true;
-  const res = await verifyPeerPin(p, pin);
-  pinChecking.value = false;
-  if (res === "invalid") { showToast("配对码不正确，请重新输入", "error"); return; }
-  if (res === "locked") { showToast("尝试过于频繁，请稍后再试", "error"); return; }
-  if (res !== "ok") { showToast("无法验证目标设备，未保存配对码", "error"); return; }
-  savePeerPin(p, pin);
-  pinDialogDevice.value = null;
-  showToast("配对码已验证并保存");
-}
-function peerKey(p) { return p && p.id ? `id:${p.id}` : `${p?.ip}:${p?.port}`; }
-function savePeerPin(p, pin) {
-  if (!p) return;
-  const k = peerKey(p);
-  const next = { ...peerPins.value };
-  if (pin) next[k] = pin; else delete next[k];
-  peerPins.value = next;
-  try { localStorage.setItem(PEER_PINS_KEY, JSON.stringify(next)); } catch (e) { diagTick("app:catch", e); }
-}
-const pinChecking = ref(false);
-// 保存前先向对方验证配对码: 直达设备的 API 都走访问码中间件, /api/devices 最轻量。
-async function verifyPeerPin(p, pin) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 8000);
-  try {
-    await verifyDestination(p, ctl.signal);
-    const r = await fetch(peerBase(p) + "/api/devices", {
-      ...peerPolicy, headers: { "X-Access-Pin": pin, "X-Receiver-Id": p.id },
-      signal: ctl.signal,
-    });
-    if (r.status === 401) return "invalid";
-    if (r.status === 429) return "locked";
-    return r.ok && Array.isArray((await r.json()).devices) ? "ok" : "unreachable";
-  } catch (e) {
-    return "unreachable";
-  } finally { clearTimeout(timer); }
-}
+/* ---------- 对方配对码: composable usePeerPins 集中管理 ---------- */
+const { peerPins, pinDialogDevice, pinDialogValue, promptPeerPin, savePeerPinDialog, peerKey, savePeerPin, pinChecking, verifyPeerPin, peerPinOf } = usePeerPins({ diagTick, showToast, verifyDestination, peerBase });
 function currentPlatform() {
   if (isIOSFamily) return "iOS";
   if (/Android/.test(navigator.userAgent)) return "Android";
   if (isRealDesktop) return "电脑";
   return "浏览器";
 }
-/* ---------- 直发到目标设备(不弹窗, 时间线只留本机回执) ---------- */
-function peerPinOf(p) { return (peerPins.value[peerKey(p)] || "").trim(); }
 async function freshDestination(p, signal, byAddress = false) {
   const epoch = sessionEpoch, base = apiBase.value;
   // 地址合法性只交给 isLanHost: 它支持 IPv6 zone(fe80::1%en0), 正则写死字符集
@@ -4549,172 +4122,7 @@ function ctxFileOpen() { const n = contextMenu.value?.file; closeContextMenu(); 
 function ctxFileCopy() { const n = contextMenu.value?.file; closeContextMenu(); if (n) copyFileToClipboard(n); }
 function ctxFileShare() { const n = contextMenu.value?.file; closeContextMenu(); if (n) shareFile(n); }
 function ctxFileLocate() { const n = contextMenu.value?.file; closeContextMenu(); if (n) locateFile(n); }
-/* ---------- 手动发送：按 IP:端口匹配已发现的设备 ---------- */
-const manualSendOpen = ref(false);
-const manualAddr = ref("");
-const manualText = ref("");
-const manualFiles = ref([]);
-const manualSending = ref(false);
-let manualAbortCtrl = null;
-// 手动发送的文本幂等键: 响应丢失后重试沿用同一个 clientId，避免对方
-// 聊天里出现两条相同消息(聊天页的 sendChat 已有同款机制)。
-let manualDraftId = "";
-let manualDraftText = "";
-const sendDialogTarget = ref(null);   // 草稿绑定的接收设备；关闭面板不解除绑定
-const sendTab = ref("files");         // files | folder | text | clipboard
-const sendDialogName = computed(() => {
-  const p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
-  return p ? (p.nickname || p.ip || "设备") : "手动目标";
-});
-const sendDialogStatus = computed(() => {
-  if (manualSending.value) return "发送中…";
-  if (manualFiles.value.length) return `${manualFiles.value.length} 个文件已选择`;
-  if (manualText.value.trim()) return "文本已就绪";
-  return "等待添加文件";
-});
-const sendDialogReady = computed(() => {
-  if (manualSending.value) return false;
-  const p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
-  return !!(p && (manualFiles.value.length || manualText.value.trim()));
-});
-function pickManualFiles() { openPinnedChooser("manualFileInput", "dialog"); }
-function pickManualFolder() {
-  if (folderPickBlocked()) return;
-  openPinnedChooser("manualDirInput", "dialog");
-}
-function pickManualPhotos() { openPinnedChooser("manualPhotoInput", "dialog"); }
-function onSendDrop(e) { return acquireDrop(e.dataTransfer, pinDestination("dialog")); }
-function setSendTab(t) {
-  sendTab.value = t;
-  if (t === "clipboard" && !manualText.value.trim()) loadClipboardForSend();
-}
-async function loadClipboardForSend() {
-  const pin = pinDestination("dialog");
-  try {
-    const text = await readLocalClipboardText();
-    if (!checkDestination(pin)) return;
-    if (text) manualText.value = text;
-    else showToast("剪贴板为空或当前页面无法读取", "error");
-  } catch (e) {
-    showToast("剪贴板为空或当前页面无法读取", "error");
-  }
-}
-function openManualSend() {
-  // 浏览器跨源直发会先被 connect-src 'self' 拦截；不放开 CSP，改为明确提示，
-  // 浏览器保留聊天室/共享文件，跨设备直发走桌面端或手机 App。
-  if (!isDesktop && !PREVIEW_MOBILE) {
-    showToast("浏览器端不支持跨设备直发，请使用桌面端或手机 App", "error");
-    return;
-  }
-  sendTab.value = "files";
-  manualSendOpen.value = true;
-  // 保留上次取消/失败时的地址、文本与已选文件, 方便直接重试。
-  // 成功发送后 submitManualSend 会清空文本/文件(地址保留)。
-}
-function closeManualSend() {
-  // 发送中关闭/取消: 必须中止批次，不能把整个 App 锁在弹框里。
-  if (manualSending.value && manualAbortCtrl) {
-    try { manualAbortCtrl.abort(); } catch (_) { diagTick("app:catch", _); }
-  }
-  manualSendOpen.value = false;
-}
-function discardManualDraft() {
-  if (manualSending.value) return;
-  manualText.value = "";
-  manualFiles.value = [];
-  manualDraftId = "";
-  manualDraftText = "";
-  sendDialogTarget.value = null;
-}
-function parseManualTarget(raw) {
-  let s = String(raw || "").trim();
-  if (!s) return null;
-  s = s.replace(/^https?:\/\//i, "").split("/")[0];
-  let host = s;
-  let port = 1688;
-  if (s.startsWith("[")) {
-    const end = s.indexOf("]");
-    if (end < 0) return null;
-    host = s.slice(1, end);
-    if (s[end + 1] === ":") port = Number(s.slice(end + 2));
-  } else if ((s.match(/:/g) || []).length === 1) {
-    const i = s.lastIndexOf(":");
-    host = s.slice(0, i);
-    port = Number(s.slice(i + 1));
-  }
-  host = host.replace(/%25/gi, "%").trim();
-  if (!host || !isLanHost(host) || !(port > 0 && port <= 65535)) return null;
-  return { id: `manual-${host}:${port}`, nickname: `手动 ${host}`, ip: host, port, platform: "manual" };
-}
-function onManualFiles(e) {
-  const files = Array.from(e.target.files || []);
-  const pin = takeChooserPin(e.target);
-  e.target.value = "";
-  if (files.length) appendManualFiles(files, pin);
-}
-function appendManualFiles(list, pin) {
-  if (!checkDestination(pin)) return;
-  const files = filterUploadDepth(list);
-  if (files.length) manualFiles.value = manualFiles.value.concat(files);
-}
-function removeManualFile(i) { manualFiles.value.splice(i, 1); }
-async function submitManualSend() {
-  if (manualSending.value) return;
-  let p = sendDialogTarget.value || parseManualTarget(manualAddr.value);
-  if (!p) { showToast("请输入 IP 或 IP:端口，例如 10.161.118.123", "error"); return; }
-  const text = manualText.value.trim() ? manualText.value : "";
-  const files = manualFiles.value.slice();
-  if (!text && !files.length) { showToast("请输入文本或选择文件", "error"); return; }
-  manualSending.value = true;
-  const ctl = new AbortController();
-  manualAbortCtrl = ctl;
-  try {
-    // A typed address is not a receiver identity. Bind it once for this draft,
-    // including retries, instead of guessing an ID or trusting an old address PIN.
-    if (!sendDialogTarget.value) {
-      try {
-        const resolved = await freshDestination(p, ctl.signal, true);
-        const cur = parseManualTarget(manualAddr.value);
-        if (ctl.signal.aborted || !manualSendOpen.value || !cur || endpointKey(p) !== endpointKey(cur)) return;
-        sendDialogTarget.value = p = resolved;
-      } catch (_) { showToast(identityError, "error"); return; }
-    }
-    let allOk = true;
-    if (text) {
-      if (manualDraftText !== text || !manualDraftId) {
-        manualDraftText = text;
-        manualDraftId = newClientMsgId();
-      }
-      const tOk = await directSendText(p, text, { signal: ctl.signal, clientId: manualDraftId });
-      if (tOk && manualText.value === text) {
-        // 只在用户没有继续编辑时清空; 发送期间新输入的内容不能被吞掉
-        manualText.value = "";
-        manualDraftId = "";
-        manualDraftText = "";
-      }
-      allOk = tOk && allOk;
-    }
-    if (files.length && !ctl.signal.aborted) {
-      const fRes = await directSendFiles(p, files, { manual: true, signal: ctl.signal });
-      // 待核对文件只留元数据；尚未开始的文件保留在草稿里。
-      if (fRes.sent.size || fRes.uncertainIndex >= 0) {
-        manualFiles.value = manualFiles.value.filter(f => !fRes.sent.has(f) && f !== files[fRes.uncertainIndex]);
-      }
-      allOk = fRes.allOk && allOk;
-    }
-    if (ctl.signal.aborted || !manualSendOpen.value) return;
-    // 只有全部成功才关闭弹框；失败/超时保留未成功的文本与文件供重试。
-    if (allOk && !manualText.value && !manualFiles.value.length) {
-      manualDraftId = "";
-      manualDraftText = "";
-      sendDialogTarget.value = null;
-      manualSendOpen.value = false;
-    }
-  } finally {
-    manualSending.value = false;
-    if (manualAbortCtrl === ctl) manualAbortCtrl = null;
-  }
-}
+
 /* 周边设备手动刷新: 主动 probe + 拉设备表 + 本机心跳; probe 回包通常 <300ms */
 async function refreshDiscover() {
   if (!running.value) {
@@ -4850,220 +4258,26 @@ function dismissLanAsk() {
 }
 watch([openLanEnabled, running, serverAddr], maybeAskLan);
 
-/* ---------- 共享剪贴板 ---------- */
-/* 系统剪贴板自动同步（本机服务内）是可选能力, 默认关闭:
-   它会把用户复制的密码/验证码等持续上传到服务端, 默认开启等于默认外带敏感内容。
-   浏览器端仍保留"在聊天输入框粘贴时回传"的显式行为(见 onPaste/publishPastedText)。 */
-const CLIP_SYNC_KEY = "wft-clip-sync";
-const clipSyncEnabled = ref((() => {
-  try { return localStorage.getItem(CLIP_SYNC_KEY) === "1"; } catch (e) { return false; }
-})());
-function setClipSyncEnabled(v) {
-  clipSyncEnabled.value = !!v;
-  try { localStorage.setItem(CLIP_SYNC_KEY, v ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
-  if (isDesktop) {
-    tauriInvoke("save_text_pref_cmd", { key: "clip-sync", value: v ? "1" : "0" }).catch(() => {});
-  }
-  if (v) { if (running.value) initClipboardSync(); }
-  else {
-    stopClipboardSync();
-    // 关闭即清共享槽(审查 X2-3): 否则最后同步的敏感文本仍持久在
-    // shared-clipboard.json, LAN 任意设备 GET /api/clipboard 还能读回
-    clearSharedClipSlot();
-  }
-}
-function toggleClipSync() {
-  setClipSyncEnabled(!clipSyncEnabled.value);
-  showToast(clipSyncEnabled.value
-    ? "已开启剪贴板同步：与连接本机服务的设备共享文本；电脑 App 与手机 App 之间请用发送面板「剪贴板」投递"
-    : "已关闭系统剪贴板自动同步");
-}
-const sharedClip = ref({ text: "", updatedAt: 0, from: "" });
-/* 关闭同步时清掉服务端共享槽(见 setClipSyncEnabled); 服务不可达时静默失败,
-   下次开启前用户仍可从设置页再次关闭触发 */
-function clearSharedClipSlot() {
-  if (serviceDown() || !apiBase.value) return;
-  apiFetch(apiBase.value + API.clipboard, { method: "DELETE" })
-    .then((r) => {
-      if (r && r.ok) sharedClip.value = { text: "", updatedAt: 0, from: "" };
-    })
-    .catch(() => {});
-}
-const sharedClipLoading = ref(false);
-const sharedClipSaving = ref(false);
-let sharedClipLoadSeq = 0;
-async function loadSharedClip() {
-  if ((isDesktop && !apiBase.value) || serviceDown()) return;
-  if (sharedClipLoading.value) return;
-  const epoch = sessionEpoch;   // 切换电脑后旧服务的剪贴板不得落到新会话
-  const seq = ++sharedClipLoadSeq;
-  sharedClipLoading.value = true;
-  try {
-    const r = await apiFetch(apiBase.value + API.clipboard);
-    if (!r.ok) return;
-    const d = await r.json();
-    if (seq !== sharedClipLoadSeq || epoch !== sessionEpoch) return;
-    const updatedAt = Number(d.updatedAt) || 0;
-    // 两次 WS/4.5s 兜底并发时，旧响应可能后到；updatedAt 更旧的内容不能覆盖新剪贴板。
-    if (updatedAt && updatedAt < (Number(sharedClip.value.updatedAt) || 0)) return;
-    sharedClip.value = {
-      text: typeof d.text === "string" ? d.text : "",
-      updatedAt,
-      from: typeof d.from === "string" ? d.from : "",
-    };
-    return sharedClip.value;
-  } catch (e) { diagTick("app:catch", e); } finally {
-    if (seq === sharedClipLoadSeq) sharedClipLoading.value = false;
-  }
-}
-/* 只同步文本: 本机服务共享槽 <-> 本机系统剪贴板; 电脑 App 与手机 App 之间不自动转发。
-   App 壳的自动同步由 CC设置 的开关控制(默认关闭)。浏览器端没有开关 UI, 剪贴板同步
-   始终为关 —— 粘贴只填充输入框, 不回传(隐私保守默认, 2026-12-02 深查对齐注释)。 */
-async function publishSharedClip(text, silent = false) {
-  // 所有发布入口的统一闸门: 自动同步关闭时, 右键粘贴/＋粘贴/内联粘贴都只能
-  // 填输入框, 不能把用户未发送的剪贴板内容写进局域网共享槽。
-  if (!clipSyncEnabled.value) return false;
-  const val = typeof text === "string" ? text : "";
-  if (!val.trim()) { if (!silent) showToast("剪贴板为空", "error"); return false; }
-  if (Array.from(val).length > 20000 || /[\u0000\u0001]/.test(val)) {
-    if (!silent) showToast("无法完整同步此剪贴板文本", "error");
-    return false;
-  }
-  if (sharedClipSaving.value) return false;
-  sharedClipSaving.value = true;
-  try {
-    const r = await apiFetch(apiBase.value + API.clipboard, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: val, from: curNick.value }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || "同步失败");
-    sharedClip.value = { text: val, updatedAt: Number(d.updatedAt) || Date.now() / 1000, from: curNick.value };
-    return true;
-  } catch (e) {
-    if (!silent) showToast(e.message || "同步失败", "error");
-    return false;
-  } finally {
-    sharedClipSaving.value = false;
-  }
-}
-/* 粘贴事件: 浏览器/其他端长按粘贴时, 顺手把文本写回共享剪贴板(电脑可立即粘贴)。
-   文件/图片仍走上传, 不参与文本同步。 */
-function publishPastedText(text, target) {
-  // 自动同步关闭时, 粘贴只填充输入框, 不把用户未发送的内容写进局域网共享槽
-  if (!clipSyncEnabled.value) return;
-  const t = text;
-  if (!t.trim() || !running.value || isQrPetWindow) return;
-  // 只回传"在聊天输入框里粘贴"的文本 —— 全局 paste 监听会把配对码、昵称、
-  // 日志搜索等输入框的粘贴也外发, 属于越权收集敏感输入。
-  if (!target || !target.closest || !target.closest(".tx-input")) return;
-  lastSentClip = t;   // 抑制自己的回声
-  publishSharedClip(t, true);
-}
-/* 读取本机系统剪贴板: 桌面/移动壳走原生插件; 浏览器仅安全上下文可用;
-   HTTP 局域网页面读不到时返回空串, 由调用方引导长按粘贴。 */
-async function readLocalClipboardText() {
-  if (isDesktop) {
-    try { const t = await readClipboardText(); if (t) return t; } catch (_) { diagTick("app:catch", _); }
-  }
-  if (navigator.clipboard && window.isSecureContext) {
-    try { const t = await navigator.clipboard.readText(); if (t) return t; } catch (_) { diagTick("app:catch", _); }
-  }
-  return "";
-}
+/* ---------- 共享剪贴板: composable useClipboardSync 集中管理 ---------- */
+const { clipSyncEnabled, setClipSyncEnabled, toggleClipSync, sharedClip, clearSharedClipSlot, sharedClipLoading, sharedClipSaving,
+  loadSharedClip, publishSharedClip, publishPastedText, readLocalClipboardText,
+  stopClipboardSync, initClipboardSync, restartClipboardSync, applyRemoteClipboard, onVisibilityResume } = useClipboardSync({
+  diagTick, showToast, apiFetch, apiBase, serviceDown,
+  // sessionEpoch 是会自增的裸 let, 必须传 getter, composable 闭包才能读到最新代际
+  // sessionEpoch/curNick 定义在本行之后(裸 let / const), 必须传 getter 避免 TDZ
+  sessionEpoch: () => sessionEpoch, curNick: () => curNick, running, isDesktop, isQrPetWindow, tauriInvoke,
+});
 
+/* ---------- 手动发送: composable useManualSend 集中管理 ---------- */
+const { manualSendOpen, manualAddr, manualText, manualFiles, manualSending, sendDialogTarget, sendTab,
+  sendDialogName, sendDialogStatus, sendDialogReady, pickManualFiles, pickManualFolder, pickManualPhotos,
+  onSendDrop, setSendTab, loadClipboardForSend, openManualSend, closeManualSend, discardManualDraft,
+  parseManualTarget, onManualFiles, appendManualFiles, removeManualFile, submitManualSend } = useManualSend({
+  diagTick, showToast, isDesktop, PREVIEW_MOBILE, readLocalClipboardText,
+  pinDestination, checkDestination, openPinnedChooser, takeChooserPin, folderPickBlocked, filterUploadDepth, acquireDrop,
+  isLanHost, freshDestination, endpointKey, directSendText, directSendFiles, newClientMsgId,
+});
 
-/* ---------- 本机服务内剪贴板同步(仅桌面/手机 App 壳; 浏览器粘贴事件回传) ----------
-   本机剪贴板变化 -> POST /api/clipboard；服务端变化 -> 写回本机系统剪贴板。
-   开关在 CC设置(默认关闭)；用 lastSent/lastApplied + 哈希抑制回声，避免两端互相覆盖。 */
-let clipSyncTimer = null;
-let clipSyncReady = false;
-let clipSyncBusy = false;
-let clipSyncGen = 0;        // 每次 stop 自增: 迟到的 init await 不得复活同步
-let lastSentClip = "";
-let lastAppliedClip = "";
-let clipRemoteTick = 0;
-let pendingRemoteApply = false;
-
-function stopClipboardSync() {
-  clipSyncGen++;   // 让在途 init 的 await 返回后作废
-  if (clipSyncTimer) clearInterval(clipSyncTimer);
-  clipSyncTimer = null;
-  clipSyncReady = false;
-  clipSyncBusy = false;
-  clipRemoteTick = 0;
-  pendingRemoteApply = false;
-}
-async function initClipboardSync() {
-  if (!isDesktop || isQrPetWindow || clipSyncTimer || !clipSyncEnabled.value) return;
-  const gen = clipSyncGen;
-  await loadSharedClip();
-  if (gen !== clipSyncGen || !clipSyncEnabled.value) return;
-  const local = await readLocalClipboardText();
-  // 首次连接只记基线: 不把服务端旧内容覆盖到本机, 也不把本机旧内容强行发布
-  if (gen !== clipSyncGen || !clipSyncEnabled.value || clipSyncTimer) return;
-  lastSentClip = local;
-  lastAppliedClip = sharedClip.value.text || "";
-  clipSyncReady = true;
-  clipSyncTimer = setInterval(syncClipboardTick, 1500);
-}
-async function restartClipboardSync() {
-  stopClipboardSync();
-  lastSentClip = "";
-  lastAppliedClip = "";
-  if (clipSyncEnabled.value) await initClipboardSync();
-}
-async function applyRemoteClipboard() {
-  if (!isDesktop || !clipSyncReady || !clipSyncEnabled.value) return;
-  // 本地发布在途时不要套用远端快照: 否则刚发出去的新内容可能被旧响应覆盖。
-  if (sharedClipSaving.value) return;
-  // 页面隐藏(收进托盘/最小化/切后台)时不写系统剪贴板: 防止后台被远端静默注入。
-  // 重新可见时由 visibilitychange 补一次, 用户在场并收到来源提示。
-  if (document.visibilityState !== "visible") return;
-  // 正在读/写本机剪贴板: 记住这次远端变化, 等当前操作结束后补写 ——
-  // 直接 return 会丢掉 WS 事件, 表现为"手机发了但电脑剪贴板没变"。
-  if (clipSyncBusy) { pendingRemoteApply = true; return; }
-  const remote = sharedClip.value.text || "";
-  if (!remote || remote === lastAppliedClip || remote === lastSentClip) return;
-  clipSyncBusy = true;
-  try {
-    await writeClipboardText(remote);
-    lastAppliedClip = remote;
-    showToast(`已从 ${sharedClip.value.from || "另一台设备"} 同步剪贴板`, "success");
-  } catch (e) {
-    // 写权限/系统拒绝: 静默, 下一次 WS/轮询再试
-  } finally {
-    clipSyncBusy = false;
-    if (pendingRemoteApply) {
-      pendingRemoteApply = false;
-      // 让出一帧再补写, 避免和刚落定的本机读取/发布打架
-      setTimeout(() => { applyRemoteClipboard(); }, 0);
-    }
-  }
-}
-async function syncClipboardTick() {
-  if (!isDesktop || !clipSyncReady || clipSyncBusy || !clipSyncEnabled.value) return;
-  // 页面不可见时不读取/发布本机剪贴板: 避免托盘/最小化期间复制的敏感内容被自动共享
-  if (document.visibilityState !== "visible") return;
-  // 每 ~4.5s 兜底拉一次服务端: WS 断线时仍能收到另一端的变化
-  if (++clipRemoteTick >= 3) {
-    clipRemoteTick = 0;
-    await loadSharedClip();
-    await applyRemoteClipboard();
-  }
-  const local = await readLocalClipboardText();
-  if (!local.trim() || local === lastSentClip || local === lastAppliedClip || local === sharedClip.value.text) return;
-  const prev = lastSentClip;
-  lastSentClip = local;   // 先置位: 自己的 POST 回声不能被当成远端变化
-  clipSyncBusy = true;
-  try {
-    const ok = await publishSharedClip(local, true);
-    if (!ok) lastSentClip = prev;
-  } finally {
-    clipSyncBusy = false;
-  }
-}
 async function sendHello() {
   // 浏览器不参与发现, 也不上报 /api/hello
   if (!isDesktop) return;
@@ -5087,7 +4301,6 @@ function setSeenToLatest() {
 const curNick = computed(() => clampNick(nickInput.value.trim() || autoNick.value));
 /* 合并后只有「传输」一个页面: 页面在前台且窗口有焦点时, 消息可见即已读。
    失焦/切后台保留未读; 浏览器标签标题同步未读数(桌面壳由侧栏角标承担)。 */
-const introShow = ref(false);
 /* 聊天是否被弹层/设备面板/文件页遮住: 遮住时收到新消息不能算已读,
    否则 SEND 标签红点永远不出现, 用户会漏消息。 */
 const chatCovered = computed(() => {
@@ -5124,102 +4337,12 @@ watch([unread, view], () => {
   const base = "CC Flash · " + (view.value === "discover" ? discoverTitle.value : (VIEW_TITLES[view.value] || "消息发送"));
   document.title = unread.value > 0 ? `(${fmtUnread(unread.value)}) ${base}` : base;
 }, { immediate: true });
-function avatarFor(nick) {
-  const pool = AVATAR_POOL;
-  let h = 0;
-  const s = nick || cfg.value.defaultNick;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return pool[Math.abs(h) % pool.length];
-}
-/* 自动设备名: Android 尽量从 UA / UA-CH 读取具体型号; iOS Safari 不暴露型号,
-   只能显示 iPhone/iPad。Chrome 的 UA 缩减会把 Android 型号变成 "K", 因此
-   userAgentData.getHighEntropyValues(["model"]) 是更可靠的来源(需安全上下文)。 */
-function cleanDeviceModel(raw) {
-  let m = String(raw || "").replace(/\s+Build\/.*$/i, "").replace(/\s+wv$/i, "").trim();
-  if (!m || /^(K|wv|Mobile|Tablet|Android|Linux)$/i.test(m)) return "";
-  // 服务端昵称上限 20 字; 给 "-A" 后缀留 2 字, 否则对端只看到被截断的型号
-  return clampChars(m, 18);
-}
-function uaAndroidModel() {
-  const ua = navigator.userAgent;
-  if (!/Android/i.test(ua)) return "";
-  const hit = ua.match(/Android\s+[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?(?:\)|;)/i);
-  return cleanDeviceModel(hit && hit[1]);
-}
-/* Android 壳在 WebView 创建时注入 window.CCDevice: 优先读系统里显示的设备名称
-   (用户自定义名 / 厂商型号), 比 UA 里的机型代码更接近用户认知。 */
-function nativeDeviceName() {
-  try {
-    const n = window.CCDevice && window.CCDevice.getDeviceName ? window.CCDevice.getDeviceName() : "";
-    return cleanDeviceModel(n);
-  } catch (e) { return ""; }
-}
-function autoNickBase(model) {
-  if (model) return model;
-  const ua = navigator.userAgent;
-  let os = "设备";
-  if (/iPhone/i.test(ua)) os = "iPhone";
-  else if (/iPad/i.test(ua)) os = "iPad";
-  else if (/Android/i.test(ua)) os = "Android";
-  else if (/Macintosh|Mac OS X/i.test(ua)) os = "Mac";
-  else if (/Windows/i.test(ua)) os = "Windows";
-  else if (/Linux/i.test(ua)) os = "Linux";
-  let br = "";
-  if (/Edg\//.test(ua)) br = " Edge";
-  else if (/Chrome\//.test(ua)) br = " Chrome";
-  else if (/Firefox\//.test(ua)) br = " Firefox";
-  else if (/Safari\//.test(ua) && !/Chrome/.test(ua)) br = " Safari";
-  return `${os}${br}`;
-}
-/* 自动昵称后缀: 单个大写字母 A-Z (旧版是 4 位数字, 首次启动一次性迁移) */
-function randomNickSuffix() {
-  return String.fromCharCode(65 + Math.floor(Math.random() * 26));
-}
-const autoNick = ref((() => {
-  try {
-    const stored = localStorage.getItem(LS.nickAuto) || "";
-    // 非旧版数字后缀的自动昵称保持不变; 旧版顺带按更长的设备名上限重新生成
-    if (stored && !/-\d{4}$/.test(stored)) return stored;
-    const nativeName = nativeDeviceName();
-    const next = `${autoNickBase(nativeName || uaAndroidModel())}-${randomNickSuffix()}`;
-    localStorage.setItem(LS.nickAuto, next);
-    saveTextPref("auto-nick", next);
-    return next;
-  } catch (e) { return cfg.value.defaultNick; }
-})());
+/* ---------- 设备昵称/头像: composable useNick 集中管理 ---------- */
+const { avatarFor, cleanDeviceModel, uaAndroidModel, nativeDeviceName, autoNickBase, randomNickSuffix, autoNick } = useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick });
 try {
   nickInput.value = localStorage.getItem(LS.nick) || autoNick.value;
   if (!localStorage.getItem(LS.nickAuto)) localStorage.setItem(LS.nickAuto, autoNick.value);
 } catch (e) { diagTick("app:catch", e); }
-/* UA-CH 异步补型号: 用户没改过昵称时同步更新输入框与本地缓存, 改过则不动用户设置。 */
-(function refineAutoNick() {
-  const apply = (model) => {
-    const m = cleanDeviceModel(model);
-    if (!m) return;
-    const old = autoNick.value;
-    const suffix = (old.match(/-([A-Z])$/) || [])[1] || randomNickSuffix();
-    const next = `${m}-${suffix}`;
-    if (next === old) return;
-    autoNick.value = next;
-    if (!nickInput.value.trim() || nickInput.value === old) nickInput.value = next;
-    try { localStorage.setItem(LS.nickAuto, next); } catch (e) { diagTick("app:catch", e); }
-    saveTextPref("auto-nick", next);
-  };
-  // 壳内设备名最准确; 没有再退到 UA-CH / UA。
-  const nativeName = nativeDeviceName();
-  if (nativeName) {
-    apply(nativeName);
-    return;
-  }
-  try {
-    const ua = navigator.userAgentData;
-    if (ua && typeof ua.getHighEntropyValues === "function") {
-      ua.getHighEntropyValues(["model"]).then((d) => apply(d && d.model)).catch(() => {});
-      return;
-    }
-  } catch (e) { diagTick("app:catch", e); }
-  apply(uaAndroidModel());
-})();
 function saveNick() {
   const n = clampNick(nickInput.value.trim());
   try { localStorage.setItem(LS.nick, n); } catch (e) { diagTick("app:catch", e); }
@@ -5227,91 +4350,8 @@ function saveNick() {
   // 否则重启后自定义昵称丢失(2026-12-03 深查 P2)。
   saveTextPref("nick", n);
 }
-/* 聊天文本链接化: 先转义防 XSS, 再把 URL 包成可点击链接(桌面走系统浏览器) */
-function escHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
-/* 轻量 Markdown(行内): 行内代码 / [文字](链接) / 裸链接 / 粗体 / 斜体 / 删除线。
-   输入已整体转义, 这里只把匹配片段换成自己生成的标签, 内容无法注入 HTML。 */
-function mdInline(s) {
-  const stash = [];
-  const keep = (html) => { stash.push(html); return `\u0000${stash.length - 1}\u0000`; };
-  s = s.replace(/`([^`\n]+)`/g, (m0, c) => keep(`<code class="chat-inline">${c}</code>`));
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (m0, t, u) => keep(`<span class="chat-link" data-url="${u}" title="点击跳转到浏览器">${t}</span>`));
-  s = s.replace(/(https?:\/\/[^\s<>\u0000]+)/gi,
-    (u) => `<span class="chat-link" data-url="${u}" title="点击跳转到浏览器">${u}</span>`);
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  return s.replace(/\u0000(\d+)\u0000/g, (m0, i) => stash[Number(i)]);
-}
-/* 轻量 Markdown(块级): 围栏代码块 / 标题 / 无序·有序列表 / 引用 / 分割线。
-   块级占位符用 \u0001 包裹, 避免与 mdInline 的 \u0000 占位符互相覆盖。 */
-function mdChat(raw) {
-  let s = escHtml(String(raw));
-  const stash = [];
-  const keep = (html) => { stash.push(html); return `\u0001${stash.length - 1}\u0001`; };
-  // 围栏代码块先摘出来: 内容里的 * # - 等不能被后续规则误伤
-  s = s.replace(/```[\w+-]*\r?\n?([\s\S]*?)```/g,
-    (m0, code) => keep(`<pre class="chat-code"><code>${code.replace(/\n+$/, "")}</code></pre>`));
-
-  const out = [];
-  let para = [];
-  let list = null;
-  let quote = null;
-  const flushPara = () => {
-    if (!para.length) return;
-    out.push(`<div class="chat-p">${para.map(mdInline).join("<br>")}</div>`);
-    para = [];
-  };
-  const flushList = () => {
-    if (!list) return;
-    out.push(`<${list.tag} class="chat-list">${list.items.map(i => `<li>${mdInline(i)}</li>`).join("")}</${list.tag}>`);
-    list = null;
-  };
-  const flushQuote = () => {
-    if (!quote) return;
-    out.push(`<blockquote class="chat-md-quote">${quote.map(mdInline).join("<br>")}</blockquote>`);
-    quote = null;
-  };
-  const flushAll = () => { flushPara(); flushList(); flushQuote(); };
-
-  for (const line of s.split(/\r?\n/)) {
-    if (/^\u0001\d+\u0001$/.test(line.trim())) { flushAll(); out.push(line.trim()); continue; }
-    const h = line.match(/^\s*(#{1,6})\s+(.*)$/);
-    if (h) { flushAll(); out.push(`<div class="chat-h${h[1].length}">${mdInline(h[2])}</div>`); continue; }
-    if (/^\s*([-*_])\s*(?:\1\s*){2,}$/.test(line)) { flushAll(); out.push('<hr class="chat-hr">'); continue; }
-    const q = line.match(/^\s*(?:>|&gt;)\s?(.*)$/);   // escHtml 已把 > 转成 &gt;
-    if (q) { flushPara(); flushList(); if (!quote) quote = []; quote.push(q[1]); continue; }
-    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
-    if (ul) {
-      flushPara(); flushQuote();
-      if (list && list.tag !== "ul") flushList();
-      if (!list) list = { tag: "ul", items: [] };
-      list.items.push(ul[1]);
-      continue;
-    }
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (ol) {
-      flushPara(); flushQuote();
-      if (list && list.tag !== "ol") flushList();
-      if (!list) list = { tag: "ol", items: [] };
-      list.items.push(ol[1]);
-      continue;
-    }
-    if (!line.trim()) { flushAll(); continue; }
-    flushList(); flushQuote(); para.push(line);
-  }
-  flushAll();
-  return out.join("").replace(/\u0001(\d+)\u0001/g, (m0, i) => stash[Number(i)]);
-}
-/* 引用块与正文一起进 v-html: 引用内容同样转义, 只保留一行, 防止长引用撑爆气泡 */
-function renderQuote(q) {
-  if (!q || !q.message) return "";
-  const nick = escHtml(String(q.nickname || ""));
-  const text = escHtml(String(q.message)).replace(/\s*\n\s*/g, " ");
-  const ext = q.external ? '<em class="tx-quote-ext">外部引用</em>' : "";
-  return `<div class="tx-quote"><b>${nick}</b>${ext}<span>${text}</span></div>`;
-}
+/* ---------- 聊天 Markdown 渲染: composable useMarkdown 集中管理 ---------- */
+const { escHtml, mdInline, mdChat, renderQuote, chatHtml, chatHtmlCache } = useMarkdown();
 /* 聊天内链接点击: 注册在组件生命周期内(挂载/卸载成对), 避免热重载时重复监听 */
 function onDocChatClick(e) {
   const link = e.target.closest(".chat-link");
@@ -5695,39 +4735,9 @@ async function sendChat() {
 }
 
 /* ---------- 提示 ---------- */
-const toasts = ref([]);
-let toastSeq = 0;
-function showToast(msg, type = "success", action = null) {
-  const id = ++toastSeq;
-  toasts.value.push({ id, msg, type, action });
-  if (toasts.value.length > 5) toasts.value.splice(0, toasts.value.length - 5);
-  // 带操作(如"撤销")的提示停留更久, 给用户反应时间
-  setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id); }, action ? 4000 : TOAST_MS);
-}
-function runToastAction(t) {
-  try { t.action && t.action.fn(); } catch (e) { diagTick("app:catch", e); }
-  toasts.value = toasts.value.filter(x => x.id !== t.id);
-}
+/* ---------- 软件介绍页: composable useIntro 集中管理 ---------- */
+const { introShow, Intro, openIntro, closeIntro, onIntroService, onIntroTransfer } = useIntro({ showToast, setView, mobileShell });
 
-/* ---------- 软件介绍页(桌面端全屏 overlay, 设计稿见 docs/design/软件介绍页设计稿.html) ---------- */
-const Intro = defineAsyncComponent({
-  loader: () => import("./Intro.vue"),
-  timeout: 10000,
-  onError: (_err, _retry, fail) => {
-    introShow.value = false;
-    showToast("介绍页加载失败，请刷新页面重试", "error");
-    fail();
-  },
-});
-function openIntro() { introShow.value = true; }
-function closeIntro() { introShow.value = false; }
-function onIntroService() {
-  closeIntro();
-  // 手机壳没有桌面服务中心页(模板只在 isRealDesktop 渲染 service)，
-  // 点介绍页主按钮应落到移动设置页(LOCAL/CONFIG)，否则主区空白。
-  setView(mobileShell ? "settings" : "service");
-}
-function onIntroTransfer() { closeIntro(); setView("transfer"); }
 /* 外链打开的唯一入口: 桌面走系统浏览器(open_url_cmd), 失败退回 window.open;
    silent=true 不弹成功/失败提示(更新弹框等自带上下文的场景用)。
    openBrowser / goDownload / 聊天链接 / 介绍页链接统一经此, 避免多份拷贝各自漂移 */
@@ -6221,10 +5231,12 @@ onMounted(() => {
     { open: () => !!manualSendOpen.value, close: closeManualSend },
     { open: () => !!previewName.value, close: closePreview },
     { open: () => !!moreOpen.value, close: () => { moreOpen.value = false; } },
+    { open: () => !!needPin.value, close: snoozePin },   // 与遮罩点击同语义: 60s 内不再自动弹出
+    // 二维码弹层是覆盖全页的浮层(视觉在最上层), 必须先于文件抽屉响应 Esc:
+    // 抽屉开着时点二维码再按 Esc, 旧顺序会先关看不见的抽屉、浮层纹丝不动。
+    { open: () => !!qrShow.value, close: () => { qrShow.value = false; } },
     { open: () => filePanelIsSheet() ? fileSheetOpen.value : !drawerCollapsed.value,
       close: () => { if (isNarrow.value) fileSheetOpen.value = false; else drawerCollapsed.value = true; } },
-    { open: () => !!needPin.value, close: snoozePin },   // 与遮罩点击同语义: 60s 内不再自动弹出
-    { open: () => !!qrShow.value, close: () => { qrShow.value = false; } },
     { open: () => !!showDel.value, close: closeDel },
     { open: () => !!nickOpen.value, close: () => { nickOpen.value = false; } },
     { open: () => !!introShow.value, close: closeIntro },
@@ -6272,12 +5284,8 @@ onMounted(() => {
     setTimeout(() => { if (!setupDisposed && running.value) initClipboardSync(); }, 1200);
     const onClipVisibility = () => {
       if (document.visibilityState !== "visible") return;
-      // 隐藏期间复制的内容不补发(安全基线), 只同步可见期间的新变化;
-      // 同时补做一次远端写入, 让手机端在桌面 App 重新可见后立即生效。
-      readLocalClipboardText().then((t) => {
-        lastSentClip = t || "";
-        applyRemoteClipboard();
-      }).catch(() => {});
+      // 基线与远端补写的状态都在 composable 内(单一事实来源): 这里只转发可见事件
+      onVisibilityResume();
     };
     document.addEventListener("visibilitychange", onClipVisibility);
     onMountedCleanup(() => {
@@ -6436,13 +5444,11 @@ onMounted(() => {
 });
 onUnmounted(() => {
   setupDisposed = true;
-  if (transferHistorySaveTimer) { clearTimeout(transferHistorySaveTimer); transferHistorySaveTimer = null; }
   window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
   window.removeEventListener("appinstalled", onAppInstalled);
   for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
-  window.removeEventListener("storage", onStorageFollow);
   // onMounted 注册的右键/收起/滚动/尺寸监听必须成对移除, 否则热重载会叠加
   document.removeEventListener("contextmenu", onContextMenu);
   document.removeEventListener("click", closeContextMenu);
@@ -6473,185 +5479,19 @@ onUnmounted(() => {
   stopPolling();
 });
 
-const logsBox = ref(null);
-const logQuery = ref("");
-const filteredLogs = computed(() => {
-  const terms = logQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return logs.value;
-  return logs.value.filter((e) => {
-    const hay = `${e.ts} ${lvlName(e.level)} ${e.loc} ${e.msg}`.toLowerCase();
-    return terms.every((t) => hay.includes(t));
-  });
+/* ---------- 服务中心日志/导出: composable useLogs 集中管理 ---------- */
+const { logsBox, logQuery, filteredLogs, visibleLogs, refreshLogs, escLog, logHtml, lvlName, clearLogs, showDiagCounts,
+  exportingDiag, exportingLogs, exportDiagnostics, exportLogs } = useLogs({
+  diagTick, showToast, apiFetch, apiBase, tauriInvoke, isDesktop, isRealDesktop, logs, view, fmtSize,
 });
-/* 只渲染最近 300 行: 2000 行 × 每 2s 全量 v-html 重排会让服务中心页持续占满 CPU */
-const visibleLogs = computed(() => {
-  const arr = filteredLogs.value;
-  return arr.length > 300 ? arr.slice(-300) : arr;
+
+/* ---------- 版本更新(桌面端): composable useUpdater 集中管理(P1-2) ---------- */
+const { showUpdate, updateInfo, checkingUpdate, checkUpdate, goDownload, markChecked, lastCheckedAt, curVersion } = useUpdater({
+  appVersion,
+  showToast,
+  openExternal,
+  isRealDesktop,
 });
-watch(logQuery, () => {
-  nextTick(() => {
-    const b = logsBox.value;
-    if (b) b.scrollTop = b.scrollHeight;   // 过滤后定位到最新匹配
-  });
-});
-let logsSeq = 0;
-async function refreshLogs() {
-  // 只在服务中心页在台前时拉取: 日志面板仅此页展示, 其余视图每 2s 空拉+全量重排是纯浪费
-  if (view.value !== "service") return;
-  const seq = ++logsSeq;   // 慢盘下响应可超 2s: 旧响应不得覆盖新日志(审查 F3-21)
-  try {
-    // 贴底跟随: 更新前沿在底部附近才自动滚到最新; 用户上翻看历史时不打扰
-    const box = logsBox.value;
-    const stick = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 48;
-    const r = await apiFetch(apiBase.value + API.logs);
-    const d = await r.json();
-    if (seq !== logsSeq) return;
-    logs.value = d.logs || [];
-    if (stick) nextTick(() => { const b = logsBox.value; if (b) b.scrollTop = b.scrollHeight; });
-  } catch (e) { diagTick("app:catch", e); }
-}
-/* 切入服务中心立即补一拉, 不等下一个 2s 轮询(期间日志可能已滚动很多条) */
-watch(() => view.value, (v) => { if (v === "service" && isRealDesktop) refreshLogs(); });
-/* 日志行富化: 服务端已消毒(剥 CR/LF/截断), 前端先转义再上色 —— method 词高亮、
-   "→ NNN" 状态码按首位着色(2xx/3xx 绿、4xx/5xx 红)。v-html 前必须转义 */
-function escLog(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-function logHtml(m) {
-  let s = escLog(m);
-  s = s.replace(/(^|·\s)((?:GET|POST|PUT|DELETE)\b)/g, '$1<span class="log-method">$2</span>');
-  s = s.replace(/→\s?(\d{3})/g, (m0, code) => {
-    const cls = code[0] === "4" || code[0] === "5" ? "st-bad" : code[0] === "2" || code[0] === "3" ? "st-ok" : "";
-    return cls ? `→ <span class="log-st ${cls}">${code}</span>` : m0;
-  });
-  return s;
-}
-/* 级别名映射(loguru 命名): info→INFO / ok→SUCCESS / warn→WARNING / err→ERROR */
-const LVL_NAMES = { info: "INFO", ok: "SUCCESS", warn: "WARNING", err: "ERROR" };
-function lvlName(l) {
-  return LVL_NAMES[l] || String(l || "?").toUpperCase();
-}
-
-async function clearLogs() {
-
-function showDiagCounts() {
-  const snap = diagSnapshot();
-  const keys = Object.keys(snap);
-  if (!keys.length) {
-    showToast("暂无打点。写入 localStorage wft-diag=1 后开启记录", "success");
-    return;
-  }
-  const top = keys.sort((a, b) => snap[b].count - snap[a].count).slice(0, 5)
-    .map((k) => `${k}×${snap[k].count}${snap[k].last ? "：" + snap[k].last : ""}`).join("\n");
-  showToast(`前端诊断计数（前 5 / ${keys.length}）\n${top}`, "success", { ms: 4200 });
-}
-
-  try {
-    if (isDesktop) await tauriInvoke("control_clear_logs_cmd");
-    else await apiFetch(apiBase.value + API.logsClear, { method: "POST" });
-    logs.value = [];
-    logQuery.value = "";
-    showToast("日志已清空");
-  } catch (e) {
-    showToast("清空日志失败", "error");
-  }
-}
-
-/* 诊断/日志导出: 保存对话框由 dialog 插件按需加载, 不进入首屏 chunk */
-const exportingDiag = ref(false);
-const exportingLogs = ref(false);
-function exportStamp() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
-}
-async function exportDiagnostics() {
-  if (!isRealDesktop || exportingDiag.value) return;
-  try {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({
-      title: "保存诊断包",
-      defaultPath: `CC Flash-diagnostics-${exportStamp()}.zip`,
-      filters: [{ name: "ZIP 诊断包", extensions: ["zip"] }],
-    });
-    if (!path) return;
-    exportingDiag.value = true;
-    const d = await tauriInvoke("export_diagnostics_cmd", { path });
-    if (d && d.ok) showToast(`诊断包已导出 · ${fmtSize(d.bytes || 0)}`);
-    else showToast((d && d.error) || "诊断包导出失败", "error");
-  } catch (e) {
-    showToast("诊断包导出失败", "error");
-  } finally {
-    exportingDiag.value = false;
-  }
-}
-async function exportLogs() {
-  if (!isRealDesktop || exportingLogs.value) return;
-  if (!logs.value.length) { showToast("暂无日志可导出", "error"); return; }
-  try {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({
-      title: "导出日志",
-      defaultPath: `CC Flash-${exportStamp()}.log`,
-      filters: [{ name: "日志文件", extensions: ["log"] }],
-    });
-    if (!path) return;
-    exportingLogs.value = true;
-    const text = logs.value.map((e) => `${e.ts} [${lvlName(e.level)}] ${e.loc} - ${e.msg}`).join("\n") + "\n";
-    const d = await tauriInvoke("save_text_file_cmd", { path, content: text });
-    if (d && d.ok) showToast(`日志已导出 · ${logs.value.length} 条`);
-    else showToast((d && d.error) || "日志导出失败", "error");
-  } catch (e) {
-    showToast("日志导出失败", "error");
-  } finally {
-    exportingLogs.value = false;
-  }
-}
-
-/* ---------- 版本更新(桌面端): 检查 → 弹框 → 浏览器下载 ---------- */
-const showUpdate = ref(false);
-const updateInfo = ref(null);      // { latest, notes, url }
-const checkingUpdate = ref(false);
-function markChecked() {
-  try { localStorage.setItem(LS.updateCheck, String(Date.now())); } catch (e) { diagTick("app:catch", e); }
-}
-function lastCheckedAt() {
-  try { return Number(localStorage.getItem(LS.updateCheck)) || 0; } catch (e) { return 0; }
-}
-function curVersion() { return appVersion.value || APP_VERSION_FALLBACK; }
-async function checkUpdate(manual = false) {
-  // 桌面端检查 GitHub Release; 移动壳没有静默安装通道, 手动点击直接打开下载页
-  if (!isRealDesktop) {
-    if (manual) {
-      showToast("正在打开下载页，请选择对应安装包");
-      openExternal(RELEASES_PAGE, true);
-    }
-    return;
-  }
-  if (checkingUpdate.value) return;
-  checkingUpdate.value = true;
-  // 预发布/未签名版本也要进入检查结果: 否则签名证书缺失的整版发布会让
-  // 所有客户端永远收不到升级提示。弹框会明确标注风险，由用户决定是否下载。
-  const rel = await fetchLatestRelease(true);
-  checkingUpdate.value = false;
-  if (!rel) {
-    // 失败不写 24h 频控: 开机瞬间 Wi-Fi 未就绪的一次抖动不应导致一整天不再检查
-    if (manual) showToast("检查更新失败，需要能访问 GitHub，请稍后再试", "error");
-    return;
-  }
-  markChecked();
-  if (!isNewer(rel.latest, curVersion())) {
-    if (manual) showToast(`当前已是最新版本 v${curVersion()}`);
-    return;
-  }
-  updateInfo.value = rel;
-  showUpdate.value = true;   // 弹出即记频控: 24h 内"稍后再说"不再打扰
-}
-function goDownload() {
-  const url = updateInfo.value?.url || RELEASES_PAGE;
-  openExternal(url, true);   // 更新弹框自身有完整上下文, 不再叠加打开提示
-  showUpdate.value = false;
-}
 
 /* ---------- 开机自动启动(桌面端, tauri-plugin-autostart) ---------- */
 // 产品决策: 纯手动开启 —— 首次运行不注册登录项, 用户在 CC设置 打开开关才写 LaunchAgent/注册表。

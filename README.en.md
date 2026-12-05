@@ -20,6 +20,7 @@ Tech stack: **Tauri 2 + Rust (axum) + Vue 3 + Vite**.
 - **Desktop floating QR** — an edge-docked QR dot for instant browser access, with multi-monitor support, edge snapping, and service-state hints.
 - **Shared clipboard** — optionally sync the system clipboard, or send text to a specific device from the Send panel.
 - **Consistent everywhere** — macOS / Windows / Android apps plus desktop and mobile browsers, all sharing the same timeline and interaction model.
+- **Unified look** — six low-saturation themes × light / dark / follow-system; browsers and the mobile app follow the desktop's theme. 16px inputs and 40px touch targets, tuned for 320–1280px viewports.
 - **Secure by default** — optional 6-digit access token, one-time share links, public-source rejection, a full CSP, concurrency quotas, and independent path guards on the Tauri command surface.
 - **Updates & feedback** — built-in update checks; the desktop top bar opens the feedback form directly.
 
@@ -59,7 +60,7 @@ Guides (Chinese): [step-by-step guide](docs/guides/保姆级使用说明.html) �
 ## Build from Source
 
 ```bash
-# Prerequisites: Rust 1.77+, Node.js 18+; macOS needs Xcode CLT, Windows needs MSVC Build Tools + WebView2
+# Prerequisites: Rust 1.99+, Node.js 20+; macOS needs Xcode CLT, Windows needs MSVC Build Tools + WebView2
 npm ci
 npm run tauri dev      # dev mode: frontend HMR + incremental Rust builds
 npm run tauri build    # release build: .app / .dmg / .exe, etc.

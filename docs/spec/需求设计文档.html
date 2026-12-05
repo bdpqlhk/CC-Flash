@@ -375,6 +375,10 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td>容错</td><td>端口冲突自动顺延；上传中断清理；磁盘不足拒绝；窗口就绪竞态自动重试</td><td>✅</td></tr>
 <tr><td>浏览器兼容</td><td>面向现代内核（约 2020 年起：Chrome/Edge 90+、Safari 14+、Firefox 88+ 及等价国产套壳；构建产物为 es2021）。更旧内核在加载模块<b>之前</b>由外置双文件做语法探测（<code>public/modern.js</code> 含 <code>?.</code> 语法、古董内核整文件跳过；<code>public/gate.js</code> 纯 ES5 检查标记——不能用 <code>new Function</code> 探针，生产 CSP 无 unsafe-eval 时它抛 EvalError 会误伤现代内核），显示「浏览器内核过旧」升级提示页，<b>不整页空白</b></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>状态新鲜度</td><td>状态/IP 2.5s 刷新（失联判定 = 连续 2 次失败 ≈ 5s）；日志 2s；聊天 3s；文件列表 5s 自动同步；以上间隔支持服务端下发调整</td><td>✅</td></tr>
+<tr><td>可维护性</td><td>服务端按功能域拆分为 13 个模块（server.rs 仅保留路由组装与重导出）；前端拆 13 个 composable（依赖注入、模板不变）；CSS 分十个模块；闸值/上限常量收敛 config.rs 单一出处</td><td>✅</td></tr>
+<tr><td>可测试性</td><td>Rust 单测 99 项（含发现报文 18 个纯函数对抗单测）、前端单测 40 项；三轮脚本化自测（桌面浏览器/手机+iPad 视口/API 边界）、八档视口 UX、端上交互深审</td><td>✅</td></tr>
+<tr><td>可观测性</td><td>日志 warn/普通双 FIFO + 丢弃计数，普通日志洪水挤不掉安全事件；并发闸水位巡检；崩溃恢复自检；429 附 <code>Retry-After</code></td><td>✅</td></tr>
+<tr><td>传输编码</td><td>文本类响应按 <code>Accept-Encoding</code> 走 gzip；文件下载与内联预览不压缩（流式体压缩会破坏客户端下载）</td><td>✅</td></tr>
 </table>
 </section>
 
@@ -382,7 +386,7 @@ pre code{background:none;color:inherit;padding:0}
 <section id="s13">
 <h2><span class="no">13</span>安全模型与边界</h2>
 <div class="callout c-warn"><b>信任模型</b>
-<b>可信局域网</b>使用。控制台接口（启停/日志/清空）与文件接口均无鉴权——请只在可信 Wi-Fi 下使用，不要把端口暴露到公网。</div>
+<b>可信局域网</b>使用。文件与聊天接口默认无鉴权（零配置取舍），可在 CC设置开启 6 位访问令牌；控制台接口（启停/日志/清空）始终仅限本机回环或应用内命令。不要把端口暴露到公网。</div>
 <h3>13.1 内置防护</h3>
 <ul>
 <li><b>路径穿越双重防护</b>：URL 解码 → 相对路径逐段校验（拒绝空/./../首尾空格/非法字符，支持子目录）→ 与共享目录拼接后 canonicalize 校验前缀越界；上传建目录前对最近存在的祖先做越界预检（防符号链接把目录建到界外）；</li>

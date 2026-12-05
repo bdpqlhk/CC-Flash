@@ -172,13 +172,19 @@ cc-flash/
 ├── package.json                 # dev/build/tauri/check 脚本
 ├── vite.config.js  index.html   # Vue3 + Vite（assetsInlineLimit 200KB 小图内联）
 ├── src/
-│   ├── App.vue                  # 全部 UI 与逻辑（单文件）
+│   ├── App.vue                  # 界面骨架与编排（<script setup>）
+│   ├── Intro.vue                # 软件内介绍页（章节导航 + FAQ）
+│   ├── composables/             # 13 个领域 composable（主题/日志/剪贴板/手动发送/
+│   │                            #  传输历史/昵称/Markdown/配对码/唤醒锁/二维码/介绍/Toast/更新）
 │   ├── config.js                # 前端配置中心（轮询/阈值/API 路径/存储键/文案）
 │   ├── update.js                # 版本更新检查（GitHub Releases 列表，正式版 + prerelease 均进结果、弹框标注未签名风险 + 语义化比较）
-│   ├── style.css                # 主题变量 + 全部样式（6 套配色 × 亮/暗/跟随）
+│   ├── style.css                # 入口：@import 十个样式模块
+│   ├── style/01–10              # 基础 token/主题预设/侧栏/主区/WebView 兼容/预览层/
+│   │                            #  服务配置/主题外观/介绍页/亮色模式（6 套配色 × 亮/暗/跟随）
+│   ├── timeline.js              # 时间线合并纯函数（水位/去重/分组）
 │   ├── main.js
 │   └── assets/no-signal.webp    # 失联"无信号"测试卡（构建期内联 base64）
-├── docs/                        # 需求/技术/使用说明/历史改动 四份文档
+├── docs/                        # 需求/技术/使用说明/设计/规划/历史/站点 等文档
 ├── scripts/release.sh           # 一键发版（升版本/四段 tag/提交/推送/API 兜底）
 ├── .github/workflows/release.yml# 推 v* 标签（支持四段）自动三平台构建并挂 Release
 ├── public/logo-v20261130.png    # 应用 logo（版本化 URL，避免 SW/浏览器缓存旧图）
@@ -193,7 +199,11 @@ cc-flash/
         ├── main.rs              # 入口 → lan_transfer_lib::run()
         ├── lib.rs               # 托盘(桌面门控)/单实例/唤窗/通知/命令注册/自启--hidden/mobile_entry_point
         ├── config.rs            # Rust 配置中心（唯一事实源，随接口下发前端）
-        └── server.rs            # 局域网服务全部实现
+        ├── logs.rs              # 日志子系统（warn/普通双 FIFO、来源限流、清空）
+        ├── server.rs            # 服务壳：路由组装、子模块声明与重导出（约 238 行）
+        └── server/              # 功能域子模块：transfer/chat/discovery/pin/ws/
+                                 #  runtime/paths/clipboard/diagnostics/commands/
+                                 #  assets/tests（原 12,824 行单文件已拆分）
 </pre>
 <table>
 <tr><th>脚本</th><th>作用</th></tr>
@@ -729,6 +739,7 @@ npm run tauri build
 <li><b>HTTP / WS 加固（v1.2.3 复核）</b>：文件列表跳过符号链接与非普通文件；上传内容超过 <code>X-File-Size</code> 声明立即 413 并回滚；聊天 / 剪贴板 / 票据 / hello 的 JSON body 分别限制 256 / 128 / 16 / 16 KB；WS 所有发送加 5s 超时，慢客户端不会长期占用连接许可。</li>
 <li><b>发现增强（v1.2.3 复核）</b>：启动/手动刷新/WS 重连发 <code>probe</code>，对端 500ms 内单播回包；<code>POST /api/discovery/probe</code> 支持可选 <code>{"ip":"192.168.1.8"}</code> 对指定局域网 IP 做单播探测（多播/广播被交换机或防火墙拦截时的兜底）；发现 id 相同但来源 IP 不是本机时按正常设备处理（整机镜像/克隆配置不再互相忽略）；缓存最近 32 个设备 IP，多播被过滤时向历史地址发单播 probe（每 30s 一次 + 手动刷新）；雷达区域本身可点击触发主动扫描（圆点仍只负责选择目标），扫描中雷达加速旋转约 600ms；空设备状态按 macOS / Windows 显示本地网络 / 防火墙指引，并可打开系统设置；启动即宣告；正常停止发 <code>bye</code>；TTL 30s；前端 3s 轮询；发现端口 53318-53321 自动顺延；新增 IPv6 link-local 多播 <code>ff02::ccf1</code>（53318-53321），link-local 地址带 <code>%网卡</code> zone。</li>
 <li><b>第 8 轮全量三遍深查（2026-12-02）</b>：五路并行全读 ~28,000 行（server.rs 两段 / App.vue 两段 / 平台层）→ 逐条亲验 → 跨边界接口一致性 + 六端功能矩阵 + 对抗裁决 + 漏网（style.css 全文）。<b>抓到的最大问题是本轮自己引入的</b>：移动壳收藏设备调 <code>/api/control/favorites</code> 必 403（<code>mobile_client_only()</code> 在移动构建恒真），地址簿在 Android/iOS 完全不可用——我只在 macOS 桌面验证，<b>桌面通过 ≠ 端上通过</b>，涉及 <code>/api/control/*</code> 的前端调用必须在移动构建单独验。其余 P1：三处单行输入框 Enter 无 IME 守卫（中文用户按回车选词会提交半截拼音）。P2：网段扫描接口 PIN 未开时对局域网零认证且手动模式绕过间隔（实测非回环两次间隔 2s 均 200），本轮把范围从 /24 扩到 ≤8 段等于放大 8 倍——改为 <code>code</code>/<code>scan</code> 仅回环来源 + 手动 5s 间隔；Esc 关配对框绕过 <code>snoozePin</code>；导出/导入黑名单缺 vimrc/fish/systemd/PowerShell profile 与 pgpass/kdbx/浏览器 Login Data。<b>亲验剔掉的误报</b>：手动发送 <code>endpointKey(null)</code> 其实有 catch；<code>?pin=</code> 不进日志（中间件只记 path）；<code>.cargo/config.toml</code> 被子串匹配覆盖。<b>对抗裁决降级的</b>：回拨端口扫描（60s 节流 + 同 IP 单 id → ~1 端口/分钟）、<code>bind_dualstack</code> 竞态（后果仅 v6 失联）、移动壳 <code>lanIp="--"</code>（<code>running</code>/<code>lanIp</code> 同步赋值）。<b>测试工具经验</b>：Playwright 用 <code>new KeyboardEvent('keydown', {isComposing:true, keyCode:229})</code> 可验证 IME 守卫；Vue dev 实例 <code>setupState</code> 直接注入 <code>needPin</code>/<code>pinSnoozeUntil</code> 可验证 Esc 语义；黑盒探测<b>绝不能对真实服务发控制接口的 POST</b>（曾误停正式版服务）。</li>
+<li><b>2026-12-04/05 结构与质量批</b>：服务端按功能域拆分（server.rs → 13 模块，公共路径由 <code>pub(crate) use</code> 重导出保持不变）；前端拆 13 个 composable（依赖注入 + 返回 refs，template 不变）；发现报文解析与 TOFU 拒绝级联抽纯函数并配 18 个对抗单测；HTTP 压缩只作用于文本响应（下载/预览流式体不压缩，避免浏览器取消下载）；日志双 FIFO + 丢弃计数；429 <code>Retry-After</code>；设备昵称缓存 LRU；CSS 拆十个模块；Esc 弹层按视觉层级排序。</li>
 <li><b>发现增强（v1.3.2，2026-12-02，参考 LocalSend 1.19 设计）</b>：企业网多 VLAN 下电脑 <code>10.161.118.x</code> 与手机 <code>10.161.119.x</code> 不同 /24，组播 TTL=1 不跨三层，旧实现只扫本机 /24 永远找不到对方。本轮把网段来源改为自动推断（本机子网 ∪ 历史设备 /24），用有效报文计数做分级门控（零确认才扫、60s 间隔），启动/手动刷新/新网卡入组/每 60s 四个触发点；真实环境启动后零确认 → 扫 4 段 → 命中另一 /24 的 Xiaomi 并回拨成功。<b>踩坑</b>：大网段（/22）截 /24 时第一版用网段起始地址做基准，推断出扫 <code>10.161.116.0/24</code> 而本机在 118 段——必须以本机 IP / 历史 IP 为锚点（<code>scan_range_for</code> 已加单测）；<code>169.254.x.x</code> 是 awdl/bridge 自分配地址，扫描与短代码候选都要排除；<b>确认制</b>回拨用裸 <code>TcpStream</code> 手写 3 行 HTTP 而不引入 reqwest（不加依赖、不受系统代理影响），IPv6 link-local 无 zone 时不判死；<b>测试工具坑</b>：dev 版 WebView 经多次 HMR 后合成点击事件对部分按钮失效，fresh 重启后正常；Playwright 伪装 <code>__TAURI_INTERNALS__</code> 可在 Chromium 里完整验证前端逻辑，但浏览器端 <code>apiBase</code> 为空不会拉 <code>/api/devices</code>，日志渲染要用 Vue dev 实例 <code>setupState</code> 直接注入。</li>
 </ul>
 <h3>A.3.1 2026-11-19 ~ 11-20 全量深查修复</h3>

@@ -1,0 +1,37 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-04 架构审计收尾与行为质量优化批</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-04 架构审计收尾与行为质量优化批</h1>
+<div class="meta">范围：12-04 晚至 12-05 凌晨的三个提交（<code>edba2fc</code>、<code>8e99e38</code>、<code>9880df6</code>）。应用版本 1.3.1（相关改动已包含于 v1.3.2 发布）。</div>
+<div class="callout"><b>结论</b>完成架构审计收尾（主题决策单源、偏好迁移管线、闸值收敛、Esc 顺序表、CSP 结论落档），并落地行为质量优化批：HTTP 响应压缩（tower-http gzip）、日志丢弃计数、429 Retry-After、Vue 错误边界、并发闸水位巡检、CSS 模块化拆分（10 模块）、崩溃恢复自检、协议能力协商、依赖审计与 Linux 构建门禁。当轮 <code>cargo test</code> 72+ 项全过、clippy 0。</div>
+
+<h2>一、架构审计收尾（edba2fc）</h2>
+<ul>
+<li><b>主题初始决策单源</b>：<code>decideInitialTheme()</code> 统一挂载前预上色与 App.vue 初始化，消除双写漂移（P2-10）。</li>
+<li><b>偏好迁移管线</b>：偏好根目录统一走 <code>ui_pref_dir()</code> 注入 + <code>schemaVersion</code> 迁移管线，旧共享目录名并入新名（P2-6 / P2-17）。</li>
+<li><b>闸值收敛</b>：信号量/连接/body 门/上传者表/绑定表/探测表/日志准入/warn 预留等 13 项常量收进 <code>config.rs</code>（P2-8）。</li>
+<li><b>Esc 弹层顺序表</b>：<code>escLayerList</code> 取代逐分支判断，新弹层只需插表（P2-9）。</li>
+<li><b>CSP 评估结论落档</b>：<code>connect/img/frame-src</code> 的 <code>http:</code> 为局域网功能必需，无法按 CIDR 收窄，属有意保留（P3-6）；release 说明锚点改为幂等写入（P3-7）。</li>
+</ul>
+
+<h2>二、行为质量优化批（8e99e38 + 9880df6）</h2>
+<table>
+<tr><th>项</th><th>内容</th></tr>
+<tr><td>HTTP 响应压缩</td><td>引入 <code>tower-http</code> gzip：JSON/HTML/CSS/JS 文本响应压缩；下载/预览等流式响应不压缩（该排除在 12-05 复跑时补上，见当日记录）。</td></tr>
+<tr><td>日志丢弃计数</td><td>日志环满淘汰普通日志时累计 <code>dropped</code>，便于判断日志速率是否过高。</td></tr>
+<tr><td>429 Retry-After</td><td>限流/并发闸返回 429 时附 <code>Retry-After: 5</code>，客户端避免无脑重试。</td></tr>
+<tr><td>Vue 错误边界</td><td><code>main.js</code> 挂 <code>app.config.errorHandler</code> + <code>unhandledrejection</code>/<code>window.error</code>，错误以可见提示呈现，不中断渲染、不上报。</td></tr>
+<tr><td>并发闸水位巡检</td><td>周期性巡检并发许可水位并记日志，便于定位慢请求占用。</td></tr>
+<tr><td>CSS 模块化</td><td><code>style.css</code> 拆为 <code>src/style/01–10</code> 十个模块（base tokens / 主题预设 / 侧栏 / 主区 / WebView 兼容 / 预览层 / 服务配置 / 主题外观 / 介绍页 / 亮色模式），选择器语义不变。</td></tr>
+<tr><td>崩溃恢复自检</td><td>启动时判断上次是否正常退出，异常退出给出“可能有残留文件”的提示；启动清理顺序固定为先 <code>.ccup</code> 标记、后过期断点。</td></tr>
+<tr><td>协议能力协商</td><td><code>PROTO_VERSION</code> 随发现报文与 <code>/api/receiver-check</code> 下发；对端版本更新时提示先升级。</td></tr>
+<tr><td>依赖审计 / Linux 门禁</td><td>CI 增加 <code>cargo-deny</code>（CVE/许可证/重复依赖）、<code>npm audit</code> 与 Linux 构建 job。</td></tr>
+</table>
+
+<h2>三、自测与门禁（当轮）</h2>
+<ul>
+<li><code>cargo test --lib</code> 72+ 项全过；<code>cargo clippy --lib -- -D warnings</code> 0；<code>npm run build</code> 通过；<code>node --test</code> 通过。</li>
+<li>三轮功能自测（p1/p2/p3）、八档视口 UX、三遍产物瘦身按既有流程执行。</li>
+<li>遗留：gzip 与流式下载体的冲突在 12-05 复跑时暴露并修复——压缩谓词排除带 <code>Content-Disposition</code> 的下载/预览响应，其余响应保持压缩。</li>
+</ul>
+<p class="small">CC Flash · 2026-12-04 记录 · 与 2026-12-05 记录连续</p>
+</body></html>

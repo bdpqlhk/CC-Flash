@@ -31,7 +31,8 @@ npm run dev            # 仅前端 dev server（默认代理到本机 1688）
 ```bash
 npm run build                    # 前端 dist
 npm run check                    # cargo check
-npm test                         # Rust 单测（串行；数量随版本增长，以输出为准）
+npm test                         # Rust 单测（串行，当前 99 项）
+node --test src/*.test.js        # 前端纯函数单测（当前 40 项）
 npx tauri build                  # 当前平台安装包（macOS: .app/.dmg；Windows: NSIS）
 ```
 

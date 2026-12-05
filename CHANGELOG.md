@@ -7,6 +7,21 @@
 
 ## 最近版本
 
+### 2026-12-05（已发版 v1.3.2，未签名正式版）
+
+- 🧱 **结构手术**：`server.rs` 12,824 行拆为 238 行壳 + 13 个功能域模块（transfer/chat/discovery/pin/ws/runtime/paths/clipboard/diagnostics/commands/assets/tests）；`App.vue` 8,282 → 7,162 行，抽出 13 个 composable（主题/日志/剪贴板/手动发送/传输历史/昵称/Markdown/配对码/唤醒锁/二维码/介绍页/Toast/更新）；`api.rs` 更名 `transfer.rs`。
+- 🧪 **发现可测化**：发现报文解析与 TOFU 拒绝级联抽成纯函数，新增 18 个对抗单测（抢注/令牌降级/跨 IP 迁移/防驱逐/端口与清洗），登记段行为不变。
+- 🩹 **修复**：gzip 压缩破坏流式下载（浏览器下载/预览被取消）——压缩谓词排除带 `Content-Disposition` 的响应；composable 重构遗留的 3 处未导出标识符引用（剪贴板基线、传输历史定时器、storage 监听）；剪贴板读取契约改为始终返回字符串；悬浮球批量导入除零；设备昵称缓存改 LRU + 旧格式兼容；日志时间戳补毫秒；clippy 伪 dead 告警；文件抽屉与二维码浮层的 Esc 关闭顺序。
+- 🔧 工程：修复 `release.sh` 未加载 `scripts/guard-common.sh` 导致的发版中断（`SECRET_CONTENT_RE: unbound variable`）。
+- ✅ 门禁：`cargo test` **99（98 过 / 1 忽略）**、clippy **0**、`node --test` **40/40**、`npm run build` 通过；三轮自测 **177 项**、八档 UX **19/19**、端上交互深审 **28/28**、新代码专项 22×3、拖拽/粘贴 5×3；产物瘦身 3 遍（binary 4,268,032 B，DMG UDBZ 2,632,634 B）。
+
+### 2026-12-04（含于 v1.3.2）
+
+- ⚡ **行为质量优化**：引入 `tower-http` gzip（文本响应压缩；下载/预览流式体在 12-05 修复为不压缩）、日志环 warn/普通双 FIFO + 丢弃计数、429 `Retry-After`、Vue 全局错误边界、并发闸水位巡检、CSS 拆为十个模块、崩溃恢复自检、协议能力协商（`PROTO_VERSION`）。
+- 🧭 **架构审计收尾**：主题初始决策单源 `decideInitialTheme`、偏好根目录 `ui_pref_dir` 注入 + `schemaVersion` 迁移管线、闸值收敛 `config.rs`（13 项）、Esc 弹层顺序表、CSP 评估结论落档。
+- 🔐 **工程**：`cargo-deny` 依赖审计、`npm audit`、CI 增加 macOS/Windows 编译矩阵与 Linux 构建门禁；新增 `deny.toml`。
+- ✅ 当轮 `cargo test` 72+ 项全过、clippy 0、前端构建通过。
+
 ### 2026-12-03（已发版 v1.3.1.5，未签名正式版）
 
 - 🏠 **桌面品牌区官网入口**：侧栏顶部「Logo + CC Flash」整体可点击，直接打开官网 `https://ccflashv5.github.io/`；右侧「介绍」按钮仍打开应用内介绍页；收起侧栏后 Logo 仍可点击。

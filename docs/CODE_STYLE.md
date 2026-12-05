@@ -9,13 +9,15 @@
 - 所有来自局域网的输入视为不可信：路径、长度、控制字符、文件名、Header、IP 都要校验/限额。
 - 新增限流/上限复用现有 `*_admit` / Semaphore / 并发闸模式；不要新建另一套。
 - 前端 `src/config.js` 与服务端 `src-tauri/src/config.rs` 标注 `[同步]` 的常量必须一起改。
+- 新功能放进 `src-tauri/src/server/` 对应功能域模块（transfer/chat/discovery/pin/ws/runtime/paths/clipboard/diagnostics/commands）；`server.rs` 只保留路由装配、子模块声明与 `pub(crate) use` 重导出，不再堆业务逻辑。
 - 错误信息面向用户说清原因；安全相关注释写明威胁模型与“为什么”。
 - 新依赖要评估体积/许可证/供应链；优先标准库/现有依赖。
 
 ## Vue / 前端
 
 - Vue 3 `<script setup>`；新可调参数进 `src/config.js`。
-- 样式使用现有 token（`--accent` / `--text` / `--card-*` / `--bg`）与六套主题；亮暗/对比度 ≥4.5:1。
+- 有状态的领域逻辑优先抽成 `src/composables/`（依赖经参数注入、返回 refs 与方法，不直接引用组件作用域）；纯函数放 `src/*.js` 并配 `node --test` 单测。
+- 样式使用现有 token（`--accent` / `--text` / `--card-*` / `--bg`）与六套主题；亮暗/对比度 ≥4.5:1；新样式放进 `src/style/` 对应模块，不往入口 `style.css` 堆。
 - 触屏输入 16px、热区 ≥40px；窄窗/手机不得横向溢出；输入栏不被遮挡。
 - 交互控件带 `aria-label`/`title`；尊重“减弱动态效果”。
 - 不覆盖浏览器原生右键菜单；需要扩展时在原生菜单上增项。

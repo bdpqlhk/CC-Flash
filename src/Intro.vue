@@ -26,7 +26,7 @@ const INTRO_FAQS = [
   { q: "更新检查会提示未签名版本吗？", a: "会。未签名版本（含未签名的正式版）也会进入更新提示，弹框会明确标注可能触发 macOS Gatekeeper 或 Windows SmartScreen；是否下载由你决定。正式签名版本不会出现该提示。" },
   { q: "下载后卡片为什么置灰？分享链接里怎么有提示文案？", a: "下载与预览、打开一样会让卡片置灰，未处理过的文件一眼可辨。分享/复制出来的链接只有纯地址（开启访问令牌时为一次性票据链接），不再附带提示文案。" },
   { q: "诊断包会上传我的文件吗？", a: "不会。诊断包只包含版本、系统、脱敏配置、最近日志与 pref-pet-dbg-* 诊断文件；聊天/文件事件会从日志中移除，IP 与共享路径脱敏，不包含文件内容。" },
-  { q: "访问令牌和分享链接安全吗？", a: "令牌是 6 位 CSPRNG 配对码，失败按来源 IP 退避，局域网还叠加主机级延迟（1/2/5s）；分享链接一次性、10 分钟有效，文件删除或重传后立即失效，每来源限额、满额回收最早过期票；开令牌时也可从断点续传。缩略图/预览使用短时媒体令牌。" },
+  { q: "访问令牌和分享链接安全吗？", a: "令牌是 6 位 CSPRNG 配对码，失败按来源 IP 退避，局域网还叠加主机级延迟（1/2/5s），限流响应带 Retry-After；分享链接一次性、10 分钟有效，文件删除或重传后立即失效，每来源限额、满额回收最早过期票；开启令牌后下载仍支持 Range 断点续传。缩略图/预览使用短时媒体令牌。" },
   { q: "设备显示「无法连接」是什么意思？", a: "本机能听到对方的发现宣告，但主动连接它的服务失败了——通常是对方开着防火墙、停在安全模式，或网络只允许单向通信。点该设备会直接说明原因，不会发起注定失败的发送；故障诊断里的发现日志能看到回拨失败的具体地址与时间。" },
   { q: "一条消息最多多长？", a: "20 万字符（按 Unicode 字符计）。聊天保留最近 200 条，并限制总字符 200 万；超出时从最旧消息开始淘汰。" },
 ];
@@ -128,7 +128,8 @@ onUnmounted(() => {
           <span class="feat-chip"><span class="tick">✓</span>手机免装 App</span>
           <span class="feat-chip"><span class="tick">✓</span>拖拽 / 粘贴上传</span>
           <span class="feat-chip"><span class="tick">✓</span>多台设备同时发送</span>
-          <span class="feat-chip"><span class="tick">✓</span>断点续传</span>
+          <span class="feat-chip"><span class="tick">✓</span>下载 Range 续传</span>
+          <span class="feat-chip"><span class="tick">✓</span>六套主题 × 明暗</span>
           <span class="feat-chip"><span class="tick">✓</span>失败不丢草稿</span>
           <span class="feat-chip"><span class="tick">✓</span>文件消息刷新不丢</span>
           <span class="feat-chip"><span class="tick">✓</span>可选访问令牌</span>
@@ -257,7 +258,7 @@ onUnmounted(() => {
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
           <h3>大文件不占内存</h3>
-          <p>上传下载全程流式处理，再大的文件也不占内存。分片边界冻结、失败自动回滚整段，超时回到半截文件继续传而不从头来；手机切后台、电脑关窗口，正在传的这单不受影响。</p>
+          <p>上传是单请求整文件直传、下载按 Range 流式读取，再大的文件也不整载入内存。上传失败自动回滚半截文件、同名自动顺延不覆盖；下载支持断点续传（浏览器/壳内均按 Range 续传）；手机切后台、电脑关窗口，正在传的这单不受影响。</p>
         </div>
         <div class="pt">
           <div class="pico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v16"/></svg></div>

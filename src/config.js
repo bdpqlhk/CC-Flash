@@ -117,7 +117,7 @@ export const OFFICIAL_SITE_URL = "https://ccflashv5.github.io/";
 /* ---------- 问题反馈(第三方收集表单) ---------- */
 /* 第三方收集表单(问卷星); 以后换表单只改这一行。 */
 export const FEEDBACK_URL = "https://v.wjx.cn/vm/eBZmaIy.aspx";
-export const APP_VERSION_FALLBACK = "1.3.1";     // [同步: Cargo.toml version, release.sh 发版时自动改] 仅在服务端版本号未到达时展示
+export const APP_VERSION_FALLBACK = "1.3.2";     // [同步: Cargo.toml version, release.sh 发版时自动改] 仅在服务端版本号未到达时展示
 export const UPDATE_CHECK_DELAY_MS = 3000;               // 启动后延迟再静默检查(等 appVersion 到位)
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;   // 静默检查频控: 24h 一次
 export const UPDATE_CHECK_TIMEOUT_MS = 8000;             // 请求超时; 任何失败一律静默

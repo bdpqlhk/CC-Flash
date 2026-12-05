@@ -372,6 +372,15 @@ html.is-touch .tx-hbtn { min-width: 40px; min-height: 40px; }
 html.is-touch .shell.has-mobile-tabs .tx-plus { width: 40px; min-width: 40px; height: 40px; }
 html.is-touch .tx-send { min-height: 40px; }
 html.is-touch .tx-me, html.is-touch .tx-idcard-history { min-width: 40px; min-height: 40px; }
+html.is-touch .tx-msg-acts button { width: 40px; height: 40px; }
+html.is-touch .tx-file-actions { gap: 8px; }
+html.is-touch .tx-file-actions button,
+html.is-touch .tx-more-btn { min-height: 40px; padding: 8px 7px; }
+html.is-touch .tx-files-close,
+html.is-touch .tx-mini { min-width: 40px; min-height: 40px; }
+html.is-touch .tx-sort button,
+html.is-touch .tx-selall { min-height: 40px; }
+html.is-touch .tx-files .tx-check { min-width: 40px; min-height: 40px; }
 /* 文件行操作在触屏上至少 40px, 避免 iPad 横屏 26px 误触 */
 html.is-touch .tx-frow-acts button { width: 40px; height: 40px; }
 

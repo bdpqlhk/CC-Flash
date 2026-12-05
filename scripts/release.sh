@@ -22,6 +22,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# 私钥/凭据守卫变量单一出处在 guard-common.sh(与 api-push 同源, P2-14);
+# 未 source 时 SECRET_CONTENT_RE 在 set -u 下直接 unbound, 发版中途中断。
+source "$ROOT/scripts/guard-common.sh"
+
 VERSION="${1:-}"
 MSG="${2:-}"
 

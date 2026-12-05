@@ -1,0 +1,101 @@
+// 设备昵称 composable: 自动昵称生成/迁移/UA-CH 精化 + 头像哈希。
+// 依赖经参数注入(cfg/nickInput/saveTextPref/clampChars), 不依赖组件作用域。
+
+import { ref } from "vue";
+import { LS, AVATAR_POOL } from "../config.js";
+
+export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) {
+  function avatarFor(nick) {
+    const pool = AVATAR_POOL;
+    let h = 0;
+    const s = nick || cfg.value.defaultNick;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return pool[Math.abs(h) % pool.length];
+  }
+  /* 自动设备名: Android 尽量从 UA / UA-CH 读取具体型号; iOS Safari 不暴露型号,
+     只能显示 iPhone/iPad。Chrome 的 UA 缩减会把 Android 型号变成 "K", 因此
+     userAgentData.getHighEntropyValues(["model"]) 是更可靠的来源(需安全上下文)。 */
+  function cleanDeviceModel(raw) {
+    let m = String(raw || "").replace(/\s+Build\/.*$/i, "").replace(/\s+wv$/i, "").trim();
+    if (!m || /^(K|wv|Mobile|Tablet|Android|Linux)$/i.test(m)) return "";
+    // 服务端昵称上限 20 字; 给 "-A" 后缀留 2 字, 否则对端只看到被截断的型号
+    return clampChars(m, 18);
+  }
+  function uaAndroidModel() {
+    const ua = navigator.userAgent;
+    if (!/Android/i.test(ua)) return "";
+    const hit = ua.match(/Android\s+[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?(?:\)|;)/i);
+    return cleanDeviceModel(hit && hit[1]);
+  }
+  /* Android 壳在 WebView 创建时注入 window.CCDevice: 优先读系统里显示的设备名称
+     (用户自定义名 / 厂商型号), 比 UA 里的机型代码更接近用户认知。 */
+  function nativeDeviceName() {
+    try {
+      const n = window.CCDevice && window.CCDevice.getDeviceName ? window.CCDevice.getDeviceName() : "";
+      return cleanDeviceModel(n);
+    } catch (e) { return ""; }
+  }
+  function autoNickBase(model) {
+    if (model) return model;
+    const ua = navigator.userAgent;
+    let os = "设备";
+    if (/iPhone/i.test(ua)) os = "iPhone";
+    else if (/iPad/i.test(ua)) os = "iPad";
+    else if (/Android/i.test(ua)) os = "Android";
+    else if (/Macintosh|Mac OS X/i.test(ua)) os = "Mac";
+    else if (/Windows/i.test(ua)) os = "Windows";
+    else if (/Linux/i.test(ua)) os = "Linux";
+    let br = "";
+    if (/Edg\//.test(ua)) br = " Edge";
+    else if (/Chrome\//.test(ua)) br = " Chrome";
+    else if (/Firefox\//.test(ua)) br = " Firefox";
+    else if (/Safari\//.test(ua) && !/Chrome/.test(ua)) br = " Safari";
+    return `${os}${br}`;
+  }
+  /* 自动昵称后缀: 单个大写字母 A-Z (旧版是 4 位数字, 首次启动一次性迁移) */
+  function randomNickSuffix() {
+    return String.fromCharCode(65 + Math.floor(Math.random() * 26));
+  }
+  const autoNick = ref((() => {
+    try {
+      const stored = localStorage.getItem(LS.nickAuto) || "";
+      // 非旧版数字后缀的自动昵称保持不变; 旧版顺带按更长的设备名上限重新生成
+      if (stored && !/-\d{4}$/.test(stored)) return stored;
+      const nativeName = nativeDeviceName();
+      const next = `${autoNickBase(nativeName || uaAndroidModel())}-${randomNickSuffix()}`;
+      localStorage.setItem(LS.nickAuto, next);
+      saveTextPref("auto-nick", next);
+      return next;
+    } catch (e) { return cfg.value.defaultNick; }
+  })());
+  /* UA-CH 异步补型号: 用户没改过昵称时同步更新输入框与本地缓存, 改过则不动用户设置。 */
+  (function refineAutoNick() {
+    const apply = (model) => {
+      const m = cleanDeviceModel(model);
+      if (!m) return;
+      const old = autoNick.value;
+      const suffix = (old.match(/-([A-Z])$/) || [])[1] || randomNickSuffix();
+      const next = `${m}-${suffix}`;
+      if (next === old) return;
+      autoNick.value = next;
+      if (!nickInput.value.trim() || nickInput.value === old) nickInput.value = next;
+      try { localStorage.setItem(LS.nickAuto, next); } catch (e) { diagTick("app:catch", e); }
+      saveTextPref("auto-nick", next);
+    };
+    // 壳内设备名最准确; 没有再退到 UA-CH / UA。
+    const nativeName = nativeDeviceName();
+    if (nativeName) {
+      apply(nativeName);
+      return;
+    }
+    try {
+      const ua = navigator.userAgentData;
+      if (ua && typeof ua.getHighEntropyValues === "function") {
+        ua.getHighEntropyValues(["model"]).then((d) => apply(d && d.model)).catch(() => {});
+        return;
+      }
+    } catch (e) { diagTick("app:catch", e); }
+    apply(uaAndroidModel());
+  })();
+  return { avatarFor, cleanDeviceModel, uaAndroidModel, nativeDeviceName, autoNickBase, randomNickSuffix, autoNick };
+}

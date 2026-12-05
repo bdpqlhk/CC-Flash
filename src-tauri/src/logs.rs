@@ -9,23 +9,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) fn now_ts() -> String {
     #[cfg(unix)]
     {
-        let now = SystemTime::now()
+        let dur = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as libc::time_t;
+            .unwrap_or_default();
+        let now = dur.as_secs() as libc::time_t;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         // localtime_r 是线程安全的; 失败时退回 UTC 秒级格式化
         if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
             return format!("{now}");
         }
         format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
             tm.tm_year + 1900,
             tm.tm_mon + 1,
             tm.tm_mday,
             tm.tm_hour,
             tm.tm_min,
-            tm.tm_sec
+            tm.tm_sec,
+            dur.subsec_millis()
         )
     }
     #[cfg(windows)]
@@ -35,8 +36,8 @@ pub(crate) fn now_ts() -> String {
         let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
         unsafe { GetLocalTime(&mut st) };
         format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
         )
     }
     #[cfg(not(any(unix, windows)))]
@@ -189,7 +190,6 @@ pub(crate) fn log_admit_key(key: std::net::IpAddr) -> bool {
 #[cfg(test)]
 mod log_ring_tests {
     use super::*;
-    use crate::server::tests::SERIAL;
 
     #[test]
     fn log_ring_keeps_warn_reserve_and_merges_in_ts_order() {
@@ -236,7 +236,6 @@ mod log_ring_tests {
 mod log_ring_bench {
     use super::*;
     use std::sync::atomic::Ordering;
-    use crate::server::tests::SERIAL;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 

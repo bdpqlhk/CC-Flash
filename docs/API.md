@@ -1,6 +1,6 @@
 # 本机 API · API Reference
 
-> CC Flash 的本机服务默认监听 `0.0.0.0:1688`（被占用时顺延）。API 主要供自带 Web 前端、桌面/移动壳与局域网设备使用；**不是稳定的公网 API**，版本之间可能调整。完整实现见 [server.rs](../src-tauri/src/server.rs)。
+> CC Flash 的本机服务默认监听 `0.0.0.0:1688`（被占用时顺延）。API 主要供自带 Web 前端、桌面/移动壳与局域网设备使用；**不是稳定的公网 API**，版本之间可能调整。完整实现见 [server/](../src-tauri/src/server/)。
 
 ## 1. 基础
 
@@ -8,7 +8,9 @@
 - 协议：HTTP/1.1 + WebSocket；局域网明文。上传/下载为流式。
 - 访问令牌（可选）：HTTP 请求带 `X-Access-Pin: <PIN>`；WebSocket 握手因浏览器不能自定义头，带 `?pin=<PIN>`。本机回环/本机网卡地址在桌面端默认豁免；移动端启用令牌后 loopback 也校验。
 - 跨源：只允许同源/受信任局域网来源；控制接口仅回环。浏览器跨源读取/删除/开票会被拒绝。
-- 错误格式：HTTP 状态码 + 纯文本/JSON 错误消息；常见 `400/401/403/404/409/411/413/416/429/500/503`。
+- 错误格式：HTTP 状态码 + 纯文本/JSON 错误消息；常见 `400/401/403/404/409/411/413/416/428/429/500/503`。
+- 响应压缩：客户端带 `Accept-Encoding: gzip` 时，JSON/HTML/CSS/JS 文本响应会 gzip（`Content-Encoding: gzip` + chunked）；**下载与内联预览响应不压缩**（带 `Content-Disposition`，流式文件体，压缩会破坏客户端下载）。
+- 429 自动附 `Retry-After: 5`，客户端应据此退避。
 
 ## 2. 端点
 
@@ -70,8 +72,8 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 ## 5. WebSocket
 
 - 用于聊天/文件/设备在线状态实时推送；断线重连由前端负责，轮询兜底。
-- 事件类型包括 `chat`、`files`、`devices:presence` 等；字段可能随版本调整。客户端应忽略未知事件。
-- 服务端对 WS 连接数、来源、消息长度有限制；详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
+- 事件类型：`chat:new`、`chat:changed`、`clipboard:changed`、`devices:changed`、`devices:presence`（携带完整设备列表）、`files:changed`（`action:"uploaded"` 表示新上传）、`status:up` / `status:down`、`sync:needed`（服务端广播积压、需全量同步）、`hb`（15s 心跳）。字段可能随版本调整，客户端应忽略未知事件。
+- 服务端对 WS 连接数（全局 64、单来源 8）、消息长度（64 KiB）有限制；详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
 
 ## 6. 限制与约定
 

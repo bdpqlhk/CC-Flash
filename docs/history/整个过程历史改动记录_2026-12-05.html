@@ -1,0 +1,147 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-05 结构手术：server.rs 拆分 + 发现可测化 + App.vue composable 化</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-05 结构手术：server.rs 拆分 + 发现可测化 + App.vue composable 化</h1>
+<div class="meta">范围：此前多次尝试未落地的 4 个大块——server.rs 按 discovery/transfer/chat/pin 拆分、P3-1 发现线程可测化、P2-18 语义化命名、App.vue 深度 composable 化。应用版本 1.3.2。本轮改动<b>已随 v1.3.2 提交并打 tag</b>（未签名正式版）。</div>
+<div class="callout"><b>结论</b>四个大块全部落地并通过门禁：<code>cargo test</code> 由 79 个增至 <b>99 个</b>（98 过 / 0 失败 / 1 忽略，测试函数名级清单与拆分前逐一核对一致）；<code>cargo clippy --all-targets</code> 0 错误、告警由基线 5 条降到 1 条（唯一剩余经查证是 cfg(test) 伪 dead，<b>不可删</b>）；前端 <code>npm run build</code> 绿且产物 <code>_ctx.</code> 兜底引用为 0（无未解析模板绑定）；最终在真实运行的应用（服务 1688 端口 + 内嵌生产前端）上验证：聊天主视图完整渲染真实数据、0 控制台错误、上传→列表→下载→删除全链路往返成功。</div>
+
+<h2>一、server.rs 拆分（12,824 行 → 238 行壳 + 13 个功能域模块）</h2>
+<p>方法：先 <code>grep/sed</code> 取证章节边界并逐行断言锚点，Python 脚本一次切割（原文件备份后再写盘），随后完全由编译器驱动修复（<code>cargo check --message-format=json</code> 解析错误分类 → 定点脚本补 <code>pub(crate)</code> → 迭代到 0）。子模块经 <code>use super::*</code> 回接 server 作用域、<code>pub(crate) use</code> 重导出保持 <code>crate::server::</code> 原路径，<code>lib.rs</code> 公共面零改动。</p>
+<table>
+<tr><th>文件</th><th>行数</th><th>内容</th></tr>
+<tr><td>server.rs（壳）</td><td>238</td><td>文档/imports/模块声明与重导出/路由组装</td></tr>
+<tr><td>server/transfer.rs</td><td>1,410</td><td>上传/下载/文件列表/删除/断点与账本（原 api.rs，按域改名）</td></tr>
+<tr><td>server/chat.rs</td><td>915</td><td>聊天持久化 + WS 聊天通道 + 聊天 REST（自 api.rs 并入）</td></tr>
+<tr><td>server/discovery.rs</td><td>3,533</td><td>设备表/发现增强/TOFU/手动地址簿（含 P3-1 新增测试）</td></tr>
+<tr><td>server/pin.rs</td><td>879</td><td>访问码爆破防护</td></tr>
+<tr><td>server/paths.rs</td><td>1,316</td><td>路径安全/工具</td></tr>
+<tr><td>server/ws.rs</td><td>539</td><td>WS 事件总线、启停与共享目录状态</td></tr>
+<tr><td>server/runtime.rs</td><td>773</td><td>端口绑定(IPv6 双栈)/服务生命周期</td></tr>
+<tr><td>server/diagnostics.rs</td><td>794</td><td>诊断包/日志导出/悬浮球导入</td></tr>
+<tr><td>server/clipboard.rs</td><td>262</td><td>共享剪贴板</td></tr>
+<tr><td>server/commands.rs</td><td>203</td><td>Tauri 命令</td></tr>
+<tr><td>server/assets.rs</td><td>117</td><td>前端静态资源（<code>include_bytes!</code> 相对路径已随文件位置修正）</td></tr>
+<tr><td>server/tests.rs + meta_evict_tests.rs</td><td>2,201</td><td>自检测试（71 个测试函数，随拆分迁移）</td></tr>
+</table>
+<h3>过程事故与教训（如实记录）</h3>
+<p>重建 <code>mod tests</code> 边界时误把同级的 <code>meta_evict_tests</code> 当作内嵌模块，导致 2 个测试函数（<code>ingest_records_peer_proto_version</code> / <code>announce_helper_carries_proto_version</code>）静默丢失，且第一轮 77 个测试"全绿"恰因丢失而未跑。发现后从备份补回，并把核对方式升级为<b>测试函数名级 diff</b>（拆分前后 71=71 逐一比对），不再依赖总数。教训：结构手术中"测试全绿"必须先回答"测试是否全部在跑"。</p>
+
+<h2>二、P3-1：发现线程可测化（纯函数抽取 + 18 个对抗性单测）</h2>
+<p>把 <code>ingest_peer_packet_ex</code> 的拒绝级联抽成两个纯函数，登记/副作用段保持原实现逐字不动：</p>
+<ul>
+<li><code>parse_announce(v, src) -&gt; Option&lt;PeerAnnounce&gt;</code>：app/来源(私网)/自包/id/端口守卫 + 昵称控制字符与双向翻转符清洗 + token 十六进制过滤；</li>
+<li><code>ingest_reject_reason(ann, prev, binding, same_ip_other, now) -&gt; Option&lt;&amp;'static str&gt;</code>：TOFU 跨 IP 校验（令牌一致 + link-local v6→IPv4 例外 + 90s 陈旧迁移）、同 IP 令牌非空→空降级拒绝、已知 id 跨 IP 防抢占、同 IP 其他 id 防驱逐。行为逐条镜像原实现，两个既有 ingest 回归测试保持通过（行为不变证据）。</li>
+</ul>
+<p>新增 18 个单测覆盖：伪造已知 id 抢注、新鲜绑定阻止跨 IP（即便令牌正确）、陈旧绑定同令牌迁移放行、v6 link-local→IPv4 双向场景、令牌降级新鲜/陈旧、防驱逐、空令牌旧版兼容固化、系统端口/0/超界端口、公网来源、自包、空/超长 id、昵称清洗 24 字上限、token 过滤 64 上限、缺省字段兜底。全部不依赖 UDP/网卡/全局表。</p>
+
+<h2>三、App.vue 深度 composable 化（8,282 → 7,162 行，12 个新 composable）</h2>
+<table>
+<tr><th>composable</th><th>行数</th><th>内容</th></tr>
+<tr><td>useToasts / useQrShare / useIntro / useMarkdown</td><td>23/55/27/110</td><td>轻提示、二维码数据源、介绍页、Markdown/引用渲染</td></tr>
+<tr><td>useNick / useTheme / useWakeLock</td><td>101/156/76</td><td>昵称生成与 UA-CH、6 配色+亮暗+迁移、上传保活</td></tr>
+<tr><td>useTransferHistory / usePeerPins / useManualSend</td><td>139/70/185</td><td>直发记录双写持久化/回执、对方配对码、IP:端口手动直发</td></tr>
+<tr><td>useClipboardSync / useLogs</td><td>232/153</td><td>共享剪贴板双向同步（回声抑制/代际防护）、日志拉取/导出</td></tr>
+</table>
+<p>风格沿用 useUpdater 样板：依赖参数注入、返回 refs+方法、<b>template 一个字未改</b>、解构名与原符号完全一致。验证中发现并修复 3 个缺陷：① 3 处搬移引入的 TDZ（sessionEpoch/curNick 改 getter 注入、useManualSend 解构顺序调整、useToasts 置顶）；② <b>HEAD 上就存在的既有 bug</b>：<code>showDiagCounts</code> 原字面嵌套在 clearLogs 函数体内而"诊断计数"按钮直接调用，HEAD 上点按钮必报 not defined，已提升为同级函数；③ 清理 13 个搬移残留死 import。</p>
+<p><b>刻意未抽</b>（含理由）：useChat（~640 行，与 uploads/时间线/回执深度交叉，强行抽需 20+ 注入参数，风险大于收益）、useQrPet 悬浮球（~600 行，域内聚好，但其 template 只在独立窗口渲染，浏览器验证不到，留给能跑桌面壳的会话）、WS 总线/onMounted 编排/useFiles/useUploads（事件分发中心被各域回调，抽出即巨型参数表且是变更热点）。</p>
+
+<h2>四、门禁与真实验证（证据）</h2>
+<ul>
+<li><b>Rust</b>：<code>cargo test --lib -- --test-threads=1</code> <b>99 个：98 过 / 0 失败 / 1 忽略</b>（拆分前 79 个，新增 18 个纯函数测试）；测试函数名级清单拆分前后逐一一致（71=71）。<code>cargo clippy --all-targets</code> 0 错误；告警 5 条基线 → 清理 4 条真死代码（logs.rs 两处未用 SERIAL 导入、tests.rs 两处无谓 <code>as_bytes().len()</code>），剩 1 条 <code>default_share_dir</code> "未使用"——<b>经查证是 cfg(test) 门控伪 dead</b>（调用点在 <code>#[cfg(not(test))]</code> 分支，真实构建在用），已在测试目标下用 <code>#[cfg_attr(test, allow(dead_code))]</code> 静默，最终 clippy 告警 <b>0</b>。</li>
+<li><b>前端</b>：<code>npm run build</code> 绿（344.29 kB，+6.6 kB 为 13 个模块文件开销）；产物静态分析 <code>_ctx.</code> 兜底引用 <b>0 命中</b>（无未解析模板绑定）。</li>
+<li><b>真实运行（本会话补做的关键验证）</b>：<code>npm run tauri dev</code> 起真实应用，服务 1688 端口 <code>/api/info</code> 返回 running:true；Playwright 直连 <code>http://127.0.0.1:1688</code>（服务内嵌生产前端、同源无 CSP 限制，恰好补上并行会话 vite dev 连不上后端的验证缺口）：聊天主视图<b>完整渲染真实历史数据（91 条消息、文件卡片、设备昵称、暗色主题）</b>、0 控制台错误、双视口截图；随后 curl 对运行实例做<b>上传→列表→原样回读→删除</b>全链路往返全部成功。验证后已停掉本会话启动的全部实例（1688 释放，无残留进程）。</li>
+<li><b>文档同步</b>：ARCHITECTURE.md 代码地图（server.rs → server/ 模块树）、API.md 实现指向、TESTING.md 测试位置表述。</li>
+</ul>
+
+
+<h2>六、2026-12-05 全量六遍深查与修复</h2>
+<p>按"全端、全功能点、至少 6 遍"对所有现存代码（不只本次 diff）做深度检查，方法：5 个分域并行审查代理因环境 403 全部失败后，改为逐文件通读，按 6 个视角完成（HTTP/API/安全、发现/生命周期/持久化、前端逻辑、模板/移动端/UX、平台/CI/依赖、跨边界契约+对抗），每条发现均独立验证。跨边界核对：前端 25 个 <code>_cmd</code> 与 Rust 定义/注册 25=25 对齐、WS 事件 7=7 对齐、API 路径均有对应路由。</p>
+<p><b>结论：未发现 P0/P1。</b>发现 3 处 P2（均为 composable 重构遗留）与 4 处 P3，全部已修复：</p>
+<table>
+<tr><th>#</th><th>问题</th><th>修复</th></tr>
+<tr><td>P2-1</td><td>App.vue 对已移入 composable 的 <code>lastSentClip</code> 赋值（未导出，严格模式 ReferenceError 被 catch 吞掉）</td><td>useClipboardSync 新增并导出 <code>onVisibilityResume()</code>（基线 + 远端补写都在 composable 内）；App.vue 只转发可见事件</td></tr>
+<tr><td>P2-2</td><td>onUnmounted 引用未导出的 <code>transferHistorySaveTimer</code> / <code>onStorageFollow</code>，首行抛错导致整段卸载清理全部跳过（HMR 监听叠加）</td><td>各自 composable 用自身 <code>onUnmounted</code> 清理（useTransferHistory 刷出待写 Rust 副本；useTheme 反注册 storage 监听）；App.vue 删除引用</td></tr>
+<tr><td>P2-3</td><td>useTheme 的 storage 监听卸载时未移除</td><td>同上，随 P2-2 一并修复</td></tr>
+<tr><td>P3-1</td><td>悬浮球批量导入 <code>saturating_div(total)</code> 除数为 0 时 panic（panic=abort 退出应用）</td><td><code>total.max(1)</code></td></tr>
+<tr><td>P3-2</td><td>设备昵称缓存超限时按字母序淘汰，伪造宣告可挤掉真实设备</td><td>落盘改 4 元组并兼容旧 3 元组；淘汰改"最久未宣告"LRU，每次宣告刷新纯内存时间、仅字段变化落盘；抽 <code>evict_oldest_nicknames</code> 纯函数 + 2 个单测</td></tr>
+<tr><td>P3-3</td><td>日志注释声明毫秒但实际只到秒</td><td><code>now_ts()</code> 补 <code>.mmm</code>（Unix/Windows），运行时实测 <code>/api/control/logs</code> 已带毫秒</td></tr>
+<tr><td>P3-4</td><td>clippy 的 <code>default_share_dir</code> 伪 dead 告警</td><td><code>#[cfg_attr(test, allow(dead_code))]</code>，clippy 归零</td></tr>
+</table>
+<p>验证期间额外发现并修复 1 处健壮性缺口：<code>readLocalClipboardText</code> 契约是"返回 string"，但 <code>if (t) return t</code> 会把非字符串原样返回，调用方 <code>.trim()</code> 会抛 TypeError（定时同步链变成未处理拒绝）。已收口为 <code>typeof t === "string"</code> 判定。</p>
+<h3>修复后自测（3 遍完整门禁 + 运行时）</h3>
+<ul>
+<li>每遍：<code>cargo clippy --all-targets</code> <b>0 告警</b>；<code>cargo test --lib</code> <b>99 个：98 过 / 0 失败 / 1 忽略</b>（新增 2 个昵称缓存单测）；<code>node --test</code> <b>40/40</b>；<code>npm run build</code> 通过；产物 <code>_ctx.</code> <b>0</b>。</li>
+<li>运行时（Playwright 对真实服务直连内嵌前端）：浏览器模式与桌面壳模式（伪造 Tauri 桥）各跑一遍，主视图渲染、触发 <code>visibilitychange</code>、调用 <code>__vue_app__.unmount()</code> 强制触发卸载清理，<b>0 控制台错误 / 0 pageerror</b>；桌面模式确认剪贴板读取 IPC 真实被调用（<code>onVisibilityResume</code> 执行）。</li>
+<li>静态：未声明/未导出标识符扫描为 0（唯一命中 <code>updatedAt</code> 为对象属性名误报）；App.vue 无旧名残留。</li>
+</ul>
+<p>改动文件：<code>src/App.vue</code>、<code>src/composables/useClipboardSync.js</code>、<code>useTheme.js</code>、<code>useTransferHistory.js</code>、<code>src-tauri/src/server/diagnostics.rs</code>、<code>discovery.rs</code>、<code>src-tauri/src/logs.rs</code>、<code>src-tauri/src/server/ws.rs</code>。本轮已随 v1.3.2 提交。</p>
+
+
+<h2>七、修复后：3 遍全功能自测 + 3 遍产物瘦身（2026-12-05 晚）</h2>
+<h3>自测中发现并修复的 P1 回归（12-04 gzip 引入）</h3>
+<p>执行项目自带三轮自测时，p1 的“下载触发并落盘”连续 3 轮失败（<code>Download.save_as: canceled</code>）。定位过程：直接 curl 正常 → 带 <code>Accept-Encoding: gzip</code> 时下载响应 <b>chunked 体为空</b>（curl exit 18 / Python IncompleteRead）；JSON 接口与静态资源的 gzip 均正常，仅流式下载体（<code>Body::from_stream</code>）经 <code>CompressionLayer</code> 后产出空响应，浏览器因此取消下载与内联预览。修复：压缩谓词排除带 <code>Content-Disposition</code> 的下载/预览响应（其余 JSON/HTML/CSS/JS 压缩不变），属传输编码修复、不改业务逻辑。修复后：gzip 下载返回 200 + 完整 5028 字节且内容一致；Range 206 正常；inline 预览不压缩且长度正确；浏览器端 <code>fail=None</code> 落盘成功；JSON/静态仍 gzip。</p>
+<h3>自测（全部实跑）</h3>
+<ul>
+<li><b>三轮全功能自测</b>（修复后重跑）：每轮 p1 桌面浏览器 <b>22/22</b>、p2 手机/iPad 视口 <b>13/13</b>、p3 API 边界/服务端 <b>24/24</b>，连续 3 轮共 <b>177 项全过、0 失败</b>。</li>
+<li><b>UX 八档视口</b>：1280/1180/1000/900/768/560/393/320 —— <b>19/19</b>（无横向溢出、输入栏在视口内、触屏输入 16px）。</li>
+<li><b>12-04/12-05 新代码专项 3 轮</b>：每轮 22 项（/api 健康、聊天发送、Markdown 渲染与 HTML 注入转义、二维码弹窗、复制地址 toast、昵称弹框、文件搜索空态、列表顺序稳定、浏览器配色/明暗跟随服务端、375/768 无溢出与 0 错误），<b>3×22 全过</b>。</li>
+<li>构建门禁：clippy 0 告警、<code>cargo test</code> 99 个（98 过/1 忽略）、<code>node --test</code> 40/40、<code>npm run build</code> 通过、产物 <code>_ctx.</code> 0。</li>
+</ul>
+<h3>产物瘦身（3 遍，均未改业务逻辑）</h3>
+<table>
+<tr><th>遍次</th><th>动作</th><th>结果</th></tr>
+<tr><td>Pass 1</td><td>release 基线构建 + 自定义安装窗 DMG + 体积清单</td><td>DMG <b>2,632,882 B</b>；app 目录 4,284 KB；binary 4,268,032 B；bundle index 344.42 kB（gzip 124,688 B）；icon.icns 114,316 B；卷图标 9,606 B</td></tr>
+<tr><td>Pass 2</td><td>卷图标重制（iconset 裁剪 + 限色 RGBA 重编码）</td><td>候选 29,773 B &gt; 原版 9,606 B，<b>保留原版（无改动，已到地板）</b></td></tr>
+<tr><td>Pass 3</td><td>DMG 格式对比 + 终验 + release 冒烟</td><td>UDBZ <b>2,632,846 B</b> vs UDZO 3,223,637 B，保留 UDBZ；挂载内容 5/5 校验通过；release .app 启动服务正常、gzip 下载完整</td></tr>
+</table>
+<p>构建配置已在位：terser 2 passes、drop_console、lightningcss、无 sourcemap、<code>__VUE_OPTIONS_API__=false</code>、动态分包（Intro/qrcode）。本轮无“为瘦身改逻辑”的改动。</p>
+<h3>测试数据清理</h3>
+<p>自测在共享目录产生 72 个测试文件（<code>p3-*</code>/<code>中文自测-*</code>）与 12 个 p2 副本，<b>已全部删除</b>（用户文件 43 个完好）。聊天中今日 24 条测试消息已列出待确认后删除。</p>
+
+
+<h2>八、复跑验收（最新代码）：交互深审与 Esc 层级修复</h2>
+<p>在含压缩修复的最新代码上再次完整复跑：3 轮全功能自测（每轮 p1 22/22、p2 13/13、p3 24/24，共 177 项全过）、八档视口 UX 19/19、新代码专项 3×22 全过，并新增“端上交互深审”（手机 App 壳 / 桌面壳 / 真实浏览器三形态）28 项。</p>
+<p><b>深审发现并修复 1 处交互缺陷（P3）</b>：文件抽屉开着时再点开二维码浮层，按 Esc 会先关掉下面看不见的抽屉、浮层纹丝不动（Esc 顺序表中文件抽屉排在二维码之前，与视觉层级相反）。修复：把二维码浮层提前到文件抽屉之前（仅调整顺序表两项，不改业务逻辑），并加入自动化断言“Esc 先关二维码浮层、抽屉仍开”。</p>
+<p>端上深审其余结论：手机壳四页签热区 58px、发送键 40px；设置页 6 套配色与亮度模式运行时切换生效；亮色正文对比度 14.56（≥4.5）；手动发送弹层在 393 宽内完整（373×415）、四类入口齐全、输入框 16px；桌面壳侧栏与主区不重叠；浏览器二维码弹层在视口内且已渲染、toast 不遮挡输入栏、文件行操作按钮无溢出。桌面/浏览器运行 0 JS 错误；唯一 4xx 为外部 GitHub 更新检查（本环境网络受限），非应用缺陷。</p>
+
+
+<h3>本轮产物瘦身复跑（含 Esc 修复后的最新代码）</h3>
+<table>
+<tr><th>遍次</th><th>结果</th></tr>
+<tr><td>Pass 1（release + 安装窗）</td><td>DMG <b>2,632,609 B</b>；app 4,284 KB；binary 4,268,032 B；bundle index 344.42 kB</td></tr>
+<tr><td>Pass 2（卷图标）</td><td>重制候选仍大于原版 9,606 B，保留原版（无改动，已到地板）</td></tr>
+<tr><td>Pass 3（DMG 格式 + 终验 + 冒烟）</td><td>UDBZ <b>2,632,689 B</b> vs UDZO 3,218,827 B → 保留 UDBZ；挂载内容校验通过；release 启动正常；gzip 下载 200/5028 B 完整</td></tr>
+</table>
+<p>本轮自测产生的 22 个测试文件与 12 条测试消息已全部清理（按前缀与固定测试文案精确匹配，用户文件不受影响）；自测/冒烟实例已关闭。</p>
+
+
+<h3>最终复跑（v4，纯验证，未改代码）</h3>
+<p>在最新代码上再跑一遍完整闭环：三轮全功能自测 177 项 0 失败；八档视口 UX 19/19；端上交互深审（手机壳/桌面壳/浏览器）28/28；新代码专项 22×3；新增“拖拽上传 / 粘贴文件上传”真实事件路径 5×3 全过；全状态截图 14 张（二维码/手动发送/传输历史/设置明暗/手机四页/320/375/768）。</p>
+<p>瘦身复跑：binary 4,268,032 B（与上轮字节一致）；DMG Pass1 2,632,678 B → Pass3 2,632,634 B（UDBZ 优于 UDZO 3,218,817 B，保留 UDBZ）；卷图标候选仍大于原版 9,606 B，保留原版。结论：产物已到地板，只有 hdiutil 重打包的百字节级浮动。</p>
+<p>本轮自测产生的 18 个测试文件与 12 条测试消息已清理；实例已关闭。功能点覆盖矩阵见 /tmp/ccflash-selftest/FUNCTION-MATRIX.md。</p>
+
+
+<h2>十、文档与截图同步（2026-12-05）</h2>
+<ul>
+<li><b>README / README.en</b>：补“六套配色 × 亮/暗/跟随 + 320–1280 视口”外观特性；前置版本改为 Rust 1.99+ / Node 20+。</li>
+<li><b>docs/README</b>：状态更新为 v1.3.2（含 12-04/12-05 变更与当前测试规模），历史索引补 12-04、12-05 两条；补写缺失的 12-04 历史记录（三个提交）。</li>
+<li><b>ARCHITECTURE</b>：代码地图补 13 个 composable、CSS 十模块、timeline/cancellation/diag 等；补 gzip 只压缩文本响应、下载/预览不压缩；补测试规模（99 / 40）。</li>
+<li><b>API</b>：补 gzip 行为与“下载/预览不压缩”、429 Retry-After、428、WS 事件全集与连接/消息上限。</li>
+<li><b>TESTING / FAQ</b>：修正“56 个测试”为当前 99；补 12-05 结构手术后的测试清单与 gzip 下载回归门禁说明。</li>
+<li><b>SECURITY-MODEL / ROADMAP / CHANGELOG</b>：补 12-04/12-05 加固与工程项；CHANGELOG 增加 12-04、12-05 两条（随 v1.3.2）。</li>
+<li><b>spec 两篇</b>：技术实现文档更新目录结构（server 子模块/composables/style 模块）与 12-04/05 变更要点；需求设计文档补可维护性/可测试性/可观测性/传输编码四项非功能指标，并修正信任模型对访问令牌的描述。</li>
+<li><b>四份保姆级说明</b>：状态块更新为 2026-12-05（含 12-05 工作树），正文补本轮结构手术与修复记录；主说明的适用版本由 v1.3.0 修正为 v1.3.1。</li>
+<li><b>软件内介绍页（Intro.vue）</b>：删除与现状矛盾的上传分片/断点描述，改为“单请求整文件直传 + 下载 Range 续传”；能力芯片更新为“下载 Range 续传 / 六套主题 × 明暗”；令牌 FAQ 补 Retry-After 与下载续传口径。</li>
+<li><b>全部文档截图重生成</b>：用只读网络拦截注入演示数据（消息/文件/设备/日志），不改用户数据，按原尺寸重出 14 张（含 webp）：桌面暗/亮、服务中心、CC设置、介绍页、时间线、手机发送/文件/设置。桌面壳与手机壳同一套最新前端渲染。</li>
+<li>校验：README/docs 相对链接全部可达（仅站点历史遗留的 <code>game/</code> 外链不在仓库内）；<code>npm run build</code> 通过、<code>node --test</code> 40/40；介绍页在 1440/768/393/320 无横向溢出、320 按钮自动堆叠。</li>
+</ul>
+
+<h2>九、剩余风险 / 未验证</h2>
+<ul>
+<li>iOS / Android 真机未验证（本轮改动均为等价重构 + 测试加强，但按六端标准真机仍需回归：输入框字号、键盘、弱网、前后台）。</li>
+<li>悬浮球（useQrPet）与 useChat/useFiles/useUploads/ws 总线未抽，理由见第三节；悬浮球窗口需打包后在桌面壳验证。</li>
+<li>Windows 真机未跑（拆分后 cfg 门控代码仅静态编译验证，macOS 实测通过）。</li>
+<li><b>发版</b>：本轮全部改动已随 v1.3.2 提交并打 tag（未签名）；回滚基准为上一版 tag v1.3.1.5（commit 9376163），另留 <code>/tmp/refactor-server/server.rs.orig</code> 全文备份。</li>
+<li>遗留存量告警 <code>default_share_dir</code>（cfg(test) 伪 dead）如需消除，可在测试构建补 <code>#[cfg_attr(test, allow(dead_code))]</code>，属可选项。</li>
+</ul>
+<p class="small">CC Flash · 结构手术记录 · 2026-12-05</p>
+</body></html>

@@ -20,6 +20,7 @@
 - **桌面悬浮码**：屏幕边缘常驻二维码圆点，扫码即开；支持多显示器、贴边吸附和服务状态提示。
 - **共享剪贴板**：可选开启系统剪贴板同步，或通过发送面板把文本投递到指定设备。
 - **多端一致**：macOS / Windows / Android App，以及电脑和手机浏览器，共用同一套时间线与交互。
+- **外观统一**：六套低饱和配色 × 亮色 / 暗色 / 跟随系统，浏览器与手机 App 跟随桌面端的配色选择；触屏 16px 输入、40px 热区、320–1280px 视口适配。
 - **安全可控**：可选 6 位访问令牌、一次性分享链接、公网来源默认拒绝、完整 CSP 与并发配额；Tauri 命令面有独立路径守卫。
 - **更新与反馈**：内置版本更新检查；桌面顶栏可直接打开问题反馈表单。
 
@@ -59,7 +60,7 @@
 ## 从源码构建
 
 ```bash
-# 前置：Rust 1.77+、Node.js 18+；macOS 需 Xcode CLT，Windows 需 MSVC Build Tools + WebView2
+# 前置：Rust 1.99+、Node.js 20+；macOS 需 Xcode CLT，Windows 需 MSVC Build Tools + WebView2
 npm ci
 npm run tauri dev      # 开发模式：前端热更 + Rust 增量编译
 npm run tauri build    # 发布构建：.app / .dmg / .exe 等

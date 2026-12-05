@@ -41,7 +41,13 @@
     .tx-plus { width: 40px; height: 40px; }
     .tx-send { min-height: 42px; }
     .tx-empty .btn, .tx-files-empty .btn, .m-drop { min-height: 44px; }
-    .tx-msg-acts button { width: 34px; height: 34px; }
+    .tx-msg-acts button { width: 40px; height: 40px; }
+    .tx-file-actions { gap: 8px; }
+    .tx-file-actions button, .tx-more-btn { min-height: 40px; padding: 8px 7px; }
+    .tx-files-close { min-width: 40px; min-height: 40px; }
+    .tx-sort button, .tx-selall { min-height: 40px; }
+    .tx-mini { width: 40px; height: 40px; }
+    .tx-files .tx-check { min-width: 40px; min-height: 40px; }
     .tx-devices-scan { width: 30px; height: 30px; }
     .tx-idcard-history { width: 30px; height: 30px; }
     .tx-diag-entry { min-height: 30px; padding: 6px 12px; }

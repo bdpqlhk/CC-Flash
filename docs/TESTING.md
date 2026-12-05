@@ -19,15 +19,17 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 
 ## 2. 单测为什么串行
 
-`npm test` 固定 `--test-threads=1`。56 个测试并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
+`npm test` 固定 `--test-threads=1`。测试（当前 99 项）并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
 
 ## 3. 三轮功能自测（浏览器/API）
 
 `.selftest/run-selftest.sh` 会确保本机 `1688` 服务可用（必要时启动 `npm run tauri dev`），然后循环 3 轮：
 
-- **p1 桌面浏览器**（1280×840）：上传、聊天/Markdown、引用/删除级联、同名顺延、文件抽屉/下载/分享、html 不内联预览、WS 实时、清空水位、无 JS 错误。
-- **p2 手机/iPad 视口**：触屏标记、16px 输入、上传、发送、文件 sheet、40px 热区、无横向溢出、visualViewport。
-- **p3 API 边界**：整文件直传、同名顺延、谎报大小、Range/If-Range/416、路径穿越、聊天幂等/20 万上限、剪贴板、停服不可达。
+- **p1 桌面浏览器**（1280×840，22 项）：上传、聊天/Markdown、引用/删除级联、同名顺延、文件抽屉/下载/分享（含 gzip 客户端下的下载完整性与内容比对）、html 不内联预览、WS 实时、清空水位、无 JS 错误。
+- **p2 手机/iPad 视口**（13 项）：触屏标记、16px 输入、上传、发送、文件 sheet、40px 热区、无横向溢出、visualViewport。
+- **p3 API 边界**（24 项）：整文件直传、同名顺延、谎报大小、Range/If-Range/416、路径穿越、聊天幂等/20 万上限、剪贴板、停服不可达。
+
+> 2026-12-05 复跑时 p1 的“下载触发并落盘”抓到一个真实回归：12-04 引入的 gzip 压缩会让流式下载体产出空响应，浏览器因此取消下载。修复方式是压缩谓词排除带 `Content-Disposition` 的响应（见 [API](API.md) 与 [ARCHITECTURE](ARCHITECTURE.md)）。这条断言现在同时是“下载不被压缩层破坏”的回归门禁。
 
 注意：
 
@@ -65,10 +67,11 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 
 ## 7. 新增测试
 
-- Rust 逻辑优先加 `#[test]` 到 `server.rs`/模块内；涉及全局并发闸的测试避免并行互相打满，必要时用串行/独立 fixture。
+- Rust 逻辑优先加 `#[test]` 到 `server/` 对应功能域模块内；涉及全局并发闸的测试避免并行互相打满，必要时用串行/独立 fixture。
 - 前端交互加 Playwright 步骤到 `.selftest`，使用真实 UI 入口；不要只断言 DOM 存在而跳过网络结果。
 - 测试不得依赖真实用户目录、真实 IP、密钥或外部网络；用临时目录/唯一名。
 - 修 bug 时先写能复现的测试，再改代码；PR 写明验证命令与结果。
+- 2026-12-05 结构手术：`cargo test` 79 → **99**（新增发现报文解析/TOFU 拒绝级联 18 个纯函数对抗单测、设备昵称缓存 LRU 与旧格式兼容 2 个单测）；前端拆出 13 个 composable 后补跑 `node --test` 40 项；修复后三轮自测 177 项、八档 UX 19/19、端上交互深审 28 项（手机壳/桌面壳/浏览器）、拖拽/粘贴上传 15 项。gzip 下载回归由 p1 的下载断言捕获。
 - 2026-12-03 全仓六轮修复：`cargo test` **72/72**，新增 `peer_binding_stale_cross_ip_requires_token`（静默 90s 后不同 token 拒绝、同 token 允许）与 `devices_changed_broadcast_reaches_subscribers`（回归：`devices:changed` 必须真正广播，不能自我递归）；stage 清理测试改为断言过期 `.ccimport` 必删；`scan_range_*` 测试改为覆盖默认 /16；CI 增加 `node --test src/*.test.js` 与 macOS/Windows `cargo check` 平台矩阵；修复后 `run-all.sh` 全功能 3 轮 p1/p2/p3 全 0、p4 八档视口连续 3 遍 19/19；产物瘦身 3 遍（DMG UDBZ 约 2.60 MB，卷图标 9,606 B 原版最优，安装窗 background 7,294 B）。发现专项另跑 3 轮（地址簿/单播+短代码探测/WS devices:changed/bye 清理 40/40）；`/16` 扫描 socket 改非阻塞避免 ARP 队列满时无限期卡死，真实企业网单轮实测约 **294s**，故大网段自动扫描间隔设为 30 分钟（手动刷新不受限）。
 - 2026-12-02 第 8 轮深查新增 6 条：`scan_range_uses_anchor_ip_for_large_networks`（/22 截 /24 以本机 IP 为锚点）、`export_blocklist_covers_login_exec_configs`（导出黑名单覆盖 vimrc/fish/systemd/PowerShell profile）、`pet_import_blocklist_covers_credential_stores`（导入黑名单覆盖 pgpass/kdbx/浏览器 Login Data/1Password）、`range_ticket_len` 超界 end clamp、`clamp_filename_bytes` ×3（下载落盘文件名按字节截断不切 UTF-8 字符、扩展名保留、超长扩展名整体截断）。
 - 前端 IME/Esc 修复用 Playwright 经 Vue dev 实例注入验证：`new KeyboardEvent('keydown', {isComposing:true, keyCode:229})` 不触发提交、普通 Enter 触发；Esc 后 `pinSnoozeUntil` 距今 60s。
