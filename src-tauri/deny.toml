@@ -4,7 +4,10 @@ yanked = "deny"
 
 [licenses]
 version = 2
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+# BSL-1.0 / MPL-2.0 为 tauri 传递依赖实际使用的 OSI 许可：
+#   BSL-1.0(clipboard-win/error-code)、MPL-2.0(cssparser/option-ext 等)。
+#   两者均允许与 MIT 项目链接分发；未修改其源文件，合规义务由 crates.io 源满足。
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "BSL-1.0", "MPL-2.0"]
 
 [bans]
 multiple-versions = "allow"

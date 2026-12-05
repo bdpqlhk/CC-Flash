@@ -102,14 +102,23 @@ jobs:
           key: android-aarch64   # 与桌面检查缓存区分 target
       # 依赖树里的 cc 构建脚本(embed-resource / zstd-sys 等)在 android target 下
       # 仍会调用 aarch64-linux-android-clang；没有 NDK 时 check 直接失败。
-      - uses: android-actions/setup-android@v3
-      - name: 安装 Android NDK
+      - name: 安装/定位 Android NDK
         run: |
-          sdkmanager --install "ndk;27.0.12077973" >/dev/null
-          NDK="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64"
-          echo "CC_aarch64_linux_android=$NDK/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$NDK/bin/llvm-ar" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/bin/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          # runner 预装 SDK 的 cmdline-tools 常为 preview 版，setup-android 会在
+          # `sdkmanager tools` 步骤自身失败；优先用预装 NDK，缺失才直接安装。
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_ROOT=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1)
+          if [ -z "$NDK_ROOT" ]; then
+            SDKMANAGER=$(command -v sdkmanager || true)
+            [ -n "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973" >/dev/null
+            NDK_ROOT="$SDK_ROOT/ndk/27.0.12077973"
+          fi
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
       - name: Rust Android 编译检查
         run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib
 
