@@ -7,7 +7,12 @@ version = 2
 # BSL-1.0 / MPL-2.0 为 tauri 传递依赖实际使用的 OSI 许可：
 #   BSL-1.0(clipboard-win/error-code)、MPL-2.0(cssparser/option-ext 等)。
 #   两者均允许与 MIT 项目链接分发；未修改其源文件，合规义务由 crates.io 源满足。
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "BSL-1.0", "MPL-2.0", "Unlicense"]
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "BSL-1.0", "MPL-2.0", "Unlicense",
+         # 讯飞语音接入新增依赖链: rustls-tls-webpki-roots 传递引入
+         "CDLA-Permissive-2.0",   # webpki-roots(CA 根证书集, 无限制使用)
+         "OpenSSL",               # ring 密码库(含 OpenSSL 衍生代码)
+         "BSD-2-Clause",          # 部分小工具 crate
+]
 
 [bans]
 multiple-versions = "allow"
