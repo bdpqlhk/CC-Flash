@@ -327,7 +327,6 @@ pub(crate) fn record_file_event(name: String, size: u64, uploader: String, sende
 /// "删除 id=X" 会把刚发出的新消息误删。
 /// 上次退出是否正常(true=优雅退出/用户主动停止; false=崩溃/被杀)。用于
 /// 启动时判断是否需要额外告警"上次可能异常退出, 部分文件可能残留"。P5 崩溃自检。
-pub(crate) static LAST_EXIT_CLEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) static NEXT_CHAT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn next_chat_id() -> u64 {
@@ -468,19 +467,19 @@ pub(crate) async fn ws_handler(
 }
 
 /// 下发给前端的可调参数: config.rs 为唯一事实, 前端收到后覆盖本地兜底值(消灭双写漂移)
-pub(crate) fn frontend_config() -> serde_json::Value {
-    serde_json::json!({
-        "nickMax": NICK_MAX_CHARS,
-        "msgMax": MSG_MAX_CHARS,
-        "defaultNick": DEFAULT_NICK,
-        "chatMax": CHAT_MAX,
-        "poll": {
-            "chat": POLL_CHAT_MS,
-            "files": POLL_FILES_MS,
-            "status": POLL_STATUS_MS,
-            "logs": POLL_LOGS_MS,
+pub(crate) fn frontend_config() -> FrontendConfig {
+    FrontendConfig {
+        nick_max: NICK_MAX_CHARS,
+        msg_max: MSG_MAX_CHARS,
+        default_nick: DEFAULT_NICK.into(),
+        chat_max: CHAT_MAX,
+        poll: PollIntervals {
+            chat: POLL_CHAT_MS,
+            files: POLL_FILES_MS,
+            status: POLL_STATUS_MS,
+            logs: POLL_LOGS_MS,
         },
-    })
+    }
 }
 
 /// 桌面端 app_config_dir 的等价路径(与 lib.rs 的 pref_path 对齐)。
@@ -566,38 +565,49 @@ pub(crate) async fn ui_prefs_async() -> (Option<String>, Option<String>) {
 }
 
 pub(crate) async fn info() -> Response {
-    let (running, port, ip) = status();
+    let snapshot = service_snapshot();
     // pinEnabled 只暴露"是否开启", 不下发码值 —— 浏览器/移动壳据此清理本地陈旧配对码
     let pin_enabled = access_pin()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
     let (ui_theme, ui_mode) = ui_prefs_async().await;
-    Json(serde_json::json!({
-        "ip": ip, "port": port, "running": running,
-        "version": APP_VERSION,
-        "config": frontend_config(),
-        "pinEnabled": pin_enabled,
-        "openLan": open_lan(),
-        "lanActive": LAN_ACTIVE.load(Ordering::Relaxed),
-        "uiTheme": ui_theme,
-        "uiMode": ui_mode,
-    }))
+    Json(InfoResponse {
+        ip: snapshot.ip,
+        port: snapshot.port,
+        running: snapshot.running,
+        phase: snapshot.phase,
+        version: APP_VERSION.into(),
+        config: frontend_config(),
+        pin_enabled,
+        open_lan: open_lan(),
+        lan_active: LAN_ACTIVE.load(Ordering::Relaxed),
+        ui_theme,
+        ui_mode,
+    })
     .into_response()
 }
 
 pub(crate) async fn ctrl_status() -> Response {
-    let (running, port, ip) = status();
+    let snapshot = service_snapshot();
     let (ui_theme, ui_mode) = ui_prefs_async().await;
-    Json(serde_json::json!({
-        "running": running, "port": port, "ip": ip,
-        "version": APP_VERSION,
-        "config": frontend_config(),
-        "openLan": open_lan(),
-        "lanActive": LAN_ACTIVE.load(Ordering::Relaxed),
-        "uiTheme": ui_theme,
-        "uiMode": ui_mode,
-    }))
+    // HTTP 状态不携带共享目录、PIN 码值和磁盘信息; 与桌面 IPC 的敏感字段边界不变。
+    Json(InfoResponse {
+        ip: snapshot.ip,
+        port: snapshot.port,
+        running: snapshot.running,
+        phase: snapshot.phase,
+        version: APP_VERSION.into(),
+        config: frontend_config(),
+        pin_enabled: access_pin()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some(),
+        open_lan: open_lan(),
+        lan_active: LAN_ACTIVE.load(Ordering::Relaxed),
+        ui_theme,
+        ui_mode,
+    })
     .into_response()
 }
 
@@ -884,7 +894,9 @@ pub(crate) async fn chat_delete(
             "删除操作过于频繁，请稍后再试",
         );
     }
-    let (removed, save, seq) = {
+    // 锁内只克隆, serde 序列化移到锁外(P2-1 纪律): 20 万字历史锁内序列化毫秒级,
+    // 会与并发 chat_get/chat_post 互相拖累(与 chat_get/chat_post 同款修正)
+    let snapshot = {
         let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = q.iter().position(|m| m.id == id) {
             q.remove(pos);
@@ -894,12 +906,18 @@ pub(crate) async fn chat_delete(
                     m.quote = None;
                 }
             }
-            let save = chat_history_json(&q.iter().cloned().collect::<Vec<_>>());
+            Some(q.iter().cloned().collect::<Vec<_>>())
+        } else {
+            None
+        }
+    };
+    let (removed, save, seq) = match snapshot {
+        Some(v) => {
+            let save = chat_history_json(&v);
             let seq = chat_save_seq();
             (true, save, seq)
-        } else {
-            (false, None, 0)
         }
+        None => (false, None, 0),
     };
     if removed {
         schedule_chat_save(seq, save);

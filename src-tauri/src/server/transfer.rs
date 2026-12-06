@@ -696,7 +696,7 @@ pub(crate) async fn upload(
         );
     }
     // 停服窗口内不再建任何目录/占位文件(建了也没人清理)
-    if STOPPING.load(Ordering::SeqCst) {
+    if stopping().load(Ordering::SeqCst) {
         return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
     }
     let path = share.join(&name); // safe_rel_path 逐段已校验, 不会越界
@@ -744,7 +744,7 @@ pub(crate) async fn upload(
         }
     }
     // 停服进行中: 不再受理新上传(旧监听在优雅关闭窗口内仍可能收到请求)
-    if STOPPING.load(Ordering::SeqCst) {
+    if stopping().load(Ordering::SeqCst) {
         if let Some(p) = path.parent() {
             prune_empty_dir_async(p.to_path_buf()).await;
         }
@@ -771,7 +771,7 @@ pub(crate) async fn upload(
     'upload_body: loop {
         // 停服: 先于读循环判断, 保证 stop() 能在数秒内回收全部在途上传,
         // 否则 start() 的启动清理会在旧 handler 仍在写盘时删掉"在途文件"
-        if STOPPING.load(Ordering::SeqCst) {
+        if stopping().load(Ordering::SeqCst) {
             drop(file);
             push_log_warn(format!(
                 "上传中止 {name}: 服务停止，已清理半截文件 ← {peer}"
@@ -794,7 +794,7 @@ pub(crate) async fn upload(
             _ = kick.recv() => {
                 // ws_kick 同时用于"开/关访问令牌时踢掉旧 WS"。只有真正停服
                 // (STOPPING)才中止上传; 切换 PIN 不应把大文件传输当停服回滚。
-                if !STOPPING.load(Ordering::SeqCst) {
+                if !stopping().load(Ordering::SeqCst) {
                     continue 'upload_body;
                 }
                 drop(file);

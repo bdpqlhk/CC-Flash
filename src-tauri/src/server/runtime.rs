@@ -82,7 +82,28 @@ pub(crate) async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
 /// 注意:tokio 的 socket 操作必须在 runtime 上下文内,故整体包进 block_on。
 /// 用户最近一次指定的首选端口(0=未指定): 托盘"启动"/应用重启时回放,
 /// 防止重启后端口静默漂移回默认值、用户早先复制给手机的地址/二维码失效
-pub(crate) static LAST_PREFERRED_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+/// 停服生命周期与运行期标志的单点聚合(批次一: 仅聚合, 不改线程拓扑)。
+/// 字段私有、访问走本模块访问器 —— 调用面与存储解耦, 后续批次把 PEER_CONN/PORT/
+/// running 槽位也收进来, 最终以 Arc<ServerState> 注入各模块解锁并行测试。
+struct LifecycleState {
+    stopping: std::sync::atomic::AtomicBool,
+    stop_in_flight: std::sync::atomic::AtomicBool,
+    last_preferred_port: std::sync::atomic::AtomicU16,
+    port: std::sync::atomic::AtomicU16,   // 本机服务当前监听端口(0=未启动), 原 ws.rs 散件收拢
+}
+static LIFECYCLE: LifecycleState = LifecycleState {
+    stopping: std::sync::atomic::AtomicBool::new(false),
+    stop_in_flight: std::sync::atomic::AtomicBool::new(false),
+    last_preferred_port: std::sync::atomic::AtomicU16::new(0),
+    port: std::sync::atomic::AtomicU16::new(0),
+};
+pub(crate) fn service_port() -> &'static std::sync::atomic::AtomicU16 { &LIFECYCLE.port }
+pub(crate) fn stopping() -> &'static std::sync::atomic::AtomicBool { &LIFECYCLE.stopping }
+/// stop() 在途标志: 优雅关闭在 running_slot 锁外进行(最长约 2.3s), 生命周期锁拦不住
+/// 并发 start —— 旧 listener 未释放时 start 会顺延绑到下一个端口(地址/二维码漂移失效)。
+/// start 在拿到同一把生命周期锁后等待此标志清除再绑定。
+/// 已有一个 stop 在优雅关闭中: 第二个 stop 不能把 stopping 提前清掉。
+pub(crate) fn stop_in_flight() -> &'static std::sync::atomic::AtomicBool { &LIFECYCLE.stop_in_flight }
 
 /// 端口偏好持久化文件(与目录偏好同目录; Android 放 app 专属目录)
 pub(crate) fn port_pref_file() -> PathBuf {
@@ -102,7 +123,7 @@ pub(crate) fn port_pref_file() -> PathBuf {
 }
 
 pub fn last_preferred_port() -> Option<u16> {
-    match LAST_PREFERRED_PORT.load(Ordering::Relaxed) {
+    match LIFECYCLE.last_preferred_port.load(Ordering::Relaxed) {
         // 进程内未指定过 → 回放磁盘偏好: 重启应用后端口不漂移回默认,
         // 用户早先复制给手机的地址/二维码保持有效
         0 => std::fs::read_to_string(port_pref_file())
@@ -121,17 +142,17 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
     // 拿到锁后复查一次 —— 关闭"检查通过后 stop 才开始"的残余空档, 地址不再漂移
     let _guard = loop {
         let stop_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
-        while STOPPING.load(Ordering::SeqCst) && std::time::Instant::now() < stop_deadline {
+        while stopping().load(Ordering::SeqCst) && std::time::Instant::now() < stop_deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let g = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
-        if !STOPPING.load(Ordering::SeqCst) {
+        if !stopping().load(Ordering::SeqCst) {
             break g;
         }
         drop(g); // stop 正持锁做 take/shutdown, 让路后重来
     };
     if let Some(p) = preferred {
-        LAST_PREFERRED_PORT.store(p, Ordering::Relaxed);
+        LIFECYCLE.last_preferred_port.store(p, Ordering::Relaxed);
         // 磁盘偏好延迟到**实际绑定成功**后落盘(见 picked 之后): 全端口占用启动失败时,
         // 不能把死端口写进偏好文件, 否则下次自启先撞一次死端口再顺延
     }
@@ -159,9 +180,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 .is_empty()
             {
                 clean_incomplete_uploads(&share);
-                // 崩溃恢复自检(P5): 上次非正常退出时提示用户可能有残留文件
-                if !LAST_EXIT_CLEAN.load(Ordering::SeqCst) && LAST_EXIT_CLEAN.compare_exchange(false, false, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-                    // 首次检查: 标记 false = 上次非正常退出
+                // 崩溃恢复自检(P5): 运行标记残留 = 上次未正常退出(崩溃/被杀/断电)
+                if running_mark_file().exists() {
                     push_log_warn(
                         "上次可能未正常退出，部分上传临时文件已自动清理；如有异常请检查共享目录".into(),
                     );
@@ -220,7 +240,7 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             }
         };
 
-        PORT.store(port, Ordering::Relaxed);
+        service_port().store(port, Ordering::Relaxed);
         LAN_ACTIVE.store(want_lan, Ordering::SeqCst);
         if want_lan {
             ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
@@ -233,6 +253,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             // 原子写: 半截端口("16")会让下次启动回放错误端口, 已分享的地址静默失效
             let _ = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes());
         }
+        // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
+        let _ = std::fs::write(running_mark_file(), port.to_string().as_bytes());
         push_log_ok(format!("服务已启动 端口 {port} 目录 {}", share.display()));
         if preferred.is_some() && preferred != Some(port) {
             push_log_warn(format!(
@@ -595,28 +617,31 @@ pub(crate) fn ws_kick() -> &'static broadcast::Sender<()> {
 
 /// 停止服务(踢掉 WS 后等待优雅关闭, 带超时)。
 /// 不等待的话紧接着 start() 会因旧监听端口未释放而顺延到别的端口, 用户刚复制的地址即失效。
-/// stop() 在途标志: 优雅关闭在 running_slot 锁外进行(最长约 2.3s), 生命周期锁拦不住
-/// 并发 start —— 旧 listener 未释放时 start 会顺延绑到下一个端口(地址/二维码漂移失效)。
-/// start 在拿到同一把生命周期锁后等待此标志清除再绑定。
-pub(crate) static STOPPING: AtomicBool = AtomicBool::new(false);
-/// 已有一个 stop 在优雅关闭中: 第二个 stop 不能把 STOPPING 提前清掉
-pub(crate) static STOP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-
 /// start/stop 共用的生命周期锁(取代 start 内部局部 START_GUARD)
 pub(crate) fn lifecycle_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
 }
 
+/// 运行标记: 启动写、干净停服清 —— 进程重启后据此感知"上次未正常退出"。
+/// (原 LAST_EXIT_CLEAN 内存态标志重启即复位, 永远感知不到, 死代码已移除)
+fn running_mark_file() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:".into());
+    #[cfg(not(target_os = "windows"))]
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&home).join(".ccflash-running-mark")
+}
+
 pub fn stop() -> bool {
     // 并发 stop: 第二个直接返回, 绝不把 STOPPING 置回 false —— 否则 start 会在
     // 第一个 stop 仍在关闭时拿到锁启动, 出现"已停止但仍运行/端口漂移"
-    if STOP_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+    if stop_in_flight().swap(true, Ordering::SeqCst) {
         return false;
     }
     // 入口即置位: 必须先于抢生命周期锁 —— 否则 start 在"检查通过后、stop 开始前"
     // 的空档拿到锁直接 bind, 仍会与在途优雅关闭抢端口(地址漂移窗口没关死)
-    STOPPING.store(true, Ordering::SeqCst);
+    stopping().store(true, Ordering::SeqCst);
     // 发现线程停机协作(P1-3): 置位后两线程在下一个检查点退出; STARTED 清零
     // 让下次 start 重新 ensure_discovery 拉起。
     DISCOVERY_CANCEL.store(true, Ordering::SeqCst);
@@ -636,9 +661,10 @@ pub fn stop() -> bool {
                             "停止服务超时：启动清理仍在等待共享目录响应（可能是已断开的网络盘），请稍后重试"
                                 .into(),
                         );
-                        STOPPING.store(false, Ordering::SeqCst);
-    LAST_EXIT_CLEAN.store(true, Ordering::SeqCst);
-                        STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
+                        // 超时返回=服务继续跑: 恢复发现线程的停机标志 —— 否则线程已在 ≤1s
+                        // 检查点退出, 设备列表 30s TTL 后清空且下次 start 不再重拉(静默失效)
+                        DISCOVERY_CANCEL.store(false, Ordering::SeqCst);
+                        stop_in_flight().store(false, Ordering::SeqCst);
                         return false;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -692,13 +718,14 @@ pub fn stop() -> bool {
         // 停服是用户可见的"结束": 把 300ms 合并窗口里的最后一条聊天/文件/
         // 剪贴板记录同步落盘, 避免紧接着退出时丢最后一条。
         flush_persistents();
-        STOPPING.store(false, Ordering::SeqCst);
-        STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
+        let _ = std::fs::remove_file(running_mark_file());   // 干净停服: 清运行标记
+        stopping().store(false, Ordering::SeqCst);
+        stop_in_flight().store(false, Ordering::SeqCst);
         true
     } else {
         flush_persistents();
-        STOPPING.store(false, Ordering::SeqCst);
-        STOP_IN_FLIGHT.store(false, Ordering::SeqCst);
+        stopping().store(false, Ordering::SeqCst);
+        stop_in_flight().store(false, Ordering::SeqCst);
         false
     }
 }
@@ -743,12 +770,24 @@ pub(crate) fn set_open_lan(open: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn status() -> (bool, u16, String) {
+/// 服务状态的唯一快照来源。`running` 只反映 handle 是否仍存在,
+/// `phase` 额外表达优雅停服过程, 供 HTTP/IPC 使用同一口径。
+pub(crate) fn service_snapshot() -> ServiceSnapshot {
     let running = running_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
-    (running, PORT.load(Ordering::Relaxed), lan_ip())
+    ServiceSnapshot::from_state(
+        running,
+        service_port().load(Ordering::Relaxed),
+        lan_ip(),
+        stopping().load(Ordering::SeqCst),
+    )
+}
+
+pub fn status() -> (bool, u16, String) {
+    let snapshot = service_snapshot();
+    (snapshot.running, snapshot.port, snapshot.ip)
 }
 
 /// 托盘/外部打开网页用的地址: 安全模式只监听回环时不能给局域网 IP(必然打不开)。

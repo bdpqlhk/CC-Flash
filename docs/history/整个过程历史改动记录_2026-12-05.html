@@ -144,6 +144,65 @@
 <li><b>说明</b>：tag <code>1e251d9</code> 与发版后 CI 修复 <code>4b21f00</code> 分离；后者只改 CI/依赖补丁/许可证策略，不影响 v1.3.2 产物。仓库为 Private，匿名访问 Release 资产 404 属预期（登录用户与 <code>gh release download</code> 正常）。</li>
 </ul>
 
+
+<h2>十二、UI 细化与安装窗布局修复（2026-12-05 晚）</h2>
+<ul>
+<li><b>安装窗</b>：窗口 560×420 → 640×480，图标 104 → 128pt；背景 1120×840 → 1280×960（144DPI，箭头/吉祥物等比放大、说明文字按新尺寸矢量重绘）；布局坐标按图标中心比例重算（应用 {121,96}、应用程序 {503,96}、帮助文档 {480,372}），避免文字与图标标签重叠。</li>
+<li><b>关键修复</b>：macOS 15 对磁盘映像不再持久化 Finder 视图设置——脚本内设置窗口/图标/背景后关闭，镜像里的 <code>.DS_Store</code> 仍是 6KB 空壳，安装窗会回到默认布局。改为构建期直接用 <code>scripts/vendor</code> 内置的 <code>ds_store</code>/<code>mac_alias</code>（均 MIT）写入 <code>.DS_Store</code>（模板 <code>dmg-assets/ds-store-template</code>，背景别名按当前挂载卷重新生成），并在 <code>verify-dmg.sh</code> 增加 <code>.DS_Store &gt; 8KB</code> 校验；不再依赖 Finder/AppleScript。</li>
+<li><b>桌面消息发送页</b>：设备入口图标替换为用户提供的绿色风车图（原图去白底、保留原像素与配色，不重绘），按钮放大为 30px 高、13.5px 字、17px 图标；输入框内部最右侧新增语音与扫码两个按钮（语音走 Web Speech API，不支持时提示；扫码打开本机二维码），并给 textarea 增加右侧内边距避让文字。</li>
+<li><b>风车图深度优化（12-06，用户反馈模糊）</b>：取证发现三处叠加问题——① 旧去白底用 <code>alpha = 1 - min(R,G,B)/255</code>，该公式仅对黑色剪影成立，绿色图形的浅色像素被整体降为半透明（半透明占非透明像素 49%），深色底上透底发糊；② 52×52 非整数倍缩放链路（1.5x 显示下 25.5px 物理尺寸）；③ 风车瓣间缝隙在 17px 显示下仅 ~0.5px，缩放后缝隙消失、花瓣糊成绿团。修复：从用户原图（78×88 白底）正规抠底——边界洪泛去白（min 通道 ≥227）+ 边缘带用 5×5 邻域内部色反推 alpha 并反预乘真实颜色 + 极浅边缘归零；按实际显示尺寸定制（alpha 腐蚀 1px 加宽瓣缝，形状与配色不动），生成 17px 的 4 倍整数 68px 资产使浏览器缩放落在整数网格。半透明占比 49%→20%；17px 显示模拟旧版瓣缝糊成绿团、新版瓣缝清晰；真实桌面壳 8 倍放大复核一致。资产 2,195 B → 8,987 B。p1 22/22 回归通过，DMG 2,909,102 B。</li>
+<li><b>语音输入两处边界修复（12-06 三遍自测发现）</b>：① 听写过程中用户手动编辑输入框会被 <code>base</code> 快照覆盖丢输入——改为每次写入识别结果前检测编辑并重定起点（尾部追加并入起点、前缀编辑正确重排）；② <code>no-speech</code>/<code>aborted</code>（无语音/手动停止）也弹"语音识别失败"造成操作负担——改为仅权限类错误（not-allowed/service-not-allowed）提示，静默结束不打扰。验证：fake-SR（Playwright 注入模拟识别器驱动真实页面与真实服务）12/12——正常听写追加、尾部编辑保留、前缀编辑重排、两类静默零打扰、权限错误明确提示、二次点击停止、无页面 JS 错误；修复后 p1 22/22、p2 13/13 回归。</li>
+<li><b>12-06 三遍自测 + 瘦身三遍 + 全端体验深查（总控流水线）</b>：<code>npm run selftest</code> 三轮 p1 桌面浏览器（22×3）/ p2 手机+iPad（13×3）/ p3 API 边界（24×3）全过 0 失败；瘦身 Pass1 基线（DMG 2,895,685 B / binary 4,267,952 B）→ Pass2 卷图标重制（候选 29,773 B &gt; 原版 9,606 B，不替换，到地板）→ Pass3 格式对比（UDZO 3,477,947 &gt; UDBZ 2,895,806，维持 UDBZ，到地板）+ 终验 + release 冒烟；UX 八档视口（1280→320）19/19 无溢出、输入栏在视口内、触屏输入 16px。真实桌面壳取证（CGWindowList + System Events 辅助功能点击）：收起侧栏未读红点（深色）、展开数字角标 "10"（未聚焦累积、正确保留）、浅色主题整窗切换（设置页外观段位，控件/文本对比正常）、风车设备入口、320 窄屏无溢出、触屏内嵌按钮热区 32px。修复后终版 DMG 2,895,068 B。</li>
+<li><b>收起侧栏未读</b>：仅“侧栏收起且有未读”场景改为 8px 小红点；展开侧栏仍是数字角标，移动底栏的未读点不变。</li>
+<li><b>安装窗图标清晰度（深查收尾）</b>：对比发现 1024 品牌重渲染的图标比原 icns 更软（拉普拉斯方差 662→143）。定案：保留原 <code>icon.icns</code>；<code>icon.png</code>/128/64/32/ICO 各尺寸从原 icns 解出的 iconset 重新生成，与 .app 图标同源一致；128pt 在安装窗按 1:1 像素显示（无重采样）；<code>.DS_Store</code> 写入时 <code>showIconPreview=False</code>，避免 Finder 走 QuickLook 预览渲染把图标糊掉。</li>
+<li><b>图标边缘终版优化（12-06 复工，用户反馈仍模糊）</b>：取证发现两个测量与路线问题——① <b>拉普拉斯陷阱</b>：对带透明的 PNG 直接转灰度算清晰度，透明像素的垃圾 RGB 会污染数值（logo 母版反预乘后透明区携带彩色数据被"虚高"，原成员透明区均匀被"虚低"），正确口径必须先合成白底；② <b>母版路线否决</b>：白底口径下 <code>ccflash-logo-1024.png</code> 派生成员仅 186，原 icns 成员 722——母版本身更软（其由低分辨率原始素材放大派生，暗色描边已损失），此前"从母版重生成"路线全面回退。终版：以<b>原 icns 成员</b>为画布分档锐化（UnsharpMask，仅 RGB 通道、alpha 不动；256px r1.6/p95、512 r2.2/p85、128 r1.2/p75、64 r0.8/p50、32 r0.5/p40、16 不锐化），全套 9 成员、去 512px 冗余 ic14（NSImage 验证 IconServices 按像素尺寸选成员，不依赖 legacy 配对）。验证链：NSImage(JXA) 渲染 @256 722.7→<b>905.6</b>、@192 441.0→<b>543.1</b>（与成员白底口径逐位一致，方法闭环）；完整重建后安装窗截图同口径 561.4→<b>667.8</b>；4 倍放大对比轮廓更紧、无光晕伪边。icns 114KB→331KB（DMG ≈2.8MB）；Windows ICO/通用 PNG 同源更新，iOS/Android 图标目录未动。</li>
+<li>验证：dev 900/1280 与 393 触屏实测（按钮在输入框内、无溢出、展开/收起角标正确）；release 1.3.2 重建后冒烟；DMG 挂载后窗口 640×508、图标 128、背景/文字/三元素位置截图核对；<code>verify-dmg.sh</code> 通过（含 <code>.DS_Store&gt;8KB</code> 校验、checksum VALID）；图标清晰度在锐化终版重建产物上完成系统渲染器+安装窗截图双重复测。</li>
+</ul>
+
+<h2>十三、架构优化：契约/注册表/事件总线与聊天域拆分（2026-12-06）</h2>
+<ul>
+<li><b>类型化契约</b>：新增服务端 <code>server/contracts.rs</code>（ServiceSnapshot/FrontendConfig/PollIntervals/InfoResponse/ControlStatusResponse/CommandResult，serde camelCase 单一序列化口径）与前端 <code>src/contracts/runtime.js</code> 运行时归一化器；<code>chat.rs</code>/<code>pin.rs</code> 的手写 <code>json!</code> 字面量全部改为类型化结构；<code>runtime.rs</code> 新增 <code>service_snapshot()</code> 唯一快照源，<code>ServicePhase</code>（stopped/running/stopping）补上优雅停服可观测语义。</li>
+<li><b>模块注册表/视图路由/生命周期</b>：<code>src/modules/</code>（视图 id、旧入口别名、环境可用性单点登记，重复与别名冲突启动期抛错）、<code>src/app/useViewRouter.js</code>（setView 语义单源化）、<code>src/app/createLifecycle.js</code>（监听器/定时器统一登记、卸载逆序清理）。</li>
+<li><b>WS 事件总线（App.vue 集线器改造第一步）</b>：新增 <code>src/ws-bus.js</code> 注册制分发，<code>ws.onmessage</code> 的 7 分支 if-else 链（App.vue 原 4831-4873）收缩为 3 行 emit + 10 个 <code>wsBus.on()</code> 注册处理器（含 <code>ws:open</code> 重连补拉），逐分支语义等价、注释原样保留；单处理器异常互不阻断，错误经 onError 落 <code>app:ws-bus</code> 诊断。</li>
+<li><b>弹层注册表（双登记合一）</b>：新增 <code>src/app/layers.js</code>，Esc 顺序表（22 层）与 chatCovered 遮挡判定（19 项并列）合并为同一张表；coversChat 支持函数型（文件面板窄/宽语义动态判定），漏登记默认按"遮住"处理；Esc 顺序与旧实现逐分支等价。</li>
+<li><b>契约防漂移测试</b>：新增 <code>src/contracts-sync.test.js</code>——解析 contracts.rs 字段与测试内快照清单强相等（字段增删即红，强制有意识的契约变更+前端核对），断言 runtime.js 覆盖 ServiceSnapshot/CommandResult 全字段、ServicePhase 枚举与 PHASES 白名单一致。</li>
+<li><b>过程中自纠的作用域缺陷</b>：layerRegistry 初版放在 onMounted 回调内，chatCovered（setup 作用域）引用不到且 <code>close: closeIntro</code> 等直接引用在构造期撞 const TDZ（页面空白、错误边界捕获 <code>Cannot access 'closeIntro' before initialization</code>）——注册表移至 setup 作用域、7 个直接引用 closer 统一包箭头延迟求值。教训：移动构造期求值的表必须区分"闭包引用（可后置）"与"直接引用（必须在定义后）"；vite 构建不报这类错误，靠真机错误边界文本定位。</li>
+<li><b>聊天域拆分（B1，读/写分离）</b>：读侧新增 <code>src/app/useSeenWatermark.js</code>（unread 计数/setSeenToLatest/markChatSeen/fmtUnread 单源；弹层遮挡/页面隐藏/失焦/上翻四重守卫；visibility/hasFocus 参数注入可单测）；写侧新增 <code>src/app/useChat.js</code>（loadChat 110 行逐字迁入——断线恢复消费/清空水位过滤/签名去重/滚动跟随、clearChatDisplay、chat:new·changed 事件注册、在途互斥与失败 2s 补拉）。跨域处理：sessionEpoch/断网恢复标志是 App.vue 可变 let，用 getter 对注入规避闭包捕获；chatMsgs/chatCount/clearedTs 三个消息 ref 回归 App.vue 所有、以可写引用注入（与 fileEvents 同模式），打破"水位需要消息数组、装载需要水位函数"的循环依赖。App.vue 7,160→7,039 行，聊天读/写两侧首次分离。过程中自纠两处 TDZ 接线：useViewRouter 装配（627 行）构造期引用 markChatSeen 改延迟箭头；水位与装载的循环依赖如上化解。dev 运行时探针验证挂载与"API 来信→WS→装载→气泡"端到端链路。</li>
+<li><b>文件列表读侧拆分（B2）</b>：新增 <code>src/app/useFiles.js</code>——loadFiles 全逻辑逐字迁入（800ms 合并节流/手动刷新转圈/签名去重/远端文件→时间线卡片派生含 1.5s 自传复核/删除同步含截断规则/分页回收/选中清理/失败 2s 补拉）+ <code>resetFileBaseline()</code> 会话重置钩子。上传队列（uploads/XHR 工作流，与分享票据/配对暂停/唤醒锁深度耦合）仍归 App.vue，如实标注为 B2 残留。App.vue 7,039→<b>6,923 行</b>（自 A 组起累计 -1,237 行）。验证：直传 200 → files:changed → 列表出现该文件端到端探针通过。</li>
+<li><b>端能力命名表（B4）</b>：新增 <code>src/capabilities.js</code>——<code>deriveCapabilities()</code> 把环境判别布尔命名成能力语义（clipboardSync/desktopPlugins/discovery/desktopShell/qrPetWindow），功能代码查表不散写复合布尔；调研实况修正了路线预期：主复合式（isDesktop &amp;&amp; !isQrPetWindow）仅 5 处，其余 200+ 是单变量、语义随上下文变化不能机械替换——按增量策略只迁剪贴板同步簇 2 处复合门控，其余保留。+5 单测。</li>
+<li><b>服务端生命周期聚合（B3 批次一+二，完成）</b>：批次一收拢 <code>runtime.rs</code> 的 <code>STOPPING</code>/<code>STOP_IN_FLIGHT</code>/<code>LAST_PREFERRED_PORT</code> 为单点 <code>LifecycleState</code>（访问走访问器，diagnostics/transfer 6 处改名）；批次二把原 <code>ws.rs</code> 的 <code>PORT</code> 收拢为 <code>service_port()</code> 访问器（runtime 写 + discovery 5 读 + 服务快照统一口径）。<code>PEER_CONN</code> 为函数内自持单点、<code>running_slot</code> 已是访问器形态，维持原状。调用面与存储解耦的设计要点：访问器函数让后续换 <code>Arc&lt;ServerState&gt;</code> 注入时只动 runtime.rs 内部。过程中自纠两处重构事故：① 整体替换 <code>PORT.load(</code> 时词尾匹配误伤 <code>DISCOVERY_ACTIVE_PORT</code>（连续两轮连锁吞名，E0425 定位后精确回修）；② 删除 static 定义遗留孤儿文档注释（clippy "empty line after doc comment" 拦截），语义上移挂到访问器。</li>
+<li>验证：<code>node --test</code> <b>85/85</b>（+28：ws-bus 5、layers 8、contracts-sync 4、seen-watermark 6、capabilities 5）、cargo test <b>103 过/1 忽略</b>、clippy 0、<code>npm run build</code> 通过；总控流水线三轮 p1/p2/p3 <b>0 失败</b>、八档 UX <b>19/19</b>、瘦身三遍到地板（UDZO 3,502,866 &gt; UDBZ 2,924,434 维持 UDBZ；卷图标候选更大不替换）、release 冒烟通过，终版 DMG <b>2,924,434 B</b>。</li><li><b>补充（十五节）</b>：凭证通道定型——环境变量优先 + 本机凭证文件 <code>~/.ccflash-xfyun.json</code>（桌面 App 由 Finder 启动不继承 shell 环境，文件为主通道，权限 600，测试进程隔离临时目录）。<b>首接实测</b>：用户提供的 APIKey 被讯飞判 <code>HMAC signature cannot be verified: apikey not found</code>——Rust 代理与 Python 官方参考实现对照实验结果一致，证明实现正确、凭证侧问题（key 逐字核对或重置，确认应用 9bb81755 已开通语音听写流式版）。鉴权失败体验兜底已加：自动标记凭证无效并回落 Web Speech。另自纠 rustls 无 provider 的 panic（abort 杀死整进程，崩溃报告 181306.ips 定位）：显式启用 ring provider 并 install_default。</li>
+<li><b>遗留（已勘察留计划）</b>：上传队列抽取——切割线/耦合面（401 暂停→配对恢复、进度→唤醒锁、完成→票据预取、pet 窗拖入独立可先抽）/两半策略已写入项目记忆，下一批次可直接执行。</li>
+</ul>
+
+<h2>十六、六路并行全量深度检查与修复（2026-12-06）</h2>
+<ul>
+<li><b>方法</b>：六个独立上下文审查代理分片全读（服务端 15 模块全文/App.vue 7,000 行/13+ composables/跨层一致性/平台配置），关键发现多路交叉确认+本人亲验；非仅本次改动，而是全量全端。</li>
+<li><b>P0×2（均涉语音，已修）</b>：① <code>resetSessionState</code> 残留悬空引用 <code>loadingFiles</code>（composable 拆分迁移遗漏）→ 移动 App 停止/重启服务三路径必抛 ReferenceError 且 mobileControlBusy 永久卡死。修复：useFiles 导出 resetFilesInflight()（互斥标志+节流定时器一并复位）；onUnmounted 的 filesThrottleTimer 悬空同步清除。② 语音结果契约断裂——服务端原样转发讯飞大模型版帧（msg_type/data.cn.st.rt）而前端按旧听写格式解析（m.type/m.text）→ 转写永不回填。修复：useXfyunVoice 重写，按大模型版帧结构解析，type 0 句确定/type 1 中间，committed+interim 组装回填。</li>
+<li><b>P1×5（已修）</b>：语音 WS 四层防护（并发闸限 2/单来源槽位/64KiB 限幅/停服 kick+30s 空闲看门狗——对齐 /ws 既有防护，此前无闸可被占满全服务连接）；讯飞 Ping 显式回 Pong（tokio-tungstenite 不自动回，不回则网关静默关闭——代理链路静默的另一半根因）；useXfyunVoice 走 apiBase+voiceWsUrl（壳内 origin 非服务端口，此前壳内整链坏死）；听写状态机（starting 互斥/CONNECTING 期取消/握手失败释放麦克风并提示）；discovery v6 收包线程补 CANCEL 检查（停服泄漏线程+socket）。</li>
+<li><b>P2×8（已修）</b>：chat_delete 序列化移出锁；flush_persistents 补 file-events/clip 落盘序号协调（停服窗口回退）；stop 超时路径恢复 DISCOVERY_CANCEL（设备发现静默失效自愈）；detectFileQr 令牌先于早返回；移除 knownFileNames 死代码；Cargo 注释协议纠正；语音错误提示可操作化（麦克风权限→系统设置路径）；CI 测试 glob 修正（src/*.test.js + src/app/*.test.js 显式列出——此前子目录测试 CI 静默不跑，正是两个 P0 入库的盲区）。</li>
+<li><b>核对通过面（六路一致）</b>：服务端路径安全三道防线无绕过、上传原子性/背压/看门狗完整、票据一次性+代际作废、PIN 恒时比较+双层退避、UDP 解析无越界、聊天持久化序号协议、WS 事件枚举两侧零漂移、契约三方快照对齐、Android RECORD_AUDIO→wry 自动权限链、模板 551 标识符零缺失、v-html 全转义。</li>
+<li><b>延后项（设计级，已记录）</b>：TOFU fe80→IPv4 迁移口子收紧（需迁移确认协议设计，直接收紧会破坏双栈设备合法迁移）、IPv6 /64 聚合限流语义、CGNAT 网段扫描、restore_cached_devices 重设计（TTL 与离线标记互斥需独立下发通道）、崩溃自检持久化标记、上传队列抽取、能力表全量迁移。</li>
+<li>验证：cargo test <b>104 过</b>（含真转写回归）/clippy <b>0</b>/node <b>85/85</b>/build ✓；总控流水线三轮 p1/p2/p3 <b>0 失败</b>、八档 UX <b>19/19</b>、瘦身三遍到地板。</li>
+</ul>
+
+<h2>十五、讯飞语音听写接入（2026-12-06，待凭证激活）</h2>
+<ul>
+<li><b>架构（服务端代理）</b>：浏览器采集 16k/16bit/单声道 PCM（AudioContext 重采样 + ScriptProcessor，Int16 二进制帧上行）→ 本机服务新增 <code>/api/voice/iat</code> WebSocket（<code>server/voice.rs</code>：hmac-sha256 签名握手——host/date/GET 行签名字符串、严格 RFC3986 百分号编码、首帧 status:0 携带 common/business、逐帧 status:1 转发、结果 ws/cw 拼句回流、data.status==2 或 60s 上限收尾、双向断开处理）→ 讯飞 <code>wss://iat-api.xfyun.cn/v2/iat</code>。前端 <code>src/app/useXfyunVoice.js</code>：getUserMedia 采集、流式结果实时回填输入框（保留听写前内容只替换本次尾段）、错误分档提示（权限/服务错误/静默收尾）。<b>凭证只存服务端环境变量（XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET），绝不进前端分发物</b>；未配置时 /api/voice/status 返回 configured=false，语音按钮自动回落现有 Web Speech（回落路径已探针验证：xfyunOk=false 正确回落并启动听写）。</li>
+<li><b>壳权限补齐</b>：macOS Info.plist 补 NSMicrophoneUsageDescription（无声明系统直接拦麦克风采集）；Android 清单补 RECORD_AUDIO。真实意义：WKWebView 不提供 Web Speech API，此前桌面壳内语音输入实际不可用——讯飞接入是壳内语音真正可用的前提。</li>
+<li><b>依赖与体积</b>：新增 hmac 0.12/sha2 0.10/base64 0.22/httpdate 1（签名链）+ tokio-tungstenite 升为主依赖并启用 rustls-tls-webpki-roots（wss 出站必须 TLS；rustls 免系统 openssl、Linux CI 友好）。binary 4,267,952 → 4,683,184 B（+415KB TLS 栈），DMG 3,230,637 B。dev-dependencies 里重复的 tokio-tungstenite 声明已清理（复用主依赖）。</li>
+<li><b>过程中自纠</b>：let-else 缺分号；httpdate API 名（fmt_http_date）；connect_xfyun 内 move 后借用（先取 had_audio）；axum WebSocket 用 split() 非 split_mut；axum 0.7 Text 收 String 的 8 处多余 .into()；Cargo futures-util 重复声明。另有两次脚本断言失败未写盘（step 4 误删函数头/step 5 断言错文件），靠逐文件状态核实纠正——教训：多次相似 sed 手术前先落盘小步验证。</li>
+<li>验证：cargo check/clippy 0、cargo test <b>103 过/1 忽略</b>、node <b>85/85</b>、npm run build ✓；未配置回落探针通过；总控流水线三轮 p1/p2/p3 <b>0 失败</b>、八档 UX <b>19/19</b>，终版 DMG <b>3,230,637 B</b>。<b>待人工</b>：填入讯飞三凭证（环境变量）→ 真机点语音按钮实测转写（wss 连通→出字→60s 收尾续开）。</li>
+</ul>
+
+<h2>十四、扫码入口裁剪与图中二维码识别（2026-12-06）</h2>
+<ul>
+<li><b>扫码入口裁剪</b>：输入框内右侧扫码入口改为仅手机浏览器显示（<code>!isDesktop &amp;&amp; touchOnly</code>，无壳触屏设备）；桌面壳/手机 App/桌面浏览器不再显示。图标从"二维码方块"换为通用扫描框（四角框+中线）——原图标语义像二维码本身而非"扫码"动作。</li>
+<li><b>识别图中二维码（新功能）</b>：桌面端文件卡片右键菜单与手机 App 长按操作面板，对图片文件（png/jpg/webp/gif/bmp）后台识别二维码——命中才显示"识别图中二维码"菜单项（"定位文件"之后/移动面板"分享"之后），点击提取内容复制并提示"二维码内容已复制"；未命中/非图片不显示。竞态令牌防菜单快速开关/换文件时慢解码覆盖新菜单。仅桌面壳与手机 App 触发（浏览器端不下载不解码）；下载复用预览同源的票据/Pin 链路。</li>
+<li><b>解码实现</b>：新增依赖 <code>jsqr 1.4.0</code>（MIT，已登记第三方许可）——<code>src/app/qrDecode.js</code> 动态 import 按需加载（独立 chunk 130KB 不进主包，浏览器端零加载）；解码前超大图等比缩到 1200px；失败一律返回 null 由调用方决定菜单项显隐。主包增量仅 ~18KB 胶水。</li>
+<li>验证：<code>node --test</code> <b>85/85</b>、<code>npm run build</code> ✓、cargo test <b>103 过/1 忽略</b>、clippy 0；探针实测——桌面浏览器扫码入口 0/语音 1、手机浏览器扫码入口 1 且图标为扫描框、jsQR 真解码从测试二维码图提取 <code>https://…</code> 数据、坏图返回 null、扩展名门控正确；总控流水线三轮 p1/p2/p3 <b>0 失败</b>、八档 UX <b>19/19</b>，终版 DMG <b>3,014,351 B</b>（+90KB 为 jsQR 按需 chunk）。<b>待人工单次核验</b>：真壳内右键图片卡片 →"识别图中二维码"菜单项出现 → 点击复制（桌面右键菜单无法无头触发，自动化已覆盖解码/门控/复制工具链全部环节）。</li>
+</ul>
+
 <h2>九、剩余风险 / 未验证</h2>
 <ul>
 <li>iOS / Android 真机未验证（本轮改动均为等价重构 + 测试加强，但按六端标准真机仍需回归：输入框字号、键盘、弱网、前后台）。</li>

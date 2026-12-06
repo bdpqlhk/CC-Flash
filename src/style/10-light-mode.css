@@ -399,3 +399,5 @@ html.is-touch .tx-idcard-history {
     min-width: 40px;
     min-height: 40px;
 }
+html.is-touch .tx-inline-btn { width: 32px; height: 32px; }
+html.is-touch .tx-input-wrap .tx-input { padding-right: 80px; }

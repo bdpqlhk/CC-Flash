@@ -1,0 +1,2230 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CC Flash · 共享桌面功能设计方案 v2</title>
+  <style>
+    :root {
+      --bg: #070d0b;
+      --bg-2: #0b1411;
+      --panel: #101b17;
+      --panel-2: #14231d;
+      --panel-3: #192b24;
+      --paper: #edf3ee;
+      --text: #e7eee9;
+      --muted: #9dacA3;
+      --faint: #728279;
+      --line: rgba(221, 240, 228, .13);
+      --line-strong: rgba(221, 240, 228, .25);
+      --mint: #9fe3c0;
+      --mint-strong: #46d79d;
+      --mint-bg: rgba(101, 224, 169, .1);
+      --amber: #f2b441;
+      --amber-2: #b96d18;
+      --amber-bg: rgba(242, 180, 65, .1);
+      --coral: #ff756c;
+      --coral-bg: rgba(255, 117, 108, .1);
+      --blue: #7fb0ff;
+      --blue-bg: rgba(127, 176, 255, .1);
+      --shadow: 0 24px 80px rgba(0, 0, 0, .32);
+      --radius: 18px;
+      --radius-sm: 12px;
+      --mono: "Silkscreen", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: "Cubic 11", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --content: 1280px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 8% 2%, rgba(70, 215, 157, .08), transparent 28rem),
+        radial-gradient(circle at 96% 18%, rgba(242, 180, 65, .07), transparent 30rem),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    a { color: var(--mint); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    a:hover { text-decoration-thickness: 2px; }
+    code, .mono { overflow-wrap: anywhere; }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    :focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+    ::selection { color: #06100b; background: var(--mint); }
+
+    .skip-link {
+      position: fixed; left: 16px; top: -60px; z-index: 100;
+      padding: 10px 14px; background: var(--amber); color: #151008; border-radius: 8px;
+      font-weight: 700; text-decoration: none;
+    }
+    .skip-link:focus { top: 16px; }
+
+    .site-head {
+      position: sticky; top: 0; z-index: 30;
+      border-bottom: 1px solid var(--line);
+      background: rgba(7, 13, 11, .88);
+      backdrop-filter: blur(18px) saturate(130%);
+    }
+    .head-inner {
+      width: min(var(--content), calc(100% - 40px));
+      height: 66px; margin: 0 auto;
+      display: flex; align-items: center; gap: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; min-width: 0; color: var(--text); text-decoration: none; }
+    .brand-mark {
+      width: 34px; height: 34px; border-radius: 50%;
+      display: grid; place-items: center; position: relative; flex: 0 0 auto;
+      border: 2px solid var(--coral);
+    }
+    .brand-mark::before {
+      content: "CC"; display: grid; place-items: center;
+      width: 25px; height: 25px; border-radius: 50%;
+      background: #07c160; color: #052514;
+      font: 800 11px/1 var(--mono); letter-spacing: -.8px;
+    }
+    .brand-mark::after {
+      content: ""; position: absolute; width: 5px; height: 5px; right: 0; top: 1px;
+      border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 3px var(--bg);
+    }
+    .brand-text { font-weight: 750; letter-spacing: -.02em; white-space: nowrap; }
+    .brand-text small {
+      display: block; color: var(--muted); font: 600 12px/1.2 var(--mono);
+      letter-spacing: .11em; text-transform: uppercase; white-space: nowrap;
+    }
+    .head-status {
+      margin-left: auto; display: flex; align-items: center; gap: 16px;
+      color: var(--muted); font: 600 12px/1.3 var(--mono); letter-spacing: .04em;
+    }
+    .status-dot { display: inline-flex; align-items: center; gap: 7px; color: var(--mint); }
+    .status-dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px rgba(159, 227, 192, .1); }
+    .toc {
+      display: flex; align-items: center; gap: 2px; min-width: 0;
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .toc::-webkit-scrollbar { display: none; }
+    .toc a {
+      flex: 0 0 auto; padding: 8px 10px; border-radius: 8px;
+      color: var(--muted); font-size: 13px; text-decoration: none;
+    }
+    .toc a:hover { color: var(--text); background: rgba(255,255,255,.04); }
+    .toc a.active { color: var(--amber); background: var(--amber-bg); }
+
+    .hero {
+      width: min(var(--content), calc(100% - 40px));
+      margin: 0 auto; padding: clamp(70px, 9vw, 132px) 0 88px;
+      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(340px, .8fr);
+      gap: clamp(42px, 7vw, 96px); align-items: center;
+    }
+    .eyebrow, .kicker {
+      color: var(--mint); font: 700 12px/1.4 var(--mono);
+      letter-spacing: .13em; text-transform: uppercase;
+    }
+    .eyebrow { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; }
+    .eyebrow::before { content: ""; width: 34px; height: 1px; background: var(--mint); }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 {
+      margin-bottom: 26px; font-size: clamp(48px, 7vw, 94px);
+      line-height: .98; letter-spacing: -.065em; font-weight: 760;
+      text-wrap: balance;
+    }
+    h1 span { color: var(--amber); }
+    .hero-lead {
+      max-width: 740px; margin-bottom: 26px; color: #cbd5ce;
+      font-size: clamp(17px, 2vw, 21px); line-height: 1.75; text-wrap: pretty;
+    }
+    .hero-meta { display: flex; flex-wrap: wrap; gap: 10px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 7px; min-height: 32px;
+      padding: 6px 10px; border: 1px solid var(--line);
+      border-radius: 999px; color: var(--muted); background: rgba(255,255,255,.02);
+      font: 600 12px/1.35 var(--mono); letter-spacing: .025em;
+    }
+    .chip strong { color: var(--text); font-weight: 700; }
+    .chip.mint { color: var(--mint); border-color: rgba(159, 227, 192, .28); }
+    .chip.amber { color: #ffd88f; border-color: rgba(242, 180, 65, .28); }
+
+    .decision-board {
+      position: relative; padding: 24px; border: 1px solid var(--line-strong);
+      border-radius: 24px; background:
+        linear-gradient(145deg, rgba(255,255,255,.055), transparent 42%),
+        var(--panel);
+      box-shadow: var(--shadow); overflow: hidden;
+    }
+    .decision-board::before {
+      content: ""; position: absolute; inset: 0;
+      background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+      background-size: 32px 32px; opacity: .18; pointer-events: none;
+      mask-image: linear-gradient(to bottom, black, transparent 76%);
+    }
+    .board-top { position: relative; display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 30px; }
+    .board-top span { color: var(--muted); font: 700 12px/1.4 var(--mono); letter-spacing: .09em; }
+    .board-top b { color: var(--amber); font: 700 12px/1.4 var(--mono); }
+    .decision {
+      position: relative; padding-bottom: 24px; border-bottom: 1px solid var(--line);
+    }
+    .decision strong {
+      display: block; margin-bottom: 8px; font-size: clamp(23px, 3vw, 35px);
+      line-height: 1.2; letter-spacing: -.035em;
+    }
+    .decision p { margin-bottom: 0; color: var(--muted); font-size: 14px; }
+    .pipeline { position: relative; display: grid; gap: 10px; margin-top: 22px; }
+    .pipe-row {
+      display: grid; grid-template-columns: 84px minmax(0,1fr) 28px; gap: 11px; align-items: center;
+    }
+    .pipe-row label { color: var(--muted); font: 650 12px/1.4 var(--mono); }
+    .pipe-bar { height: 9px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,.055); }
+    .pipe-bar i { display: block; height: 100%; border-radius: inherit; }
+    .pipe-row:nth-child(1) .pipe-bar i { width: 92%; background: var(--mint); }
+    .pipe-row:nth-child(2) .pipe-bar i { width: 78%; background: var(--amber); }
+    .pipe-row:nth-child(3) .pipe-bar i { width: 66%; background: var(--blue); }
+    .pipe-row em { color: var(--text); font: 600 12px/1 var(--mono); font-style: normal; text-align: right; }
+    .board-note {
+      position: relative; margin-top: 22px; padding: 12px 13px;
+      border-left: 2px solid var(--amber); background: var(--amber-bg);
+      color: #decba4; font-size: 12px; line-height: 1.6;
+    }
+
+    main { width: min(var(--content), calc(100% - 40px)); margin: 0 auto; }
+    section { padding: 86px 0; border-top: 1px solid var(--line); scroll-margin-top: 92px; }
+    .section-head {
+      display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, .65fr);
+      gap: 50px; align-items: end; margin-bottom: 38px;
+    }
+    .section-no {
+      margin-bottom: 12px; color: var(--amber); font: 700 12px/1.4 var(--mono);
+      letter-spacing: .12em;
+    }
+    h2 {
+      margin-bottom: 12px; font-size: clamp(34px, 4.6vw, 58px);
+      line-height: 1.07; letter-spacing: -.045em; font-weight: 740; text-wrap: balance;
+    }
+    .section-summary { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.8; }
+    h3 { margin-bottom: 10px; font-size: 20px; line-height: 1.32; letter-spacing: -.02em; }
+    h4 { margin: 0 0 8px; font-size: 14px; line-height: 1.4; }
+    p { color: #c8d1ca; }
+    .muted { color: var(--muted); }
+    .small { font-size: 13px; }
+    .mono { font-family: var(--mono); }
+
+    .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+    .metric {
+      min-height: 150px; padding: 22px; background: rgba(255,255,255,.018);
+      border-right: 1px solid var(--line);
+    }
+    .metric:last-child { border-right: 0; }
+    .metric strong { display: block; color: var(--paper); font-size: 28px; line-height: 1.1; letter-spacing: -.04em; }
+    .metric span { display: block; margin-top: 8px; color: var(--mint); font: 650 12px/1.4 var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+    .metric p { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+
+    .scope-strip {
+      margin-top: 22px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1px;
+      border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+      background: var(--line);
+    }
+    .scope-item { padding: 20px 22px; background: var(--panel); }
+    .scope-item b { display: block; margin-bottom: 5px; font-size: 14px; }
+    .scope-item p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    .scope-item.no b { color: var(--coral); }
+    .scope-item.yes b { color: var(--mint); }
+    .scope-item.next b { color: var(--amber); }
+
+    .source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .source-card {
+      display: flex; flex-direction: column; min-width: 0; min-height: 510px; padding: 22px;
+      border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+    }
+    .source-top { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+    .source-icon {
+      width: 42px; height: 42px; flex: 0 0 auto; border-radius: 11px;
+      display: grid; place-items: center; background: var(--mint-bg); color: var(--mint);
+      font: 750 12px/1 var(--mono);
+    }
+    .source-card:nth-child(2) .source-icon { background: var(--amber-bg); color: var(--amber); }
+    .source-card:nth-child(3) .source-icon { background: var(--blue-bg); color: var(--blue); }
+    .source-title { margin: 0 0 3px; font-size: 20px; line-height: 1.32; }
+    .source-sub { color: var(--muted); font: 600 12px/1.45 var(--mono); }
+    .source-card > p { color: var(--muted); font-size: 13px; }
+    .finding-list { display: grid; gap: 12px; margin: 6px 0 22px; padding: 0; list-style: none; }
+    .finding-list li { position: relative; padding-left: 16px; color: #c7d1ca; font-size: 12.5px; line-height: 1.65; }
+    .finding-list li::before { content: ""; position: absolute; left: 0; top: .66em; width: 5px; height: 5px; border-radius: 50%; background: var(--mint); }
+    .source-card:nth-child(2) .finding-list li::before { background: var(--amber); }
+    .source-card:nth-child(3) .finding-list li::before { background: var(--blue); }
+    .source-card .card-foot { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+    .license { padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font: 650 12px/1.2 var(--mono); }
+    .source-card .card-foot a { font: 650 12px/1.3 var(--mono); text-decoration: none; }
+    .quote-line { margin: 0 0 18px; padding: 12px 13px; border: 1px solid rgba(242,180,65,.20); background: var(--amber-bg); color: #d8ccb6; font-size: 12px; line-height: 1.65; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; background: var(--panel); }
+    table { width: 100%; border-collapse: collapse; min-width: 780px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+    th, td { padding: 15px 16px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); background: rgba(255,255,255,.025); font: 650 12px/1.45 var(--mono); letter-spacing: .035em; }
+    td { color: #c8d1ca; font-size: 12.5px; line-height: 1.6; }
+    tr:last-child td { border-bottom: 0; }
+    td strong { color: var(--text); }
+    .tag { display: inline-block; padding: 3px 6px; border-radius: 5px; font: 700 12px/1.2 var(--mono); white-space: nowrap; }
+    .tag.good { color: var(--mint); background: var(--mint-bg); }
+    .tag.warn { color: var(--amber); background: var(--amber-bg); }
+    .tag.bad { color: var(--coral); background: var(--coral-bg); }
+    .tag.neutral { color: var(--muted); background: rgba(255,255,255,.04); }
+
+    .baseline-grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: 18px; }
+    .stack-card, .gap-card {
+      border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden;
+    }
+    .card-head { padding: 20px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .card-head h3 { margin: 0; }
+    .card-head span { color: var(--muted); font: 650 12px/1.3 var(--mono); }
+    .stack-lines { padding: 14px 18px 18px; display: grid; gap: 9px; }
+    .stack-line {
+      display: grid; grid-template-columns: 110px minmax(0,1fr) auto; gap: 12px; align-items: center;
+      padding: 12px 13px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.018);
+    }
+    .stack-line code { color: var(--amber); font: 650 12px/1.4 var(--mono); }
+    .stack-line b { font-size: 12.5px; font-weight: 650; }
+    .stack-line small { color: var(--muted); font-size: 12px; }
+    .stack-line i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+    .gap-list { display: grid; padding: 8px 20px 18px; }
+    .gap-item { display: grid; grid-template-columns: 32px minmax(0,1fr) auto; gap: 12px; padding: 13px 2px; border-bottom: 1px solid var(--line); }
+    .gap-item:last-child { border-bottom: 0; }
+    .gap-no { color: var(--faint); font: 650 12px/1.6 var(--mono); }
+    .gap-item b { display: block; margin-bottom: 2px; font-size: 13px; }
+    .gap-item p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .priority { align-self: start; padding: 3px 6px; border-radius: 5px; font: 700 12px/1.2 var(--mono); }
+    .priority.p0 { color: var(--coral); background: var(--coral-bg); }
+    .priority.p1 { color: var(--amber); background: var(--amber-bg); }
+    .priority.p2 { color: var(--muted); background: rgba(255,255,255,.04); }
+
+    .arch-card {
+      border: 1px solid var(--line); border-radius: 22px; overflow: hidden;
+      background: linear-gradient(180deg, rgba(255,255,255,.025), transparent 45%), var(--panel);
+    }
+    .arch-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 24px;
+      padding: 22px 24px; border-bottom: 1px solid var(--line);
+    }
+    .arch-head h3 { margin-bottom: 4px; }
+    .arch-head p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    .arch-badge { padding: 8px 10px; border-radius: 7px; background: var(--mint-bg); border: 1px solid rgba(159,227,192,.25); color: var(--mint); font: 700 12px/1.2 var(--mono); white-space: nowrap; }
+    .diagram { padding: 18px; background: #08110e; }
+    .diagram svg { width: 100%; height: auto; display: block; }
+    .svg-label { font-family: var(--sans); }
+    .svg-mono { font-family: var(--mono); }
+    .diagram-caption { padding: 13px 20px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+
+    .decision-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 20px; }
+    .decision-card { padding: 19px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+    .decision-card .num { color: var(--amber); font: 700 12px/1.4 var(--mono); letter-spacing: .08em; }
+    .decision-card h4 { margin-top: 12px; font-size: 16px; }
+    .decision-card p { margin-bottom: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+    .layer-rail { display: grid; gap: 12px; margin-top: 24px; }
+    .layer {
+      display: grid; grid-template-columns: 85px minmax(0,1fr) minmax(260px,.78fr);
+      gap: 18px; align-items: start; padding: 21px;
+      border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel);
+    }
+    .layer-no { color: var(--amber); font: 700 12px/1.4 var(--mono); }
+    .layer h3 { margin-bottom: 5px; font-size: 20px; }
+    .layer p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    .layer-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .layer-tags span { padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; color: #bfcac2; font: 600 12px/1.2 var(--mono); }
+
+    .transport-board {
+      display: grid; gap: 14px; padding: 20px;
+      border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+    }
+    .transport-band {
+      display: grid; grid-template-columns: 158px minmax(0,1fr); gap: 16px; align-items: stretch;
+    }
+    .transport-band-label {
+      padding: 16px; border: 1px solid var(--line); border-radius: 10px;
+      background: rgba(255,255,255,.018);
+    }
+    .transport-band-label span { display: block; color: var(--amber); font: 700 12px/1.3 var(--mono); }
+    .transport-band-label b { display: block; margin-top: 8px; font-size: 14px; }
+    .transport-nodes { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+    .transport-node {
+      min-height: 112px; padding: 15px; border: 1px solid var(--line); border-radius: 10px;
+      background: #0d1713;
+    }
+    .transport-node.good { border-color: rgba(159,227,192,.3); background: var(--mint-bg); }
+    .transport-node.warm { border-color: rgba(242,180,65,.34); background: var(--amber-bg); }
+    .transport-node span { color: var(--muted); font: 700 12px/1.2 var(--mono); }
+    .transport-node b { display: block; margin: 10px 0 5px; font-size: 14px; }
+    .transport-node p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .path-ladder {
+      display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 1px;
+      overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--line);
+    }
+    .path-step { min-height: 148px; padding: 16px; background: var(--panel); }
+    .path-step span { color: var(--mint); font: 700 12px/1.2 var(--mono); }
+    .path-step b { display: block; margin: 10px 0 7px; font-size: 15px; }
+    .path-step p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .path-step:nth-child(2) { background: #101d18; }
+    .path-step:nth-child(3) { background: #172019; }
+    .path-step:nth-child(4) { background: var(--amber-bg); }
+    .integration-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
+    .integration-item { padding: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .integration-item span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .integration-item h3 { margin: 9px 0 6px; font-size: 20px; }
+    .integration-item p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+    .callout {
+      margin-top: 22px; padding: 18px 20px; border: 1px solid rgba(159,227,192,.24);
+      background: var(--mint-bg); border-radius: var(--radius-sm);
+    }
+    .callout strong { display: block; margin-bottom: 4px; color: var(--mint); font-size: 13px; }
+    .callout p { margin: 0; color: #bad7c8; font-size: 12.5px; }
+    .callout.amber { border-color: rgba(242,180,65,.24); background: var(--amber-bg); }
+    .callout.amber strong { color: var(--amber); }
+    .callout.amber p { color: #d8ccb6; }
+    .callout.coral { border-color: rgba(255,117,108,.24); background: var(--coral-bg); }
+    .callout.coral strong { color: var(--coral); }
+    .callout.coral p { color: #e0bfbc; }
+
+    .state-map {
+      border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+      padding: 22px; overflow: hidden;
+    }
+    .state-row { display: flex; align-items: stretch; gap: 8px; min-width: 900px; }
+    .state-node {
+      flex: 1; min-height: 112px; padding: 13px;
+      border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.018);
+    }
+    .state-node span { color: var(--muted); font: 700 12px/1.2 var(--mono); }
+    .state-node b { display: block; margin: 10px 0 5px; font-size: 12.5px; line-height: 1.3; }
+    .state-node p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .state-node.hot { border-color: rgba(159,227,192,.36); background: var(--mint-bg); }
+    .state-node.control { border-color: rgba(242,180,65,.42); background: var(--amber-bg); }
+    .state-node.end { border-color: rgba(255,117,108,.36); background: var(--coral-bg); }
+    .state-arrow { width: 22px; flex: 0 0 22px; display: grid; place-items: center; color: var(--faint); font-size: 18px; }
+    .state-scroll { overflow-x: auto; padding-bottom: 4px; }
+    .state-secondary { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 16px; }
+    .state-note { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 9px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .state-note b { color: var(--text); }
+
+    .permission-flow {
+      margin-top: 22px; display: grid; grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr;
+      gap: 10px; align-items: center;
+    }
+    .perm-step { min-height: 130px; padding: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .perm-step span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .perm-step b { display: block; margin: 9px 0 5px; font-size: 13px; }
+    .perm-step p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .perm-arrow { color: var(--faint); font-size: 20px; }
+
+    .protocol-grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 18px; }
+    .protocol-panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+    .protocol-panel .card-head { padding: 18px 20px; }
+    .protocol-panel .card-head h3 { font-size: 20px; }
+    .endpoint-list { display: grid; padding: 8px 18px 18px; }
+    .endpoint { display: grid; grid-template-columns: 70px minmax(0,1fr); gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
+    .endpoint:last-child { border-bottom: 0; }
+    .method { align-self: start; padding: 3px 5px; border-radius: 4px; text-align: center; color: var(--mint); background: var(--mint-bg); font: 700 12px/1.2 var(--mono); }
+    .method.ws { color: var(--amber); background: var(--amber-bg); }
+    .endpoint code { display: block; color: var(--text); font: 600 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+    .endpoint small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .channel-stack { padding: 17px; display: grid; gap: 10px; }
+    .channel { padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.018); }
+    .channel-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+    .channel code { color: var(--amber); font: 700 12px/1.4 var(--mono); }
+    .channel p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .reliable { color: var(--mint); font: 700 12px/1.2 var(--mono); }
+    .lossy { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+
+    pre {
+      margin: 0; overflow-x: auto; word-break: normal;
+      color: #d9e5dd; font: 12px/1.75 var(--mono);
+    }
+    .code-block {
+      margin-top: 18px; border: 1px solid var(--line); border-radius: var(--radius);
+      background: #08110e; overflow: hidden;
+    }
+    .code-bar {
+      padding: 10px 14px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      color: var(--muted); font: 650 12px/1.3 var(--mono);
+    }
+    .code-shell { padding: 15px 16px 17px; }
+    .tok-key { color: var(--amber); }
+    .tok-str { color: var(--mint); }
+    .tok-num { color: var(--blue); }
+    .tok-comment { color: #6f8578; }
+
+    .network-lines { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-top: 20px; }
+    .network-card { padding: 18px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+    .network-card span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .network-card h3 { margin-top: 9px; font-size: 20px; }
+    .network-card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.58; }
+    .recovery {
+      margin-top: 18px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 1px;
+      border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--line);
+    }
+    .recovery div { padding: 15px; background: var(--panel); }
+    .recovery b { display: block; color: var(--text); font-size: 12px; }
+    .recovery small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .recovery div:nth-child(5) { background: var(--coral-bg); }
+
+    .platform-matrix { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .platform-card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+    .platform-card .card-head { padding: 17px 19px; }
+    .platform-card .card-head h3 { font-size: 20px; }
+    .platform-card .card-head span { color: var(--mint); }
+    .platform-body { padding: 8px 18px 17px; }
+    .platform-row { display: grid; grid-template-columns: 90px 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .platform-row:last-child { border-bottom: 0; }
+    .platform-row dt { color: var(--muted); font: 650 12px/1.5 var(--mono); }
+    .platform-row dd { margin: 0; color: #c8d1ca; font-size: 12px; line-height: 1.55; }
+
+    .ui-stage {
+      border: 1px solid var(--line); border-radius: 22px; background: var(--panel); overflow: hidden;
+    }
+    .ui-tabs {
+      display: flex; gap: 3px; padding: 10px; overflow-x: auto;
+      border-bottom: 1px solid var(--line); background: rgba(255,255,255,.018);
+    }
+    .ui-tabs button {
+      flex: 0 0 auto; min-height: 38px; padding: 8px 13px;
+      border: 1px solid transparent; border-radius: 8px; background: transparent;
+      color: var(--muted); cursor: pointer; font-size: 12px;
+    }
+    .ui-tabs button:hover { color: var(--text); background: rgba(255,255,255,.035); }
+    .ui-tabs button[aria-selected="true"] { color: #181006; background: var(--amber); font-weight: 700; }
+    .ui-panels { background: #07100d; }
+    .ui-panel { display: none; padding: clamp(12px, 2vw, 26px); }
+    .ui-panel.active { display: block; }
+
+    .app-mock {
+      width: min(1080px, 100%); min-height: 642px; margin: 0 auto;
+      display: grid; grid-template-columns: 176px minmax(0,1fr);
+      border: 1px solid #27362f; border-radius: 14px; overflow: hidden;
+      background: #0d1117; box-shadow: 0 22px 70px rgba(0,0,0,.4);
+    }
+    .mock-side { background: #10151c; border-right: 1px solid #27362f; padding: 16px 10px; }
+    .mock-brand { display: flex; gap: 8px; align-items: center; padding: 3px 6px 19px; }
+    .mock-orb { width: 31px; height: 31px; border-radius: 50%; border: 2px solid #ff6478; display: grid; place-items: center; }
+    .mock-orb::after { content: "CC"; width: 22px; height: 22px; border-radius: 50%; background: #07c160; color: #04190d; display: grid; place-items: center; font: 800 11px/1 var(--mono); }
+    .mock-brand b { font-size: 12px; }
+    .mock-nav { display: grid; gap: 4px; }
+    .mock-nav div {
+      min-height: 40px; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px;
+      display: flex; align-items: center; gap: 9px; color: #9ba9a0; font-size: 12px;
+    }
+    .mock-nav div.active { background: rgba(242,180,65,.1); border-color: rgba(242,180,65,.35); color: #ffd891; font-weight: 650; }
+    .mock-nav i { width: 18px; height: 18px; border-radius: 5px; border: 1px solid currentColor; display: inline-grid; place-items: center; font: 700 11px/1 var(--mono); font-style: normal; }
+    .mock-main { background: #0d1117; padding: 20px 22px 24px; min-width: 0; }
+    .mock-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 17px; border-bottom: 1px solid #27362f; }
+    .mock-head h3 { margin: 0; font-size: 20px; }
+    .mock-head p { margin: 3px 0 0; color: #9aaba1; font-size: 12px; }
+    .mock-live { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 99px; color: #a9e8c8; background: rgba(70,215,157,.1); font: 700 12px/1.2 var(--mono); }
+    .mock-live i { width: 6px; height: 6px; border-radius: 50%; background: #46d79d; }
+    .mock-setup { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(270px,.75fr); gap: 16px; margin-top: 16px; }
+    .screen-preview {
+      position: relative; min-height: 445px; border: 1px solid #2b3d34; border-radius: 11px; overflow: hidden;
+      background: #101a16;
+    }
+    .remote-canvas {
+      position: absolute; inset: 0;
+      background:
+        linear-gradient(90deg, #385546 1px, transparent 1px),
+        linear-gradient(#385546 1px, transparent 1px),
+        linear-gradient(145deg, #182620, #0e1713);
+      background-size: 34px 34px, 34px 34px, 100% 100%;
+    }
+    .remote-canvas::after {
+      content: ""; position: absolute; inset: 14% 12%; border-radius: 8px;
+      background: rgba(7,13,10,.7); border: 1px solid rgba(159,227,192,.2);
+      box-shadow: 0 20px 55px rgba(0,0,0,.35);
+    }
+    .fake-window {
+      position: absolute; z-index: 1; left: 20%; top: 23%; width: 57%; height: 48%;
+      border: 1px solid rgba(208,232,218,.2); border-radius: 7px; background: #14221c;
+      box-shadow: 0 20px 45px rgba(0,0,0,.42); overflow: hidden;
+    }
+    .fake-window-bar { height: 27px; border-bottom: 1px solid rgba(208,232,218,.12); display: flex; align-items: center; gap: 5px; padding: 0 9px; }
+    .fake-window-bar i { width: 5px; height: 5px; border-radius: 50%; background: #779186; }
+    .fake-content { padding: 20px; display: grid; grid-template-columns: 38px 1fr; gap: 13px; }
+    .fake-avatar { width: 38px; height: 38px; border-radius: 8px; background: #07c160; opacity: .75; }
+    .fake-lines { display: grid; align-content: start; gap: 9px; }
+    .fake-lines i { display: block; height: 8px; border-radius: 2px; background: rgba(212,235,221,.13); }
+    .fake-lines i:nth-child(1) { width: 42%; background: rgba(242,180,65,.36); }
+    .fake-lines i:nth-child(2) { width: 83%; }
+    .fake-lines i:nth-child(3) { width: 68%; }
+    .fake-lines i:nth-child(4) { width: 91%; margin-top: 15px; }
+    .fake-lines i:nth-child(5) { width: 57%; }
+    .preview-badge { position: absolute; z-index: 2; left: 13px; top: 13px; padding: 5px 8px; border-radius: 5px; background: rgba(7,13,10,.8); color: #c0cec5; font: 700 12px/1.2 var(--mono); }
+    .preview-source {
+      position: absolute; z-index: 2; left: 13px; right: 13px; bottom: 13px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 11px; border-radius: 8px; background: rgba(7,13,10,.88); border: 1px solid rgba(212,235,221,.14);
+    }
+    .preview-source b { display: block; font-size: 12px; }
+    .preview-source span { color: #9bb0a3; font: 600 12px/1.3 var(--mono); }
+    .preview-source button { min-height: 44px; border: 1px solid rgba(242,180,65,.35); background: rgba(242,180,65,.1); color: #ffd790; border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+    .setup-panel { display: grid; align-content: start; gap: 12px; }
+    .setup-section { padding: 14px; border: 1px solid #293a32; border-radius: 9px; background: #121a20; }
+    .setup-section .label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: #a8b8ae; font: 650 12px/1.3 var(--mono); }
+    .radio-row { display: grid; gap: 7px; }
+    .radio-row span { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 8px 9px; border: 1px solid #2b3a33; border-radius: 7px; color: #c3cec7; font-size: 12px; }
+    .radio-row span.on { border-color: rgba(70,215,157,.35); background: rgba(70,215,157,.08); }
+    .radio-row i { width: 12px; height: 12px; border: 1px solid #6d8075; border-radius: 50%; }
+    .radio-row .on i { border: 4px solid #46d79d; }
+    .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; color: #c3cec7; font-size: 12px; }
+    .switch { width: 32px; height: 18px; border-radius: 99px; background: #35463d; position: relative; flex: 0 0 auto; }
+    .switch::after { content: ""; position: absolute; width: 12px; height: 12px; left: 3px; top: 3px; border-radius: 50%; background: #8c9b92; }
+    .switch.on { background: #1f7955; }
+    .switch.on::after { left: 17px; background: #bff5d9; }
+    .setup-action { min-height: 42px; border: 0; border-radius: 7px; background: #f2b441; color: #1b1205; font-size: 12px; font-weight: 750; }
+    .setup-hint { color: #98a99f; font-size: 12px; line-height: 1.55; text-align: center; }
+    .hub-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; margin: 15px 0; }
+    .hub-tab { min-height: 42px; display: grid; place-items: center; border: 1px solid #2b3a33; border-radius: 7px; color: #a8b7ae; background: #111920; font-size: 12px; }
+    .hub-tab.on { border-color: rgba(242,180,65,.55); background: rgba(242,180,65,.1); color: #ffd892; font-weight: 750; }
+    .hub-grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 14px; }
+    .hub-card { min-width: 0; padding: 16px; border: 1px solid #2b3a33; border-radius: 10px; background: #121a20; }
+    .hub-card h4 { margin: 0 0 5px; font-size: 15px; }
+    .hub-card > p { margin: 0 0 13px; color: #9aaba1; font-size: 12px; }
+    .local-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px; border: 1px solid #30443a; border-radius: 8px; background: #0c1511; }
+    .local-code b { color: #eff5f0; font: 700 22px/1.2 var(--mono); letter-spacing: .12em; }
+    .local-code small { display: block; margin-top: 4px; color: #95aa9e; font-size: 12px; }
+    .path-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .path-badges span { padding: 5px 7px; border: 1px solid #2b3a33; border-radius: 6px; color: #a9bbb0; font: 650 12px/1.2 var(--mono); }
+    .path-badges span.online { color: #b9efd4; border-color: rgba(70,215,157,.3); background: rgba(70,215,157,.08); }
+    .recent-device-list { display: grid; gap: 8px; }
+    .recent-device { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 8px 10px; border: 1px solid #293930; border-radius: 8px; background: #0e1713; }
+    .recent-device .dev-icon { width: 31px; height: 31px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 7px; background: #1c2d25; color: #9fe3c0; font: 700 12px/1 var(--mono); }
+    .recent-device b { display: block; font-size: 12px; }
+    .recent-device small { display: block; margin-top: 2px; color: #8ea097; font-size: 12px; }
+    .recent-device button { margin-left: auto; min-height: 34px; padding: 5px 9px; border: 1px solid rgba(242,180,65,.35); border-radius: 6px; background: rgba(242,180,65,.08); color: #ffd790; font-size: 12px; }
+
+    .live-mock { min-height: 560px; position: relative; border: 1px solid #27362f; border-radius: 14px; overflow: hidden; background: #0b1117; }
+    .live-top {
+      height: 54px; padding: 0 17px; display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      background: rgba(10,16,13,.93); border-bottom: 1px solid #27362f;
+    }
+    .live-title { display: flex; align-items: center; gap: 10px; }
+    .live-title b { font-size: 13px; }
+    .live-title span { color: #a3b2a9; font: 650 12px/1.3 var(--mono); }
+    .live-actions { display: flex; gap: 7px; }
+    .live-actions button { min-height: 34px; padding: 6px 10px; border: 1px solid #34473d; border-radius: 7px; background: #141c21; color: #bfcac3; font-size: 12px; }
+    .live-actions button.stop { border-color: rgba(255,117,108,.4); color: #ff9c95; background: rgba(255,117,108,.08); }
+    .live-screen {
+      min-height: 505px; position: relative;
+      background: radial-gradient(circle at 50% 18%, rgba(127,176,255,.08), transparent 45%), #080e0b;
+      display: grid; place-items: center; padding: 24px;
+    }
+    .live-desktop {
+      width: min(820px, 92%); aspect-ratio: 16/9; position: relative; overflow: hidden;
+      border: 1px solid rgba(211,234,220,.2); border-radius: 8px; background: #15231d;
+      box-shadow: 0 30px 80px rgba(0,0,0,.48);
+    }
+    .live-desktop::before {
+      content: ""; position: absolute; inset: 0;
+      background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px), linear-gradient(90deg,rgba(255,255,255,.025) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+    .desktop-dock { position: absolute; left: 14px; right: 14px; bottom: 11px; height: 29px; border-radius: 7px; background: rgba(6,12,9,.66); border: 1px solid rgba(225,241,230,.12); display: flex; align-items: center; padding: 0 10px; gap: 8px; }
+    .desktop-dock i { width: 13px; height: 13px; border-radius: 4px; background: #56a77e; opacity: .65; }
+    .desktop-window { position: absolute; left: 8%; top: 12%; width: 61%; height: 61%; border-radius: 7px; background: #f0f3ee; box-shadow: 0 16px 35px rgba(0,0,0,.3); overflow: hidden; }
+    .desktop-window .ww { height: 23px; background: #dfe5df; border-bottom: 1px solid #cdd6ce; }
+    .desktop-window .wc { display: grid; grid-template-columns: 90px 1fr; height: calc(100% - 23px); }
+    .desktop-window .ws { background: #e5e9e4; border-right: 1px solid #d2d9d3; }
+    .desktop-window .wm { padding: 16px; display: grid; align-content: start; gap: 8px; }
+    .desktop-window .wm i { height: 7px; border-radius: 2px; background: #bdc8bf; }
+    .desktop-window .wm i:nth-child(1) { width: 45%; background: #80a793; }
+    .desktop-window .wm i:nth-child(2) { width: 88%; }
+    .desktop-window .wm i:nth-child(3) { width: 68%; }
+    .cursor {
+      position: absolute; z-index: 4; left: 58%; top: 51%; width: 0; height: 0;
+      border-top: 15px solid #f2b441; border-right: 8px solid transparent;
+      filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)); transform: rotate(-27deg);
+    }
+    .control-banner {
+      position: absolute; z-index: 4; top: 14px; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 8px; padding: 5px 2px;
+      color: #ffe0a0; background: transparent; border-bottom: 1px solid rgba(242,180,65,.72);
+      font-size: 12px; font-weight: 750; white-space: nowrap; text-shadow: 0 1px 5px rgba(0,0,0,.8);
+    }
+    .live-toolbar {
+      position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 4px; padding: 6px;
+      background: rgba(8,14,11,.92); border: 1px solid rgba(219,239,227,.18); border-radius: 10px;
+      box-shadow: 0 14px 40px rgba(0,0,0,.45);
+    }
+    .live-toolbar button { min-height: 34px; padding: 5px 9px; border: 0; border-radius: 6px; background: transparent; color: #c2cdc5; font-size: 12px; }
+    .live-toolbar button:hover { background: rgba(255,255,255,.06); }
+
+    .viewer-mock {
+      width: min(1080px,100%); min-height: 650px; margin: 0 auto; border: 1px solid #26372f; border-radius: 16px;
+      overflow: hidden; background: #060a09; box-shadow: 0 24px 70px rgba(0,0,0,.45);
+    }
+    .viewer-head { min-height: 54px; padding: 9px 14px; display: flex; align-items: center; gap: 10px; background: #0d1412; border-bottom: 1px solid #25352e; }
+    .viewer-head .back { width: 44px; height: 44px; flex: 0 0 44px; border: 1px solid #2c4036; border-radius: 8px; background: transparent; color: #a9b7ae; }
+    .viewer-peer { min-width: 0; }
+    .viewer-peer b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .viewer-peer span { color: #a0aea6; font: 600 12px/1.3 var(--mono); }
+    .viewer-head .right { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+    .metric-pill { padding: 5px 7px; border-radius: 6px; color: #b7c4bc; background: #121d19; font: 600 12px/1.2 var(--mono); }
+    .viewer-stage { min-height: 540px; position: relative; display: grid; place-items: center; padding: 22px; background: radial-gradient(circle at 50% 40%, #102019, #050907 64%); }
+    .viewer-monitor { width: min(880px,100%); aspect-ratio: 16/9; border: 1px solid #344a3f; border-radius: 7px; background: #ecefe9; position: relative; overflow: hidden; box-shadow: 0 26px 70px rgba(0,0,0,.46); }
+    .viewer-monitor::before { content: ""; position: absolute; inset: 0; background: linear-gradient(135deg, rgba(255,255,255,.65), transparent 50%); pointer-events: none; }
+    .vm-bar { height: 24px; background: #d7ddd7; border-bottom: 1px solid #c9d0ca; display: flex; align-items: center; gap: 5px; padding: 0 9px; }
+    .vm-bar i { width: 6px; height: 6px; border-radius: 50%; background: #9eaaa1; }
+    .vm-body { display: grid; grid-template-columns: 92px 1fr; height: calc(100% - 24px); }
+    .vm-side { border-right: 1px solid #d1d8d2; background: #e1e6e0; }
+    .vm-main { padding: clamp(12px,3vw,32px); display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
+    .vm-card { min-height: 75px; border-radius: 5px; background: #fff; border: 1px solid #d9dfda; }
+    .viewer-tools {
+      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 4px; padding: 7px;
+      border: 1px solid rgba(218,238,226,.16); background: rgba(7,12,10,.92);
+      border-radius: 11px; box-shadow: 0 15px 40px rgba(0,0,0,.44);
+    }
+    .viewer-tools button { min-height: 38px; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; color: #c4d0c8; font-size: 12px; }
+    .viewer-tools button.primary { color: #1b1306; background: var(--amber); font-weight: 750; }
+    .control-lease { position: absolute; top: 14px; right: 14px; padding: 7px 10px; border-radius: 7px; background: rgba(70,215,157,.12); border: 1px solid rgba(70,215,157,.3); color: #b9efd4; font: 650 12px/1.3 var(--mono); }
+
+    .phone-wrap { display: flex; justify-content: center; gap: clamp(22px, 5vw, 70px); align-items: flex-start; }
+    .phone {
+      width: min(360px, 100%); min-height: 710px; border: 7px solid #1b2722; border-radius: 34px;
+      background: #07100c; overflow: hidden; box-shadow: 0 30px 70px rgba(0,0,0,.45); position: relative;
+    }
+    .phone::before { content: ""; position: absolute; z-index: 6; top: 8px; left: 50%; transform: translateX(-50%); width: 88px; height: 21px; border-radius: 99px; background: #1b2722; }
+    .phone-head { height: 63px; padding: 20px 13px 10px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #24352d; }
+    .phone-head .back { width: 44px; height: 44px; flex: 0 0 44px; }
+    .phone-head b { font-size: 12px; }
+    .phone-head span { display: block; color: #9eb1a6; font: 600 12px/1.3 var(--mono); }
+    .phone-badge { margin-left: auto; padding: 4px 6px; border-radius: 5px; color: #b9efd4; background: rgba(70,215,157,.12); font: 700 12px/1.2 var(--mono); }
+    .phone-screen { padding: 12px; }
+    .phone-video { aspect-ratio: 16/10; border-radius: 10px; overflow: hidden; border: 1px solid #30473b; background: #ebeee9; position: relative; }
+    .phone-video::before { content: ""; position: absolute; inset: 19px; background: #18261f; border-radius: 5px; box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+    .phone-cursor { position: absolute; left: 66%; top: 55%; width: 0; height: 0; border-top: 13px solid #f2b441; border-right: 7px solid transparent; transform: rotate(-25deg); }
+    .phone-status { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0; }
+    .phone-status span { padding: 4px 6px; border-radius: 5px; background: #111c17; color: #a9baaf; font: 600 12px/1.2 var(--mono); }
+    .touchpad {
+      min-height: 275px; margin-top: 11px; padding: 16px; border: 1px solid #2c4438;
+      border-radius: 14px; background-image: radial-gradient(rgba(159,227,192,.14) 1px, transparent 1px);
+      background-size: 19px 19px; background-color: #0c1712;
+      display: grid; align-content: space-between;
+    }
+    .touchpad-top { display: flex; justify-content: space-between; color: #a6baad; font: 600 12px/1.3 var(--mono); }
+    .touchpad-center { justify-self: center; width: 76px; height: 76px; border-radius: 50%; border: 1px solid rgba(159,227,192,.24); display: grid; place-items: center; color: #a7ccb7; font-size: 12px; }
+    .touchpad-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .touchpad-actions button { min-height: 44px; border: 1px solid #2e463a; border-radius: 8px; background: #111d18; color: #c9d7ce; font-size: 12px; }
+    .touchpad-actions button:last-child { background: var(--amber); color: #1b1306; border-color: var(--amber); font-weight: 750; }
+    .phone-bottom { display: flex; justify-content: center; gap: 26px; padding: 12px 0 15px; color: #a1b2a8; font: 600 12px/1.2 var(--mono); }
+    .phone-aside { width: min(420px,100%); display: grid; gap: 12px; align-content: start; }
+    .guideline { padding: 17px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+    .guideline span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .guideline h4 { margin-top: 8px; font-size: 16px; }
+    .guideline p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+    .dialog-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; margin-top: 20px; }
+    .dialog-demo { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; padding: 20px 0; }
+    .permission-dialog {
+      margin-top: 14px; max-width: 480px; border: 1px solid rgba(242,180,65,.28);
+      border-radius: 12px; background: #131d18; box-shadow: 0 18px 50px rgba(0,0,0,.36); overflow: hidden;
+    }
+    .permission-dialog header { padding: 15px 17px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+    .permission-dialog header i { width: 33px; height: 33px; border-radius: 8px; display: grid; place-items: center; background: var(--amber-bg); color: var(--amber); font-style: normal; }
+    .permission-dialog header b { display: block; font-size: 13px; }
+    .permission-dialog header span { color: var(--muted); font-size: 12px; }
+    .permission-dialog .body { padding: 16px 17px; }
+    .permission-dialog p { color: var(--muted); font-size: 12px; }
+    .permission-dialog ul { margin: 12px 0; padding-left: 17px; color: #c2cec6; font-size: 12px; }
+    .permission-dialog li { margin: 5px 0; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 12px 17px; border-top: 1px solid var(--line); }
+    .dialog-actions button { min-height: 36px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; }
+    .dialog-actions button.primary { background: var(--amber); border-color: var(--amber); color: #1a1205; font-weight: 750; }
+
+    .security-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 13px; }
+    .security-card { padding: 19px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .security-card .icon { width: 35px; height: 35px; border-radius: 9px; display: grid; place-items: center; background: var(--mint-bg); color: var(--mint); font: 750 12px/1 var(--mono); }
+    .security-card:nth-child(3n+2) .icon { background: var(--amber-bg); color: var(--amber); }
+    .security-card:nth-child(3n+3) .icon { background: var(--coral-bg); color: var(--coral); }
+    .security-card h3 { margin: 14px 0 7px; font-size: 20px; }
+    .security-card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.62; }
+    .security-card code { color: #dbe6df; font: 600 12px/1.5 var(--mono); }
+
+    .stability-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .stability-panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 20px; }
+    .stability-panel h3 { margin-bottom: 14px; }
+    .stability-list { display: grid; gap: 9px; padding: 4px 2px; }
+    .stability-item { display: grid; grid-template-columns: 26px minmax(0,1fr); gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+    .stability-item:first-child { padding-top: 10px; }
+    .stability-item span { color: var(--amber); font: 650 12px/1.7 var(--mono); }
+    .stability-item p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.62; }
+    .stability-item b { color: var(--text); }
+    .budget-table td:first-child { color: var(--text); font-weight: 650; }
+
+    .rollout { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+    .phase { position: relative; min-height: 250px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+    .phase::before { content: ""; position: absolute; left: 20px; right: 20px; top: 54px; height: 1px; background: var(--line); }
+    .phase span { color: var(--amber); font: 700 12px/1.2 var(--mono); letter-spacing: .08em; }
+    .phase h3 { margin: 20px 0 9px; font-size: 20px; }
+    .phase ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .phase li { margin: 5px 0; }
+    .acceptance {
+      margin-top: 18px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius);
+      background: linear-gradient(135deg, rgba(159,227,192,.06), transparent 50%), var(--panel);
+    }
+    .acceptance-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin-top: 14px; }
+    .accept { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+    .accept b { display: block; color: var(--mint); font: 750 12px/1.3 var(--mono); }
+    .accept span { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+
+    .sources { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+    .source-link {
+      display: flex; gap: 12px; align-items: flex-start; padding: 15px;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-decoration: none;
+    }
+    .source-link:hover { border-color: var(--line-strong); background: var(--panel-2); }
+    .source-link i { flex: 0 0 auto; width: 25px; height: 25px; border-radius: 6px; display: grid; place-items: center; background: rgba(255,255,255,.04); color: var(--amber); font: 700 12px/1 var(--mono); font-style: normal; }
+    .source-link b { display: block; color: var(--text); font-size: 12px; line-height: 1.4; }
+    .source-link span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+
+    footer {
+      border-top: 1px solid var(--line); padding: 32px 0 48px;
+    }
+    .footer-inner {
+      width: min(var(--content), calc(100% - 40px)); margin: 0 auto;
+      display: flex; justify-content: space-between; gap: 24px; align-items: flex-start;
+      color: var(--muted); font-size: 12px;
+    }
+    .footer-inner b { display: block; margin-bottom: 4px; color: var(--text); font-size: 12px; }
+    .footer-code { font: 600 12px/1.5 var(--mono); color: var(--faint); text-align: right; }
+
+    @media (max-width: 1120px) {
+      .head-status span:last-child { display: none; }
+      .hero { grid-template-columns: 1fr; gap: 44px; }
+      .decision-board { max-width: 680px; }
+      .metric-grid { grid-template-columns: 1fr 1fr; }
+      .metric:nth-child(2) { border-right: 0; }
+      .metric:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+      .source-grid { grid-template-columns: 1fr; }
+      .source-card { min-height: auto; }
+      .baseline-grid, .protocol-grid, .platform-matrix, .stability-grid { grid-template-columns: 1fr; }
+      .network-lines { grid-template-columns: 1fr 1fr; }
+      .recovery { grid-template-columns: repeat(3,1fr); }
+      .recovery div:nth-child(3) { border-radius: 0; }
+      .rollout { grid-template-columns: 1fr 1fr; }
+      .acceptance-grid { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 900px) {
+      .toc { display: none; }
+      .head-status { margin-left: auto; }
+      .section-head { grid-template-columns: 1fr; gap: 12px; }
+      .layer { grid-template-columns: 70px 1fr; }
+      .layer-tags { grid-column: 2; }
+      .permission-flow { grid-template-columns: 1fr 1fr; }
+      .perm-arrow { display: none; }
+      .app-mock { grid-template-columns: 56px minmax(0,1fr); }
+      .mock-brand b, .mock-nav div:not(.active) span, .mock-nav div.active span { display: none; }
+      .mock-nav div { justify-content: center; }
+      .mock-brand { justify-content: center; }
+      .mock-setup { grid-template-columns: 1fr; }
+      .hub-grid { grid-template-columns: 1fr; }
+      .screen-preview { min-height: 340px; }
+      .phone-wrap { flex-direction: column; align-items: center; }
+      .phone-aside { max-width: 700px; }
+      .dialog-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 680px) {
+      body { font-size: 15px; }
+      .head-inner, .hero, main, .footer-inner { width: min(100% - 28px, var(--content)); }
+      .head-inner { height: 60px; }
+      .brand-text small { display: none; }
+      .head-status .status-dot { font-size: 12px; }
+      .hero { padding: 58px 0 64px; }
+      h1 { font-size: clamp(42px, 13vw, 64px); }
+      .hero-lead { font-size: 16px; }
+      section { padding: 64px 0; scroll-margin-top: 74px; }
+      h2 { font-size: clamp(31px, 9vw, 42px); }
+      .metric-grid, .scope-strip, .decision-cards, .state-secondary, .network-lines, .platform-matrix,
+      .security-grid, .rollout, .acceptance-grid, .sources { grid-template-columns: 1fr; }
+      .transport-band { grid-template-columns: 1fr; }
+      .transport-nodes, .path-ladder, .integration-list { grid-template-columns: 1fr 1fr; }
+      .metric { border-right: 0; border-bottom: 1px solid var(--line); }
+      .metric:last-child { border-bottom: 0; }
+      .scope-item { border-bottom: 1px solid var(--line); }
+      .scope-item:last-child { border-bottom: 0; }
+      .layer { grid-template-columns: 1fr; }
+      .layer-tags { grid-column: auto; }
+      .permission-flow { grid-template-columns: 1fr; }
+      .protocol-grid { grid-template-columns: 1fr; }
+      .recovery { grid-template-columns: 1fr 1fr; }
+      .transport-nodes, .path-ladder, .integration-list { grid-template-columns: 1fr; }
+      .app-mock { display: block; min-height: 0; }
+      .mock-side { display: none; }
+      .mock-main { padding: 14px; }
+      .mock-head { align-items: flex-start; }
+      .mock-head h3 { font-size: 20px; }
+      .screen-preview { min-height: 280px; }
+      .hub-tabs { grid-template-columns: 1fr 1fr; }
+      .fake-window { width: 72%; left: 14%; }
+      .live-actions button:first-child { display: none; }
+      .live-screen { padding: 12px; }
+      .live-toolbar, .viewer-tools { max-width: calc(100% - 18px); overflow-x: auto; }
+      .viewer-stage { padding: 12px; min-height: 390px; }
+      .control-lease { top: 8px; right: 8px; }
+      .phone { border-width: 5px; border-radius: 29px; min-height: 680px; }
+      .footer-inner { flex-direction: column; }
+      .footer-code { text-align: left; }
+    }
+
+    @media (max-width: 380px) {
+      .head-inner, .hero, main, .footer-inner { width: calc(100% - 22px); }
+      .brand-mark { width: 30px; height: 30px; }
+      .brand-mark::before { width: 22px; height: 22px; font-size: 11px; }
+      .brand-text { font-size: 12px; }
+      .head-status span:first-child { display: none; }
+      .chip { font-size: 12px; padding-inline: 8px; }
+      .decision-board { padding: 18px; }
+      .metric, .decision-card, .phase, .security-card { padding: 17px; }
+      .stack-line { grid-template-columns: 1fr auto; }
+      .stack-line code { grid-column: 1 / -1; }
+      .gap-item { grid-template-columns: 25px 1fr; }
+      .gap-item .priority { grid-column: 2; justify-self: start; }
+      .app-mock { border-radius: 10px; }
+      .setup-panel { min-width: 0; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="site-head">
+    <div class="head-inner">
+      <a class="brand" href="#top" aria-label="CC Flash 共享桌面设计方案首页">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-text">CC Flash · SHARE v2<small>功能与架构设计</small></span>
+      </a>
+      <nav class="toc" aria-label="章节导航">
+        <a href="#decision">结论</a>
+        <a href="#research">基础调研</a>
+        <a href="#v2-research">新增调研</a>
+        <a href="#baseline">现网</a>
+        <a href="#architecture">架构</a>
+        <a href="#session">授权</a>
+        <a href="#protocol">协议</a>
+        <a href="#ui">UI</a>
+        <a href="#security">安全</a>
+        <a href="#rollout">落地</a>
+      </nav>
+      <div class="head-status">
+        <span class="status-dot"><i></i>DESKTOP HOST</span>
+        <span>DESIGN V2 · 2026-12-05</span>
+      </div>
+    </div>
+  </header>
+
+  <div id="top"></div>
+  <div class="hero">
+    <div>
+      <h1>一次会话，<br><span>自动选择最稳的远控路径。</span></h1>
+      <p class="hero-lead">
+        v2 在最新 CC Flash <strong>v1.3.2</strong> 上融合 AirHand 的 QUIC 多通道、
+        CrossDesk 的主机直连与设备墙、Tailscale + RustDesk 的私网可达思路。
+        统一会话内核负责身份、授权和输入租约；WebRTC 保证浏览器兼容，原生端可自动切到 QUIC 低延迟通道。
+      </p>
+      <div class="hero-meta">
+        <span class="chip mint"><strong>v2</strong> 会话核心与传输解耦</span>
+        <span class="chip amber"><strong>路径</strong> LAN / Tailnet / P2P / 中继</span>
+        <span class="chip"><strong>详细 UI</strong> 另附桌面共享 UI 设计稿 v2</span>
+      </div>
+    </div>
+
+    <aside class="decision-board" aria-label="架构选择摘要">
+      <div class="board-top"><span>DECISION / 01</span><b>BEST FIT</b></div>
+      <div class="decision">
+        <strong>“双传输”比“WebRTC-only”更适合长期演进</strong>
+        <p>浏览器固定走 WebRTC；CC Flash 原生端在能力协商后优先尝试 QUIC。两种传输共享同一套会话、授权、输入和审计语义，任何一条链路失败都可退回另一条。</p>
+      </div>
+      <div class="pipeline" aria-label="方案优势">
+        <div class="pipe-row"><label>Compatibility</label><div class="pipe-bar"><i></i></div><em>WebRTC</em></div>
+        <div class="pipe-row"><label>Native latency</label><div class="pipe-bar"><i></i></div><em>QUIC</em></div>
+        <div class="pipe-row"><label>Private reach</label><div class="pipe-bar"><i></i></div><em>Tailnet</em></div>
+      </div>
+      <div class="board-note">关键原则：网络可达不等于应用授权。VPN、Tailnet、TURN 或 QUIC relay 只解决路径，宿主确认、设备身份、控制租约和本地停止按钮仍由 CC Flash 独立执行。</div>
+    </aside>
+  </div>
+
+  <main id="main">
+    <section id="decision">
+      <div class="section-head">
+        <div>
+          <div class="section-no">01 / EXECUTIVE DECISION</div>
+          <h2>结论先写清楚：远控能力应演进成“会话核心 + 可插拔传输”，避免锁死在单一协议。</h2>
+        </div>
+        <p class="section-summary">
+          现有 <span class="mono">/ws</span> 仍是聊天、文件列表和状态事件通道。
+          v2 把共享桌面拆为会话、媒体、控制、文件四个面：会话语义与传输协议解耦；浏览器走 WebRTC，
+          原生端可走 WebRTC 或 QUIC；文件传输继续复用 CC Flash 既有通道，避免被屏幕流拖垮。
+        </p>
+      </div>
+
+      <div class="metric-grid">
+        <div class="metric">
+          <strong>2</strong><span>可插拔传输</span>
+          <p>WebRTC 负责兼容，QUIC 负责原生性能；统一路径管理自动选择。</p>
+        </div>
+        <div class="metric">
+          <strong>3</strong><span>网络可达层级</span>
+          <p>LAN/私网直连、P2P 打洞、TURN/QUIC relay 兜底，三档逐级降级。</p>
+        </div>
+        <div class="metric">
+          <strong>1</strong><span>活动控制器</span>
+          <p>同一时刻只允许一个观看者获得输入权限，多观看者模式也只读。</p>
+        </div>
+        <div class="metric">
+          <strong>4</strong><span>安全退路</span>
+          <p>撤销、锁屏、传输切换、编码失败都释放输入并退回只看或结束。</p>
+        </div>
+      </div>
+
+      <div class="scope-strip">
+        <div class="scope-item yes">
+          <b>本期明确支持</b>
+          <p>桌面端作为共享宿主；电脑、手机、平板浏览器作为观看端；观看默认只读；宿主逐次批准控制。</p>
+        </div>
+        <div class="scope-item no">
+          <b>本期明确不做</b>
+          <p>手机作为被控桌面宿主、无人值守永久访问、远程开机、音频、键盘正文审计、自动剪贴板同步。</p>
+        </div>
+        <div class="scope-item next">
+          <b>后续演进</b>
+          <p>原生 QUIC 传输、Tailscale 私网入口、多设备会话坞、文件拖放、受管设备策略与审计告警。</p>
+        </div>
+      </div>
+
+      <div class="callout amber">
+        <strong>为什么 v2 不把任何单一方案整体搬进来</strong>
+        <p>AirHand 自研传输很激进但仍标注 WIP；CrossDesk 功能完整但采用 GPL-3.0；Tailscale 适合私网可达，却增加账号与设备端依赖；RustDesk 为 AGPL-3.0。CC Flash 只吸收可验证的架构原则并使用许可兼容的独立实现。</p>
+      </div>
+    </section>
+
+    <section id="research">
+      <div class="section-head">
+        <div>
+          <div class="section-no">02 / SOURCE REVIEW</div>
+          <h2>三个指定来源的价值与边界。</h2>
+        </div>
+        <p class="section-summary">
+          调研按“实际可观察行为 + 源码职责 + 许可证”判断，不把页面功能当作可直接复用的实现。
+          统计口径为 2026-12-05 的线上页面和本地克隆提交快照；星标会变化，不作为质量证明。
+        </p>
+      </div>
+
+      <div class="source-grid">
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">52</div>
+            <div>
+              <h3 class="source-title">transfer.52python.cn</h3>
+              <div class="source-sub">线上产品页面 · 2026-12-05 实测</div>
+            </div>
+          </div>
+          <p>页面同时提供“共享桌面 / 观看桌面”，实际观察到的是浏览器屏幕观看流程。</p>
+          <ul class="finding-list">
+            <li>房间号、二维码和链接降低了跨设备进入成本。</li>
+            <li>前端依赖 WebRTC 媒体流，在线页面重点在画面播放、全屏和连接状态。</li>
+            <li>实测未发现远程鼠标、键盘或触摸注入入口，属于“观看”而非完整“远程操作”。</li>
+            <li>界面可直接借鉴“先连接、再阅读状态、再进入全屏”的轻量流程。</li>
+          </ul>
+          <p class="quote-line">借鉴：入口和观看体验。<br>不借鉴：把观看能力直接当成控制能力。</p>
+          <div class="card-foot"><span class="license">PRODUCT OBSERVATION</span><a href="https://transfer.52python.cn/?type=desktop&amp;mode=send">打开页面 ↗</a></div>
+        </article>
+
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">GO</div>
+            <div>
+              <h3 class="source-title">MatrixSeven/file-transfer-go</h3>
+              <div class="source-sub">MIT · Go + Next.js + WebRTC</div>
+            </div>
+          </div>
+          <p>Go 服务主要负责房间与 WebSocket 信令；实际文件、文字、桌面媒体通过 WebRTC 连接。</p>
+          <ul class="finding-list">
+            <li>桌面采集核心是 <span class="mono">navigator.mediaDevices.getDisplayMedia</span>，通过重新协商把媒体轨道加入 PeerConnection。</li>
+            <li>信令使用 6 位房间码和内存房间表，清楚但只适合轻量演示。</li>
+            <li>ICE candidate 只有在远端描述已设置时才处理；更稳妥的实现必须先缓存早到候选。</li>
+            <li>多处 <span class="mono">setTimeout(500/1000/2000ms)</span> 等待稳定，不能替代明确的 signaling/ICE 状态机。</li>
+            <li>文件、文字、桌面共享共享同一 DataChannel，且没有控制授权、输入序列和防重放。</li>
+          </ul>
+          <div class="card-foot"><span class="license">MIT</span><a href="https://github.com/MatrixSeven/file-transfer-go">查看源码 ↗</a></div>
+        </article>
+
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">SC</div>
+            <div>
+              <h3 class="source-title">Genymobile/scrcpy</h3>
+              <div class="source-sub">Apache-2.0 · Android mirroring / control</div>
+            </div>
+          </div>
+          <p>成熟度很高，但目标是 Android 设备镜像，不是跨平台桌面共享产品。</p>
+          <ul class="finding-list">
+            <li>视频流与控制 socket 分离，输入使用明确二进制消息和有序队列。</li>
+            <li>客户端控制队列上限 60 条；拥塞时可丢可合并输入，但关键事件有优先规则。</li>
+            <li>编码失败会按分辨率阶梯回退；硬件编码优先，备份路径清晰。</li>
+            <li>鼠标、键盘、触摸、滚动和剪贴板都映射到实际采集显示区域。</li>
+            <li>帧缓冲、视频调节器、背压与迟到包处理值得直接作为稳定性检查表。</li>
+          </ul>
+          <div class="card-foot"><span class="license">APACHE-2.0</span><a href="https://github.com/Genymobile/scrcpy">查看源码 ↗</a></div>
+        </article>
+      </div>
+
+      <div style="height:22px"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>方案</th>
+              <th>核心实现</th>
+              <th>适合借鉴</th>
+              <th>不适合直接采用的原因</th>
+              <th>结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>RustDesk</strong><br><span class="small muted">AGPL-3.0</span></td>
+              <td>模块化采集、输入、rendezvous/direct/relay；自有传输。</td>
+              <td>采集/输入模块边界、P2P 优先与中继兜底、跨平台工程经验。</td>
+              <td>许可与 CC Flash 的 MIT 不兼容；引入源码会扩大发布责任。</td>
+              <td><span class="tag warn">借鉴边界</span></td>
+            </tr>
+            <tr>
+              <td><strong>Apache Guacamole</strong><br><span class="small muted">Apache-2.0</span></td>
+              <td>浏览器使用 Guacamole 协议，<span class="mono">guacd</span> 翻译 VNC/RDP/SSH。</td>
+              <td>协议适配层与浏览器解耦；远端协议变化不污染 UI。</td>
+              <td>需要独立服务端；其优势是接入旧协议，不是低延迟本机桌面采集。</td>
+              <td><span class="tag neutral">分层参考</span></td>
+            </tr>
+            <tr>
+              <td><strong>noVNC</strong><br><span class="small muted">MPL-2.0 核心</span></td>
+              <td>浏览器 VNC 客户端，依赖 WebSocket 与 VNC 服务。</td>
+              <td>输入兼容、键盘映射、浏览器渲染经验。</td>
+              <td>VNC 帧更新与压缩策略不是现代硬件媒体链路首选。</td>
+              <td><span class="tag neutral">兼容参考</span></td>
+            </tr>
+            <tr>
+              <td><strong>Sunshine</strong><br><span class="small muted">GPL-3.0</span></td>
+              <td>游戏串流式 GPU 编码、低延迟策略。</td>
+              <td>硬件编码、码率与延迟优先、性能预算。</td>
+              <td>目标偏游戏串流，GPL 代码不应直接并入 MIT 产品。</td>
+              <td><span class="tag warn">性能参考</span></td>
+            </tr>
+            <tr>
+              <td><strong>原生 + WebRTC</strong><br><span class="small muted">推荐的 CC Flash 路径</span></td>
+              <td>原生采集/编码/注入；WebRTC SRTP 视频与可靠 DataChannel 控制；CC Flash 独立信令。</td>
+              <td>浏览器兼容、DTLS/SRTP 内建、P2P 与 TURN 兜底、职责分离。</td>
+              <td>需要处理 ICE、完美协商、TURN 运维和三平台权限。</td>
+              <td><span class="tag good">采用</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="v2-research">
+      <div class="section-head">
+        <div>
+          <div class="section-no">03 / V2 SOURCE REVIEW</div>
+          <h2>AirHand、CrossDesk、Tailscale + RustDesk：吸收边界，而不是复制产品。</h2>
+        </div>
+        <p class="section-summary">
+          三者分别代表“自研高性能传输”“成熟跨端远控产品”“私网可达 + 远控应用层”的组合思路。
+          本节结论来自 2026-12-05 的主分支源码、架构文档和产品说明快照。
+        </p>
+      </div>
+
+      <div class="source-grid">
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">AH</div>
+            <div>
+              <h3 class="source-title">sqlpxc/airhand</h3>
+              <div class="source-sub">MIT · QUIC + E2E · v0.4.1 WIP</div>
+            </div>
+          </div>
+          <p>AirHand 把屏幕、音频、控制和文件放在不同 QUIC lane 上，并用端到端加密将 relay 变成纯字节转发器。</p>
+          <ul class="finding-list">
+            <li>首连接使用 6 位控制码找到主机，再用主机本地展示的 pairing code 建立可信关系；控制码单独不足以进入。</li>
+            <li>Noise X25519 握手后使用按方向和通道派生的 AES-256-GCM；relay 看不到画面、按键和剪贴板正文。</li>
+            <li>控制、bulk、视频和文件分 lane；视频每个 frame 占独立 QUIC stream，单帧丢包不会阻塞后续帧。</li>
+            <li>以 in-flight bytes、跳帧、BBR 和 reference invalidation 控制延迟；Wi-Fi 抖动时优先保持“最新画面”。</li>
+            <li>direct path 使用 relay 的同一 UDP socket 获取相同 NAT 映射；先认证后交换候选，失败继续 relay，不中断会话。</li>
+            <li>优点是最贴合原生远控；风险是协议、编码和恢复逻辑复杂，且项目明确标注 WIP，CC Flash 不应直接依赖其整套栈。</li>
+          </ul>
+          <div class="card-foot"><span class="license">MIT · 可审计借鉴</span><a href="https://github.com/sqlpxc/airhand">查看源码 ↗</a></div>
+        </article>
+
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">CD</div>
+            <div>
+              <h3 class="source-title">kunkundi/crossdesk</h3>
+              <div class="source-sub">GPL-3.0-only · MiniRTC + Web Client</div>
+            </div>
+          </div>
+          <p>CrossDesk 的强项是完整产品化：ID 与 IP 双模式、Web/mobile 客户端、设备墙、双栏文件和多设备带宽预算。</p>
+          <ul class="finding-list">
+            <li>ID 模式通过官方/自建信令交换 SDP/ICE，业务数据走 P2P 或 TURN，不通过信令 WebSocket 搬运。</li>
+            <li>IP 直连由控制端直接连接主机 TLS 1.3/WSS 入口，本机验证密码，再使用 HostOnly ICE 与 DTLS/SRTP 建立 UDP 数据面。</li>
+            <li>设备 ID 使用 Ed25519 挑战签名；可选可信设备名单再叠加公钥证明，密码正确也不再是唯一条件。</li>
+            <li>DeskHub 给多设备预览设置总带宽预算，按可见度/尺寸分配，不可见流可降到 0 fps，仍有 4 路批量操作上限。</li>
+            <li>会话 UI 将画质、分辨率、帧率、网络统计、监控器、文件、剪贴板和隐私模式集中在自动隐藏工具栏，适合 v2 的观看端结构。</li>
+            <li>旧 ID 兼容分支允许缺少 DTLS 或仅部分 SRTP 的端进入弱加密路径；CC Flash 必须 fail closed，不保留明文兼容。</li>
+          </ul>
+          <div class="card-foot"><span class="license">GPL-3.0-ONLY</span><a href="https://github.com/kunkundi/crossdesk">查看源码 ↗</a></div>
+        </article>
+
+        <article class="source-card">
+          <div class="source-top">
+            <div class="source-icon">TR</div>
+            <div>
+              <h3 class="source-title">Tailscale + RustDesk</h3>
+              <div class="source-sub">BSD-3-Clause + AGPL-3.0 · 组合方案</div>
+            </div>
+          </div>
+          <p>Tailscale 负责私网身份和网络路径，RustDesk 负责远控会话；组合后很多 NAT 问题在应用之外已被解决。</p>
+          <ul class="finding-list">
+            <li>Tailscale 以 WireGuard 建立私有网络，提供 MagicDNS、设备身份、ACL、直接连接与 DERP 中继；`tsnet` 可无 root 嵌入用户态网络栈。</li>
+            <li>RustDesk 提供 rendezvous、direct/relay 选择、采集、编码、输入与文件服务，自托管成熟，但代码为 AGPL-3.0。</li>
+            <li>组合价值是“先把网络可达做成可靠底座”，远控应用无需处理每一种 NAT、DNS 和路由组合。</li>
+            <li>代价是用户需接入 tailnet；浏览器观看通常也要求所在设备接入，或部署会终结端到端加密的 gateway。</li>
+            <li>VPN 的 ACL 只说明“网络可达”，不能替代 CC Flash 的主机确认、单控制器租约、防重放和小型会话票据。</li>
+            <li>CC Flash 已把 `100.64.0.0/10` 视为可信私网来源；但本地 URL 选择会排除 tailscale/tun 接口，因此适合做“可选私网路径”，不适合自动改写主 LAN 地址。</li>
+          </ul>
+          <div class="card-foot"><span class="license">BSD + AGPL</span><a href="https://github.com/tailscale/tailscale">Tailscale ↗</a> <a href="https://github.com/rustdesk/rustdesk">RustDesk ↗</a></div>
+        </article>
+      </div>
+
+      <div style="height:22px"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>v2 决策点</th>
+              <th>AirHand 启发</th>
+              <th>CrossDesk 启发</th>
+              <th>Tailscale + RustDesk 启发</th>
+              <th>CC Flash v2 采用方式</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>传输</strong></td>
+              <td>QUIC 多 lane、分帧与 BBR。</td>
+              <td>WebRTC 兼容 Web；P2P/TURN。</td>
+              <td>WireGuard 私网减少 NAT 变量。</td>
+              <td><span class="tag good">混合</span> 统一会话接口；WebRTC 必选，QUIC 原生增强。</td>
+            </tr>
+            <tr>
+              <td><strong>设备发现</strong></td>
+              <td>控制码注册在 relay。</td>
+              <td>9 位 ID、IP 直连、mDNS、信任设备。</td>
+              <td>MagicDNS 与 tailnet ACL。</td>
+              <td>保留 CC Flash UDP 发现；增加一次性链接、短码 PAKE 与可选私网地址。</td>
+            </tr>
+            <tr>
+              <td><strong>身份</strong></td>
+              <td>设备长期密钥、TOFU、SPAKE2 pairing。</td>
+              <td>Ed25519 设备登录、可信设备公钥。</td>
+              <td>身份由 tailnet 控制面管理。</td>
+              <td>CC Flash 自持设备身份；TOFU + SPAKE2；VPN 身份仅附加，不替代。</td>
+            </tr>
+            <tr>
+              <td><strong>授权</strong></td>
+              <td>已配对设备可直接进入；强身份，弱逐会话确认。</td>
+              <td>密码 + 可选可信设备。</td>
+              <td>网络 ACL。</td>
+              <td><span class="tag good">默认逐会话确认</span> 即使可信设备，也保留观看/控制分级。</td>
+            </tr>
+            <tr>
+              <td><strong>多设备</strong></td>
+              <td>会话 tabs、多屏 overview。</td>
+              <td>DeskHub、多路预算、批量操作。</td>
+              <td>网络层适合设备集合。</td>
+              <td>先做单会话稳定交付；“会话坞/设备墙”作为 v2.1 扩展。</td>
+            </tr>
+            <tr>
+              <td><strong>许可证</strong></td>
+              <td>MIT，但当前为 WIP。</td>
+              <td>GPL-3.0-only，不能直接并入 MIT 产品。</td>
+              <td>Tailscale BSD；RustDesk AGPL。</td>
+              <td>只吸收公开设计与协议原则；独立实现并完成依赖许可证审计。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted" style="margin:12px 0 0">
+        源码快照：AirHand <span class="mono">b3362bbe</span> · CrossDesk <span class="mono">f27624bc</span> ·
+        Tailscale <span class="mono">057cb155</span> · RustDesk <span class="mono">3996bcf1</span>；均为 2026-12-04/05 主分支快照。
+      </p>
+    </section>
+
+    <section id="baseline">
+      <div class="section-head">
+        <div>
+          <div class="section-no">04 / CURRENT BASELINE</div>
+          <h2>最新代码已经提供了正确的“本地产品底座”，但还缺实时媒体能力。</h2>
+        </div>
+        <p class="section-summary">
+          当前基线为 <span class="mono">7d3fa60 / v1.3.2</span>：Tauri 2、Rust axum、Vue 3。
+          局域网 HTTP/WebSocket、设备发现、票据、访问码、并发闸和服务生命周期已经比较完整，适合承载共享会话的控制面。
+        </p>
+      </div>
+
+      <div class="baseline-grid">
+        <div class="stack-card">
+          <div class="card-head"><h3>可直接复用的底座</h3><span>KEEP STABLE</span></div>
+          <div class="stack-lines">
+            <div class="stack-line"><code>Tauri 2</code><b>桌面壳、托盘、窗口与平台命令</b><i></i></div>
+            <div class="stack-line"><code>axum</code><b>本地 HTTP、WebSocket、来源/连接/请求闸</b><i></i></div>
+            <div class="stack-line"><code>UDP DISCOVERY</code><b>同 Wi-Fi 设备发现、收藏和手动地址</b><i></i></div>
+            <div class="stack-line"><code>PIN / TICKET</code><b>访问令牌、一次性下载票据、失败退避</b><i></i></div>
+            <div class="stack-line"><code>VUE UI</code><b>桌面/手机样式、弹层、焦点与响应式基础</b><i></i></div>
+            <div class="stack-line"><code>SUPERVISOR</code><b>已有服务启停与生命周期思想可延展</b><i></i></div>
+          </div>
+        </div>
+
+        <div class="gap-card">
+          <div class="card-head"><h3>为共享桌面新增的能力</h3><span>MISSING / ADD</span></div>
+          <div class="gap-list">
+            <div class="gap-item"><span class="gap-no">01</span><div><b>原生屏幕采集</b><p>ScreenCaptureKit / Windows Graphics Capture / PipeWire / X11 抽象。</p></div><span class="priority p0">P0</span></div>
+            <div class="gap-item"><span class="gap-no">02</span><div><b>硬件编码与自适应</b><p>H.264 优先，失败后降码率、分辨率、帧率与编码器。</p></div><span class="priority p0">P0</span></div>
+            <div class="gap-item"><span class="gap-no">03</span><div><b>WebRTC Peer 与 ICE</b><p>视频轨道、控制 DataChannel、候选缓存、完美协商与 ICE restart。</p></div><span class="priority p0">P0</span></div>
+            <div class="gap-item"><span class="gap-no">04</span><div><b>输入注入与权限</b><p>CGEvent、SendInput、libei/XTest；拒绝权限时可解释地降级。</p></div><span class="priority p0">P0</span></div>
+            <div class="gap-item"><span class="gap-no">05</span><div><b>控制授权与撤销</b><p>单控制器、epoch、输入序号、宿主本地停止按钮。</p></div><span class="priority p0">P0</span></div>
+            <div class="gap-item"><span class="gap-no">06</span><div><b>新信令面</b><p>新增 <span class="mono">/api/share/v1/*</span> 与 <span class="mono">/ws/share</span>，不污染旧 <span class="mono">/ws</span>。</p></div><span class="priority p1">P1</span></div>
+            <div class="gap-item"><span class="gap-no">07</span><div><b>TURN 与跨网络运维</b><p>同 LAN/VPN 先直连；公网模式需要独立 TURN 配额和成本模型。</p></div><span class="priority p1">P1</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>当前安全模型可延展，但不能把“访问文件”当作“控制鼠标键盘”</strong>
+        <p>文件访问、消息和观看共享可以依赖局域网访问码；控制输入属于更高权限，必须增加逐会话批准、唯一控制器、输入序列校验、撤销 epoch 和本地不可遮挡的停止入口。</p>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="section-head">
+        <div>
+          <div class="section-no">05 / TARGET ARCHITECTURE V2</div>
+          <h2>会话核心不依赖传输；路径按可控顺序自动降级。</h2>
+        </div>
+        <p class="section-summary">
+          UI 不理解采集 API，信令服务不接触画面，媒体链路不依赖文件服务。
+          新增 <span class="mono">cc-share-host</span> 独立 Rust 工作进程；其会话核心通过 Transport Adapter 同时管理 WebRTC 与可选的 QUIC 通道。
+        </p>
+      </div>
+
+      <div class="transport-board">
+        <div class="transport-band">
+          <div class="transport-band-label"><span>TOP LAYER</span><b>统一应用语义</b><p class="small muted" style="margin:8px 0 0">会话、授权、输入、审计</p></div>
+          <div class="transport-nodes">
+            <div class="transport-node good"><span>01</span><b>Session Core</b><p>ticket、role、epoch、consent、lease、resume</p></div>
+            <div class="transport-node"><span>02</span><b>Media Model</b><p>capture profile、QoS、keyframe、cursor、display revision</p></div>
+            <div class="transport-node"><span>03</span><b>Input Model</b><p>pointer、key、touch、text、release-all</p></div>
+            <div class="transport-node"><span>04</span><b>Observability</b><p>latency、path、loss、fps、bitrate、reason codes</p></div>
+          </div>
+        </div>
+        <div class="transport-band">
+          <div class="transport-band-label"><span>ADAPTERS</span><b>按端能力选择</b><p class="small muted" style="margin:8px 0 0">相同 sessionId 与授权状态</p></div>
+          <div class="transport-nodes">
+            <div class="transport-node good"><span>WEB</span><b>WebRTC Adapter</b><p>所有现代浏览器；RTP/SRTP 视频 + 可靠 DataChannel 控制。</p></div>
+            <div class="transport-node warm"><span>NATIVE</span><b>QUIC Adapter</b><p>仅 CC Flash 原生端；分 lane、分帧、BBR、原生拥塞反馈。</p></div>
+            <div class="transport-node"><span>SIGNAL</span><b>Capability Broker</b><p>交换 SDP/QUIC 能力、身份、版本、路径候选，不传媒体。</p></div>
+            <div class="transport-node"><span>FILE</span><b>Existing CC Channel</b><p>复用文件与票据体系；大文件不挤占控制通道。</p></div>
+          </div>
+        </div>
+        <div class="path-ladder">
+          <div class="path-step"><span>PATH 1</span><b>LAN / Tailnet</b><p>直接连接。CC Flash 现有 `100.64/10` 来源判断已能接受 Tailscale 私网地址。</p></div>
+          <div class="path-step"><span>PATH 2</span><b>P2P 打洞</b><p>WebRTC ICE 或 QUIC UDP punch；相同认证后才交换内部候选。</p></div>
+          <div class="path-step"><span>PATH 3</span><b>TURN / QUIC Relay</b><p>对称 NAT 或企业网络兜底；只转发加密数据包并设置流控上限。</p></div>
+          <div class="path-step"><span>FAIL CLOSED</span><b>暂停控制</b><p>路径不可验证时先 release-all 并进入只读；不保留明文兼容或弱加密降级。</p></div>
+        </div>
+      </div>
+
+      <div class="integration-list">
+        <div class="integration-item"><span>WHY HYBRID</span><h3>浏览器兼容与原生低延迟都要保留</h3><p>只选 WebRTC 会限制原生传输优化；只选 QUIC 会失去浏览器免安装入口。统一会话层后才能按端能力择优而不复制业务逻辑。</p></div>
+        <div class="integration-item"><span>SHIP ORDER</span><h3>先 WebRTC 落地，QUIC 按指标启用</h3><p>v2.0 先完成 WebRTC、控制通道和私网地址；原生 QUIC 在真实弱网、跨网和编码恢复测试达标后再灰度，不能拿未稳定协议阻塞产品首发。</p></div>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-head">
+          <div>
+            <h3>首期落地参考：原生宿主 + 独立信令 + WebRTC 数据面</h3>
+            <p>v2 统一会话核心先以 WebRTC 完成浏览器兼容；原生 QUIC Adapter 复用同一会话与授权语义，按发布阶段接入。</p>
+          </div>
+          <span class="arch-badge">DATA PLANES ISOLATED</span>
+        </div>
+        <div class="diagram">
+          <svg viewBox="0 0 1160 660" role="img" aria-labelledby="archTitle archDesc">
+            <title id="archTitle">CC Flash 共享桌面目标架构图</title>
+            <desc id="archDesc">桌面宿主包含 Tauri 界面、会话监督器、采集、编码、输入注入和 WebRTC Peer。信令服务与 ICE/TURN 分离。观看端包含界面、解码器、WebRTC Peer 和输入映射。媒体与控制经 WebRTC 点对点传输。</desc>
+            <defs>
+              <marker id="arrowMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#9fe3c0"/></marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#f2b441"/></marker>
+              <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#7fb0ff"/></marker>
+              <pattern id="gridArch" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M 28 0 L 0 0 0 28" fill="none" stroke="rgba(221,240,228,.055)" stroke-width="1"/></pattern>
+            </defs>
+            <rect x="0" y="0" width="1160" height="660" fill="#08110e"/>
+            <rect x="0" y="0" width="1160" height="660" fill="url(#gridArch)"/>
+
+            <rect x="25" y="30" width="495" height="565" rx="18" fill="#0e1915" stroke="#263c32"/>
+            <text x="52" y="61" fill="#9fe3c0" font-size="11" font-weight="700" class="svg-mono" letter-spacing="1.5">HOST DESKTOP</text>
+            <text x="52" y="80" fill="#708a7c" font-size="9" class="svg-label">故障隔离的原生采集与输入域</text>
+
+            <rect x="50" y="105" width="180" height="70" rx="10" fill="#14231d" stroke="#3c594b"/>
+            <text x="70" y="134" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">Tauri 主界面</text>
+            <text x="70" y="153" fill="#8fa299" font-size="9" class="svg-mono">permission · grant · stop</text>
+
+            <rect x="275" y="105" width="205" height="70" rx="10" fill="#13231c" stroke="#62a684"/>
+            <text x="295" y="134" fill="#dcf5e7" font-size="12" font-weight="700" class="svg-label">Session Supervisor</text>
+            <text x="295" y="153" fill="#89a997" font-size="9" class="svg-mono">lifecycle · budget · restart</text>
+
+            <rect x="50" y="250" width="180" height="82" rx="10" fill="#11201a" stroke="#385548"/>
+            <text x="70" y="279" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">CaptureSource</text>
+            <text x="70" y="298" fill="#8fa299" font-size="9" class="svg-mono">screen / window / display</text>
+            <text x="70" y="315" fill="#71887c" font-size="8.5" class="svg-label">SCK · WGC · Portal · X11</text>
+
+            <rect x="275" y="250" width="205" height="82" rx="10" fill="#11201a" stroke="#385548"/>
+            <text x="295" y="279" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">VideoEncoder</text>
+            <text x="295" y="298" fill="#8fa299" font-size="9" class="svg-mono">H.264 first · hardware</text>
+            <text x="295" y="315" fill="#71887c" font-size="8.5" class="svg-label">bitrate · keyframe · fallback</text>
+
+            <rect x="50" y="407" width="180" height="82" rx="10" fill="#11201a" stroke="#385548"/>
+            <text x="70" y="436" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">InputSink</text>
+            <text x="70" y="455" fill="#8fa299" font-size="9" class="svg-mono">mouse · keyboard · touch</text>
+            <text x="70" y="472" fill="#71887c" font-size="8.5" class="svg-label">release-all · permission</text>
+
+            <rect x="275" y="407" width="205" height="82" rx="10" fill="#15241b" stroke="#f2b441" stroke-opacity=".65"/>
+            <text x="295" y="436" fill="#ffd98b" font-size="12" font-weight="700" class="svg-label">Host Transport Peer</text>
+            <text x="295" y="455" fill="#a99570" font-size="9" class="svg-mono">WebRTC now · QUIC adapter later</text>
+            <text x="295" y="472" fill="#86785f" font-size="8.5" class="svg-label">perfect negotiation</text>
+
+            <rect x="50" y="530" width="430" height="42" rx="8" fill="#101a16" stroke="#2b4035" stroke-dasharray="4 4"/>
+            <text x="68" y="555" fill="#879b8f" font-size="9" class="svg-label">系统权限与隐私守卫：录屏 / 辅助功能 / UIPI / RemoteDesktop Portal</text>
+
+            <rect x="550" y="30" width="240" height="565" rx="18" fill="#0d1719" stroke="#30444a"/>
+            <text x="576" y="61" fill="#f2b441" font-size="11" font-weight="700" class="svg-mono" letter-spacing="1.5">CONTROL PLANE</text>
+            <text x="576" y="80" fill="#7f949a" font-size="9" class="svg-label">会话、授权与 NAT 辅助</text>
+
+            <rect x="575" y="112" width="190" height="76" rx="10" fill="#1a211d" stroke="#765d2d"/>
+            <text x="594" y="141" fill="#ffe1a4" font-size="12" font-weight="700" class="svg-label">Signaling Broker</text>
+            <text x="594" y="160" fill="#a7926f" font-size="9" class="svg-mono">offer · answer · ICE</text>
+            <text x="594" y="176" fill="#8b7b61" font-size="8.5" class="svg-label">no media bytes</text>
+
+            <rect x="575" y="250" width="190" height="76" rx="10" fill="#132023" stroke="#3e5d66"/>
+            <text x="594" y="279" fill="#d7e8ec" font-size="12" font-weight="700" class="svg-label">STUN / TURN</text>
+            <text x="594" y="298" fill="#8faab1" font-size="9" class="svg-mono">LAN direct · relay fallback</text>
+            <text x="594" y="314" fill="#708a90" font-size="8.5" class="svg-label">encrypted packets only</text>
+
+            <rect x="575" y="390" width="190" height="105" rx="10" fill="#191923" stroke="#534e7b"/>
+            <text x="594" y="419" fill="#e1ddf4" font-size="12" font-weight="700" class="svg-label">Session &amp; Permission</text>
+            <text x="594" y="438" fill="#a49fb8" font-size="9" class="svg-mono">ticket · role · epoch</text>
+            <text x="594" y="455" fill="#88839e" font-size="8.5" class="svg-label">single controller</text>
+            <text x="594" y="472" fill="#88839e" font-size="8.5" class="svg-label">control lease</text>
+
+            <rect x="575" y="530" width="190" height="42" rx="8" fill="#10191b" stroke="#314448" stroke-dasharray="4 4"/>
+            <text x="594" y="555" fill="#7d9398" font-size="9" class="svg-label">Metrics / audit without content</text>
+
+            <rect x="820" y="30" width="315" height="565" rx="18" fill="#0d1713" stroke="#294337"/>
+            <text x="847" y="61" fill="#9fe3c0" font-size="11" font-weight="700" class="svg-mono" letter-spacing="1.5">VIEWER</text>
+            <text x="847" y="80" fill="#708b7c" font-size="9" class="svg-label">桌面、浏览器或手机</text>
+
+            <rect x="850" y="105" width="255" height="70" rx="10" fill="#14231d" stroke="#3c594b"/>
+            <text x="870" y="134" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">Viewer UI</text>
+            <text x="870" y="153" fill="#8fa299" font-size="9" class="svg-mono">fullscreen · metrics · mode</text>
+
+            <rect x="850" y="220" width="255" height="82" rx="10" fill="#11201a" stroke="#385548"/>
+            <text x="870" y="249" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">Decode / Render</text>
+            <text x="870" y="268" fill="#8fa299" font-size="9" class="svg-mono">WebCodecs · browser video</text>
+            <text x="870" y="285" fill="#71887c" font-size="8.5" class="svg-label">drop late frames · low latency</text>
+
+            <rect x="850" y="342" width="255" height="82" rx="10" fill="#15241b" stroke="#f2b441" stroke-opacity=".65"/>
+            <text x="870" y="371" fill="#ffd98b" font-size="12" font-weight="700" class="svg-label">Viewer Transport Peer</text>
+            <text x="870" y="390" fill="#a99570" font-size="9" class="svg-mono">WebRTC · native QUIC</text>
+            <text x="870" y="407" fill="#86785f" font-size="8.5" class="svg-label">polite side · reconnect</text>
+
+            <rect x="850" y="465" width="255" height="82" rx="10" fill="#11201a" stroke="#385548"/>
+            <text x="870" y="494" fill="#edf3ee" font-size="12" font-weight="700" class="svg-label">Input Mapper</text>
+            <text x="870" y="513" fill="#8fa299" font-size="9" class="svg-mono">normalized coordinates</text>
+            <text x="870" y="530" fill="#71887c" font-size="8.5" class="svg-label">coalesce move · keep key up</text>
+
+            <path d="M230 140 H275" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <text x="239" y="131" fill="#779687" font-size="8.5" class="svg-mono">start</text>
+            <path d="M375 175 V250" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <path d="M275 290 H230" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <path d="M230 290 H275" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <text x="234" y="282" fill="#779687" font-size="8.5" class="svg-mono">frames</text>
+            <path d="M480 290 H520 V448 H480" stroke="#f2b441" stroke-width="1.6" fill="none" marker-end="url(#arrowAmber)"/>
+            <text x="500" y="303" fill="#a99570" font-size="8.5" class="svg-mono" transform="rotate(90 500 303)">media</text>
+            <path d="M480 448 H520 V290 H480" stroke="#f2b441" stroke-width="1.6" fill="none" marker-end="url(#arrowAmber)"/>
+            <path d="M480 140 H545 V150 H575" stroke="#f2b441" stroke-width="1.6" fill="none" marker-end="url(#arrowAmber)"/>
+            <text x="485" y="130" fill="#a99570" font-size="8.5" class="svg-mono">SDP / ICE</text>
+
+            <path d="M765 150 H820 V140 H850" stroke="#7fb0ff" stroke-width="1.6" fill="none" marker-end="url(#arrowBlue)"/>
+            <text x="773" y="132" fill="#7393bd" font-size="8.5" class="svg-mono">negotiate</text>
+            <path d="M765 288 H790 V383 H850" stroke="#7fb0ff" stroke-width="1.6" fill="none" marker-end="url(#arrowBlue)"/>
+            <text x="781" y="325" fill="#7393bd" font-size="8.5" class="svg-mono" transform="rotate(90 781 325)">ICE</text>
+            <path d="M850 383 H810 H810 765 H765 715" stroke="#f2b441" stroke-width="2.2" fill="none" marker-end="url(#arrowAmber)"/>
+            <text x="785" y="373" fill="#d2b36e" font-size="8.5" class="svg-mono">SRTP / QUIC media</text>
+            <path d="M850 383 H810 V510 H810 480 V448" stroke="#9fe3c0" stroke-width="1.8" fill="none" marker-end="url(#arrowMint)"/>
+            <text x="735" y="528" fill="#779687" font-size="8.5" class="svg-mono">control DC</text>
+            <path d="M850 140 V220" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <path d="M850 302 V342" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+            <path d="M972 424 V465" stroke="#9fe3c0" stroke-width="1.6" fill="none" marker-end="url(#arrowMint)"/>
+
+            <rect x="50" y="612" width="14" height="3" fill="#9fe3c0"/><text x="72" y="617" fill="#7f9287" font-size="8.5" class="svg-label">本地数据流</text>
+            <rect x="190" y="612" width="14" height="3" fill="#f2b441"/><text x="212" y="617" fill="#7f9287" font-size="8.5" class="svg-label">WebRTC / 信令</text>
+            <rect x="350" y="612" width="14" height="3" fill="#7fb0ff"/><text x="372" y="617" fill="#7f9287" font-size="8.5" class="svg-label">NAT 会话</text>
+          </svg>
+        </div>
+        <div class="diagram-caption">首期以 WebRTC 达成浏览器兼容；后续原生端通过同一 Transport Adapter 接入 QUIC。TURN/QUIC relay 都只转发已加密数据，信令、媒体、现有文件服务互不阻塞。</div>
+      </div>
+
+      <div class="decision-cards">
+        <article class="decision-card"><div class="num">A / PROCESS</div><h4>独立 <span class="mono">cc-share-host</span></h4><p>只在共享时启动。崩溃由主应用监督与退避重启；文件服务、消息与托盘保持可用。</p></article>
+        <article class="decision-card"><div class="num">B / SIGNALING</div><h4>新增 <span class="mono">/ws/share</span></h4><p>复用 axum 的限流与来源守卫，但使用独立连接配额、鉴权包和状态机，旧 <span class="mono">/ws</span> 消息格式不变。</p></article>
+        <article class="decision-card"><div class="num">C / TRANSPORT</div><h4>WebRTC P2P 优先</h4><p>视频走 RTP/SRTP，控制走 DataChannel。对称 NAT 或企业网络不允许直连时，才使用 TURN。</p></article>
+      </div>
+    </section>
+
+    <section id="layers">
+      <div class="section-head">
+        <div>
+          <div class="section-no">06 / FOUR LAYERS</div>
+          <h2>采集、编码、传输、输入：每层只做一件事。</h2>
+        </div>
+        <p class="section-summary">
+          模块边界按“最容易失败的资源”切分。任何层失败都能返回明确原因；上层不通过猜测或固定延时判断下层状态。
+        </p>
+      </div>
+
+      <div class="layer-rail">
+        <div class="layer">
+          <div class="layer-no">L1 / CAPTURE</div>
+          <div><h3>CaptureSource：显示源生命周期与坐标真相</h3><p>统一“显示器、窗口、区域”模型，返回内容尺寸、缩放、旋转、显示 ID 与帧时间。源关闭、显示器变化、锁屏时发送结构化的状态事件。</p></div>
+          <div class="layer-tags"><span>ScreenCaptureKit</span><span>Windows Graphics Capture</span><span>XDG ScreenCast Portal</span><span>PipeWire</span><span>X11</span></div>
+        </div>
+        <div class="layer">
+          <div class="layer-no">L2 / ENCODE</div>
+          <div><h3>VideoEncoder：硬件优先、能力协商、连续降级</h3><p>首选 H.264，兼顾浏览器兼容；可选 H.265 只在对端明确支持时使用。硬件编码不可用时切换软件编码，编码失败按 2560→1920→1600→1280→1024→800 的尺寸阶梯回退。</p></div>
+          <div class="layer-tags"><span>VideoToolbox</span><span>Media Foundation</span><span>VAAPI / QSV</span><span>NVENC / AMF</span><span>keyframe request</span></div>
+        </div>
+        <div class="layer">
+          <div class="layer-no">L3 / TRANSPORT</div>
+          <div><h3>Transport Adapter：同一会话语义下择优选择协议</h3><p>浏览器固定走 WebRTC；原生端可在能力协商后升级 QUIC。控制面独立、候选/路径可探测；媒体在线而信令短暂断开时保持画面，路径切换前先暂停输入。</p></div>
+          <div class="layer-tags"><span>WebRTC</span><span>QUIC lanes</span><span>perfect negotiation</span><span>QUIC punch</span><span>TURN / relay</span><span>path probe</span></div>
+        </div>
+        <div class="layer">
+          <div class="layer-no">L4 / INPUT</div>
+          <div><h3>InputSink：只接收已授权、未过期、未重放的事件</h3><p>把归一化坐标映射到实际采集区域；鼠标移动可合并，<span class="mono">down/up</span> 不可丢。控制撤销、断线、切换显示源时主动释放所有按键与鼠标按钮。</p></div>
+          <div class="layer-tags"><span>CGEvent</span><span>SendInput + UIPI</span><span>libei / RemoteDesktop Portal</span><span>XTest</span><span>release-all</span></div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>传输可切换，输入语义必须保持一致</strong>
+        <p>无论走 WebRTC 还是 QUIC，坐标都映射到“视频可见帧”而非窗口外框；输入携带源 revision。路径切换时先 `release-all`，新路径稳定并验证 controllerId/epoch 后才恢复输入，避免同一次按键在两条路径重复执行。</p>
+      </div>
+    </section>
+
+    <section id="session">
+      <div class="section-head">
+        <div>
+          <div class="section-no">07 / SESSION &amp; CONSENT</div>
+          <h2>观看和控制是两种权限，不能共用一个布尔值。</h2>
+        </div>
+        <p class="section-summary">
+          v2 把“找设备”“证明设备”“批准操作”拆成三层：一次性票据或 SPAKE2 短码负责加入，
+          设备公钥负责身份，宿主逐会话确认负责授权。Tailnet/VPN 只提供网络路径，不能越过最后一步。
+        </p>
+      </div>
+
+      <div class="state-map">
+        <div class="state-scroll">
+          <div class="state-row" aria-label="共享会话状态机">
+            <div class="state-node"><span>S0</span><b>Idle</b><p>无共享；侧栏可发起新会话。</p></div><div class="state-arrow">›</div>
+            <div class="state-node"><span>S1</span><b>SourceSelected</b><p>选择显示器和权限，生成预览。</p></div><div class="state-arrow">›</div>
+            <div class="state-node"><span>S2</span><b>WaitingViewer</b><p>一次性票据、链接、二维码有效。</p></div><div class="state-arrow">›</div>
+            <div class="state-node"><span>S3</span><b>Negotiating</b><p>WebRTC SDP/ICE；原生端同时探测 QUIC。</p></div><div class="state-arrow">›</div>
+            <div class="state-node hot"><span>S4</span><b>ViewOnly</b><p>视频正常；输入能力关闭。</p></div><div class="state-arrow">›</div>
+            <div class="state-node control"><span>S5</span><b>ControlGranted</b><p>宿主批准；唯一控制器激活。</p></div><div class="state-arrow">›</div>
+            <div class="state-node control"><span>S6</span><b>InputActive</b><p>校验 epoch seq；60Hz 输入。</p></div>
+          </div>
+        </div>
+        <div class="state-secondary">
+          <div class="state-note"><b>Reconnecting</b><br>先暂停输入；ICE restart / QUIC reconnect；路径切换成功后重新确认控制租约。</div>
+          <div class="state-note"><b>Suspended</b><br>宿主锁屏、系统休眠、显示源关闭或权限被撤销；停止发送新帧并释放所有输入。</div>
+          <div class="state-note"><b>Ended</b><br>票据作废、Peer 关闭、审计只记录结束原因，不保存屏幕帧或按键正文。</div>
+        </div>
+      </div>
+
+      <div class="permission-flow" aria-label="控制授权流程">
+        <div class="perm-step"><span>VIEWER 01</span><b>请求控制</b><p>明确说明将发送鼠标、键盘和触摸输入。</p></div>
+        <div class="perm-arrow">→</div>
+        <div class="perm-step"><span>HOST 02</span><b>本机审批</b><p>显示观看者昵称、来源、只读或允许一次。</p></div>
+        <div class="perm-arrow">→</div>
+        <div class="perm-step"><span>HOST 03</span><b>创建租约</b><p>生成 controllerId、epoch 和到期时间。</p></div>
+        <div class="perm-arrow">→</div>
+        <div class="perm-step"><span>BOTH 04</span><b>开始 / 随时撤销</b><p>宿主停止按钮始终本地可用，撤销立即生效。</p></div>
+      </div>
+
+      <div class="integration-list">
+        <div class="integration-item"><span>JOIN / QR</span><h3>128-bit 一次性票据</h3><p>链接把票据放在 fragment 中，客户端经 WebSocket 首包提交；服务端只存摘要，加入成功即消费。</p></div>
+        <div class="integration-item"><span>JOIN / CODE</span><h3>短码使用 SPAKE2</h3><p>手工 6 位码不直接充当密钥，也不经信令明文传输。每次尝试只允许一次在线猜测；5 次失败重置为新的码。</p></div>
+        <div class="integration-item"><span>IDENTITY</span><h3>TOFU + 安全码</h3><p>本机保存主机公钥；首次连接或身份变化时，两端显示同一安全码。变化未经重新配对时拒绝自动重连。</p></div>
+        <div class="integration-item"><span>TRUST</span><h3>可信设备是附加条件</h3><p>可选“仅允许可信设备”；即使设备在生产端被信任，观看和控制仍分别授权，默认不静默接管。</p></div>
+      </div>
+    </section>
+
+    <section id="protocol">
+      <div class="section-head">
+        <div>
+          <div class="section-no">08 / PROTOCOL</div>
+          <h2>v2 协议先协商能力，再为同一会话选择传输。</h2>
+        </div>
+        <p class="section-summary">
+          API 使用版本化前缀，旧 CC Flash 客户端不受影响。能力交换只描述“我能用什么”，不下发授权结论；
+          信令连接后必须先鉴权，1 秒内未完成即关闭。
+        </p>
+      </div>
+
+      <div class="protocol-grid">
+        <div class="protocol-panel">
+          <div class="card-head"><h3>建议的 HTTP / WebSocket 接口</h3><span>VERSIONED</span></div>
+          <div class="endpoint-list">
+            <div class="endpoint"><span class="method">GET</span><div><code>/api/share/v2/capabilities</code><small>返回版本、编解码、传输 adapter、平台输入和网络类型；不包含身份或授权结论。</small></div></div>
+            <div class="endpoint"><span class="method">POST</span><div><code>/api/share/v2/sessions</code><small>仅桌面本地壳可创建；返回 sessionId、一次性票据、过期时间和初始 transport plan。</small></div></div>
+            <div class="endpoint"><span class="method">POST</span><div><code>/api/share/v2/sessions/{id}/join</code><small>票据或 SPAKE2 加入；验证来源、版本、频次与设备身份。</small></div></div>
+            <div class="endpoint"><span class="method ws">WS</span><div><code>/ws/share</code><small>只交换 capability、SDP、ICE、QUIC 候选、路径探测和授权状态。</small></div></div>
+            <div class="endpoint"><span class="method">POST</span><div><code>/api/share/v2/sessions/{id}/transport</code><small>提交候选 transport plan；宿主确认最终路径，浏览器只允许 WebRTC。</small></div></div>
+            <div class="endpoint"><span class="method">POST</span><div><code>/api/share/v2/sessions/{id}/control/grant|revoke</code><small>仅宿主本地服务批准或撤销；改变 controller epoch。</small></div></div>
+            <div class="endpoint"><span class="method">DELETE</span><div><code>/api/share/v2/sessions/{id}</code><small>销毁票据、撤销输入、关闭两种 transport，并记录结构化结束原因。</small></div></div>
+          </div>
+        </div>
+
+        <div class="protocol-panel">
+          <div class="card-head"><h3>实时通道职责</h3><span>NO MULTIPLEXING</span></div>
+          <div class="channel-stack">
+            <div class="channel"><div class="channel-top"><code>media / video</code><span class="lossy">RTP · QUIC</span></div><p>WebRTC 使用 RTP/SRTP；原生 QUIC 使用分帧 stream。关键帧与码率反馈语义保持一致。</p></div>
+            <div class="channel"><div class="channel-top"><code>share-control</code><span class="reliable">ORDERED</span></div><p>WebRTC DataChannel 或 QUIC control lane；授权、输入与 release-all 不跨路径重复执行。</p></div>
+            <div class="channel"><div class="channel-top"><code>share-telemetry</code><span class="lossy">LATEST</span></div><p>WebRTC datagram/DataChannel 或 QUIC datagram；旧指标可丢，用于自适应。</p></div>
+            <div class="channel"><div class="channel-top"><code>/ws/share</code><span class="reliable">SIGNALING</span></div><p>能力、SDP、ICE、QUIC 候选、transport plan；不传画面、文件或按键正文。</p></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-bar"><span>share-control / event envelope</span><span>v2 · transport-aware · sequence checked</span></div>
+        <div class="code-shell">
+<pre>{
+  <span class="tok-key">"v"</span>: 1,
+  <span class="tok-key">"type"</span>: <span class="tok-str">"input"</span>,
+  <span class="tok-key">"sessionId"</span>: <span class="tok-str">"shr_01J..."</span>,
+  <span class="tok-key">"controllerId"</span>: <span class="tok-str">"ctl_..."</span>,
+  <span class="tok-key">"transport"</span>: <span class="tok-str">"quic"</span>,
+  <span class="tok-key">"epoch"</span>: <span class="tok-num">7</span>,
+  <span class="tok-key">"seq"</span>: <span class="tok-num">184</span>,
+  <span class="tok-key">"sourceRevision"</span>: <span class="tok-num">12</span>,
+  <span class="tok-key">"events"</span>: [
+    { <span class="tok-key">"k"</span>: <span class="tok-str">"pointer.move"</span>, <span class="tok-key">"x"</span>: <span class="tok-num">4211</span>, <span class="tok-key">"y"</span>: <span class="tok-num">1967</span> },
+    { <span class="tok-key">"k"</span>: <span class="tok-str">"pointer.button"</span>, <span class="tok-key">"button"</span>: <span class="tok-str">"left"</span>, <span class="tok-key">"action"</span>: <span class="tok-str">"down"</span> },
+    { <span class="tok-key">"k"</span>: <span class="tok-str">"key"</span>, <span class="tok-key">"code"</span>: <span class="tok-str">"KeyV"</span>, <span class="tok-key">"mod"</span>: [<span class="tok-str">"Meta"</span>], <span class="tok-key">"action"</span>: <span class="tok-str">"down"</span> }
+  ]
+}</pre>
+        </div>
+      </div>
+
+      <div class="callout amber">
+        <strong>输入队列的丢弃规则</strong>
+        <p><span class="mono">pointer.move</span> 可合并为最高 60Hz；<span class="mono">pointer.button.up</span>、<span class="mono">key.up</span>、<span class="mono">release-all</span> 和租约撤销不可丢。队列达到阈值时先丢弃旧移动事件，再保留释放与授权事件；绝不能只丢掉按键抬起。</p>
+      </div>
+    </section>
+
+    <section id="webrtc">
+      <div class="section-head">
+        <div>
+          <div class="section-no">09 / PATH SELECTION</div>
+          <h2>优先私网/局域网直连，其次 P2P，最后才中继。</h2>
+        </div>
+        <p class="section-summary">
+          WebRTC 遵循 perfect negotiation 并缓存早到候选；QUIC Adapter 使用独立路径探测和证书指纹。
+          两种路径都必须先完成 CC Flash 身份和授权验证，不因进入 Tailnet 而自动获得控制权限。
+        </p>
+      </div>
+
+      <div class="network-lines">
+        <div class="network-card"><span>01 / TAILNET</span><h3>既有私网直达</h3><p>检测到 Tailscale/VPN 地址时作为首选候选，但不自动安装 Tailscale，也不把 tailnet ACL 当作 CC Flash 授权。</p></div>
+        <div class="network-card"><span>02 / WEBRTC</span><h3>浏览器兼容路径</h3><p>STUN 发现公网映射，DTLS/SRTP 保护媒体；适合免安装浏览器和手机。</p></div>
+        <div class="network-card"><span>03 / QUIC</span><h3>原生性能路径</h3><p>CC Flash 原生端协商成功后尝试 QUIC；独立 control/video/telemetry lane，失败继续 WebRTC。</p></div>
+        <div class="network-card"><span>04 / RELAY</span><h3>安全中继兜底</h3><p>TURN 或 QUIC relay 只缓冲/转发密文。配额、max stream 和 idle timeout 防止资源耗尽。</p></div>
+      </div>
+
+      <div class="recovery" aria-label="网络故障降级策略">
+        <div><b>0–1 秒</b><small>显示“网络波动”，保持当前帧和输入租约。</small></div>
+        <div><b>1–3 秒</b><small>降低码率/分辨率，请求关键帧，暂停非关键移动。</small></div>
+        <div><b>3–8 秒</b><small>ICE restart；观众看到自动重连倒计时。</small></div>
+        <div><b>8–30 秒</b><small>允许 TURN/信令重连；控制暂时关闭并释放按键。</small></div>
+        <div><b>30 秒</b><small>结束会话，票据作废；宿主保留明确的结束原因。</small></div>
+      </div>
+
+      <div class="decision-cards">
+        <article class="decision-card"><div class="num">V2.0</div><h4>WebRTC 先落地</h4><p>默认 1080p/30fps，兼容浏览器；先把授权、输入、采集和故障状态验证完整。</p></article>
+        <article class="decision-card"><div class="num">V2.1</div><h4>QUIC 灰度</h4><p>仅原生端、同版本、双方能力允许时启用；按 P50/P95 延迟、恢复时间和 CPU 达标逐步放量。</p></article>
+        <article class="decision-card"><div class="num">SAFETY</div><h4>换路先停控制</h4><p>路径切换前释放输入；画面可短暂等待，键盘/鼠标按钮不能在旧、新路径各执行一次。</p></article>
+      </div>
+    </section>
+
+    <section id="platform">
+      <div class="section-head">
+        <div>
+          <div class="section-no">10 / PLATFORM MATRIX</div>
+          <h2>宿主只做桌面；观看端保持跨设备、免安装。</h2>
+        </div>
+        <p class="section-summary">
+          macOS 与 Windows 是首发宿主，Linux 先作为可构建桌面宿主；手机和平板只作为观看与控制端，避免把移动系统权限与桌面采集模型混在一起。
+        </p>
+      </div>
+
+      <div class="platform-matrix">
+        <article class="platform-card">
+          <div class="card-head"><h3>macOS 11+</h3><span>首发</span></div>
+          <div class="platform-body">
+            <dl>
+              <div class="platform-row"><dt>采集</dt><dd>ScreenCaptureKit；显示器、窗口与动态内容更新事件。</dd></div>
+              <div class="platform-row"><dt>编码</dt><dd>VideoToolbox 硬件 H.264，支持失败后软件编码。</dd></div>
+              <div class="platform-row"><dt>输入</dt><dd>CGEvent；需要“屏幕录制”和“辅助功能”权限。</dd></div>
+              <div class="platform-row"><dt>风险</dt><dd>系统更新可能重置授权；必须提供明确的系统设置跳转和重新检测。</dd></div>
+            </dl>
+          </div>
+        </article>
+        <article class="platform-card">
+          <div class="card-head"><h3>Windows 10 / 11</h3><span>首发</span></div>
+          <div class="platform-body">
+            <dl>
+              <div class="platform-row"><dt>采集</dt><dd>Windows Graphics Capture；显示器与窗口场景分开处理。</dd></div>
+              <div class="platform-row"><dt>编码</dt><dd>Media Foundation 硬件 H.264，必要时回退软件路径。</dd></div>
+              <div class="platform-row"><dt>输入</dt><dd>SendInput；高 DPI 使用感知坐标，不能直接发送屏幕物理像素。</dd></div>
+              <div class="platform-row"><dt>风险</dt><dd>UIPI 阻止非提权进程向提权窗口注入。不要静默提权，显示“此窗口不可控制”。</dd></div>
+            </dl>
+          </div>
+        </article>
+        <article class="platform-card">
+          <div class="card-head"><h3>Linux · Wayland</h3><span>分阶段</span></div>
+          <div class="platform-body">
+            <dl>
+              <div class="platform-row"><dt>采集</dt><dd>XDG Desktop Portal ScreenCast + PipeWire。</dd></div>
+              <div class="platform-row"><dt>编码</dt><dd>优先 VAAPI/QSV；按设备能力探测，不假设所有发行版一致。</dd></div>
+              <div class="platform-row"><dt>输入</dt><dd>RemoteDesktop Portal / libei；没有权限时不假装支持。</dd></div>
+              <div class="platform-row"><dt>风险</dt><dd>合成器差异大；先支持常用 GNOME/KDE，工作区和多屏行为要单独验收。</dd></div>
+            </dl>
+          </div>
+        </article>
+        <article class="platform-card">
+          <div class="card-head"><h3>Linux · X11</h3><span>兼容</span></div>
+          <div class="platform-body">
+            <dl>
+              <div class="platform-row"><dt>采集</dt><dd>X11 screen capture；处理多根窗口和缩放。</dd></div>
+              <div class="platform-row"><dt>编码</dt><dd>与 Wayland 相同的编码抽象，可复用降级策略。</dd></div>
+              <div class="platform-row"><dt>输入</dt><dd>XTest；限制在明确的显示区域。</dd></div>
+              <div class="platform-row"><dt>风险</dt><dd>窗口管理器差异、混合 DPI 与安全隔离较弱，需在 UI 明确提示。</dd></div>
+            </dl>
+          </div>
+        </article>
+      </div>
+
+      <div class="callout amber">
+        <strong>Tailscale / WireGuard 作为可选私网路径</strong>
+        <p>CC Flash 检测到 Tailscale 地址或用户手动填写私网地址时，可跳过 STUN/TURN，直接使用现有本地 HTTP/WebSocket 与 WebRTC/QUIC。应用不会自动安装 VPN、修改系统路由或强制登录第三方账号；浏览器观看端仍需自己处于可访问该私网的网络。</p>
+      </div>
+
+      <div class="callout">
+        <strong>观看端矩阵</strong>
+        <p>Chrome、Edge、Firefox、Safari 现代版本；Android/iOS 浏览器使用触控板模式。手机端直接点击精确坐标与双指缩放容易误触，因此默认以相对移动触控板控制，直接触控作为显式选项。</p>
+      </div>
+    </section>
+
+    <section id="ui">
+      <div class="section-head">
+        <div>
+          <div class="section-no">11 / UI BLUEPRINT</div>
+          <h2>v2 UI 从“设备工作台”出发：共享、连接、最近设备在同一入口。</h2>
+        </div>
+        <p class="section-summary">
+          沿用 CC Flash 石墨底色、薄荷在线态和琥珀操作色。本期在侧栏新增“远程设备”，内部以“本机共享 / 远程控制 / 最近设备 / 私网与中继”四区组织；
+          悬浮球继续承担扫码和快传，不叠加高权限远控入口。所有关键控件不小于 40–44px，移动端输入文字至少 16px。
+        </p>
+      </div>
+
+      <div class="ui-stage">
+        <div class="ui-tabs" role="tablist" aria-label="共享桌面界面预览">
+          <button role="tab" aria-selected="true" aria-controls="panel-device-hub" id="tab-device-hub">远程设备 · 工作台</button>
+          <button role="tab" aria-selected="false" aria-controls="panel-host-setup" id="tab-host-setup">宿主 · 新建共享</button>
+          <button role="tab" aria-selected="false" aria-controls="panel-host-live" id="tab-host-live">宿主 · 运行中</button>
+          <button role="tab" aria-selected="false" aria-controls="panel-viewer" id="tab-viewer">观看端 · 桌面</button>
+          <button role="tab" aria-selected="false" aria-controls="panel-mobile" id="tab-mobile">观看端 · 手机</button>
+          <button role="tab" aria-selected="false" aria-controls="panel-consent" id="tab-consent">控制授权</button>
+        </div>
+        <div class="ui-panels">
+          <div class="ui-panel active" id="panel-device-hub" role="tabpanel" aria-labelledby="tab-device-hub">
+            <div class="app-mock" aria-label="远程设备工作台线框">
+              <aside class="mock-side">
+                <div class="mock-brand"><span class="mock-orb"></span><b>CC Flash</b></div>
+                <div class="mock-nav">
+                  <div><i>↗</i><span>消息发送</span></div>
+                  <div class="active"><i>▣</i><span>远程设备</span></div>
+                  <div><i>◎</i><span>服务中心</span></div>
+                  <div><i>⚙</i><span>CC设置</span></div>
+                </div>
+              </aside>
+              <div class="mock-main">
+                <div class="mock-head">
+                  <div><h3>远程设备</h3><p>共享这台电脑，或连接已验证的设备</p></div>
+                  <span class="mock-live"><i></i>私网已就绪</span>
+                </div>
+                <div class="hub-tabs" role="tablist" aria-label="远程设备分类">
+                  <span class="hub-tab on">本机共享</span><span class="hub-tab">远程控制</span><span class="hub-tab">最近设备</span><span class="hub-tab">私网与中继</span>
+                </div>
+                <div class="hub-grid">
+                  <section class="hub-card">
+                    <h4>这台电脑</h4>
+                    <p>服务在线 · 当前没有进行中的共享</p>
+                    <div class="local-code"><div><b>824 719</b><small>设备码仅用于发现，不等于授权</small></div><button class="setup-action" style="min-width:110px">共享桌面</button></div>
+                    <div class="path-badges"><span class="online">局域网 192.168.1.8</span><span class="online">Tailnet 可用</span><span>P2P 自动</span></div>
+                    <div class="switch-row"><span>允许其他设备申请远程操作</span><span class="switch"></span></div>
+                    <div class="switch-row"><span>仅允许可信设备</span><span class="switch"></span></div>
+                  </section>
+                  <section class="hub-card">
+                    <h4>连接另一台电脑</h4>
+                    <p>输入设备码、一次性链接或私网地址</p>
+                    <div class="setup-section" style="margin-bottom:10px">
+                      <div class="label"><span>连接目标</span><span>SECURE JOIN</span></div>
+                      <div class="radio-row"><span class="on"><i></i>设备码 / 配对码</span><span><i></i>共享链接</span><span><i></i>私网地址</span></div>
+                    </div>
+                    <button class="setup-action" style="width:100%">连接设备</button>
+                    <div class="setup-hint">首次连接会校验设备身份与安全码</div>
+                  </section>
+                </div>
+                <div class="hub-card" style="margin-top:14px">
+                  <h4>最近与可信设备</h4>
+                  <p>状态按在线、可信和最近连接排序</p>
+                  <div class="recent-device-list">
+                    <div class="recent-device"><span class="dev-icon">MB</span><div><b>Hangkun 的 MacBook Pro</b><small>可信设备 · 私网直连 · 在线</small></div><button>连接</button></div>
+                    <div class="recent-device"><span class="dev-icon">PC</span><div><b>Office Windows</b><small>可信设备 · 上次连接 18:42</small></div><button>连接</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-panel" id="panel-host-setup" role="tabpanel" aria-labelledby="tab-host-setup">
+            <div class="app-mock" aria-label="桌面端新建共享线框">
+              <aside class="mock-side">
+                <div class="mock-brand"><span class="mock-orb"></span><b>CC Flash</b></div>
+                <div class="mock-nav">
+                  <div><i>↗</i><span>消息发送</span></div>
+                  <div class="active"><i>▣</i><span>共享桌面</span></div>
+                  <div><i>◎</i><span>服务中心</span></div>
+                  <div><i>⚙</i><span>CC设置</span></div>
+                </div>
+              </aside>
+              <div class="mock-main">
+                <div class="mock-head">
+                  <div><h3>共享这台电脑</h3><p>先预览内容，再生成受控访问链接</p></div>
+                  <span class="mock-live"><i></i>服务在线</span>
+                </div>
+                <div class="mock-setup">
+                  <div class="screen-preview">
+                    <div class="remote-canvas"></div>
+                    <div class="fake-window">
+                      <div class="fake-window-bar"><i></i><i></i><i></i></div>
+                      <div class="fake-content">
+                        <div class="fake-avatar"></div>
+                        <div class="fake-lines"><i></i><i></i><i></i><i></i><i></i></div>
+                      </div>
+                    </div>
+                    <span class="preview-badge">实时预览 · 不会上传到云端</span>
+                    <div class="preview-source"><div><b>显示器 1 · 内建 Retina</b><span>2560 × 1600 · 30 fps</span></div><button>切换内容</button></div>
+                  </div>
+                  <div class="setup-panel">
+                    <div class="setup-section">
+                      <div class="label"><span>共享范围</span><span>SOURCE</span></div>
+                      <div class="radio-row">
+                        <span class="on"><i></i>整个显示器</span>
+                        <span><i></i>应用窗口</span>
+                        <span><i></i>自定义区域</span>
+                      </div>
+                    </div>
+                    <div class="setup-section">
+                      <div class="label"><span>访问权限</span><span>DEFAULT SAFE</span></div>
+                      <div class="switch-row"><span>允许观看</span><span class="switch on"></span></div>
+                      <div class="switch-row"><span>允许申请远程操作</span><span class="switch"></span></div>
+                      <div class="switch-row"><span>同步剪贴板</span><span class="switch"></span></div>
+                    </div>
+                    <div class="setup-section">
+                      <div class="label"><span>访问有效期</span><span>SESSION</span></div>
+                      <div class="radio-row"><span class="on"><i></i>直到我结束共享</span><span><i></i>30 分钟</span></div>
+                    </div>
+                    <button class="setup-action">创建共享会话</button>
+                    <div class="setup-hint">默认只读 · 生成 6 位配对码与一次性访问链接</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-panel" id="panel-host-live" role="tabpanel" aria-labelledby="tab-host-live">
+            <div class="live-mock">
+              <div class="live-top">
+                <div class="live-title"><span class="mock-orb" style="width:28px;height:28px"></span><div><b>正在共享 · 显示器 1</b><span>1 位观看者 · 远程操作已授权</span></div></div>
+                <div class="live-actions"><button>复制链接</button><button>暂停画面</button><button class="stop">结束共享</button></div>
+              </div>
+              <div class="live-screen">
+                <div class="live-desktop">
+                  <div class="control-banner"><span aria-hidden="true">⌁</span> 小李正在控制这台电脑 · 09:42 后可自动撤销</div>
+                  <div class="desktop-window">
+                    <div class="ww"></div>
+                    <div class="wc"><div class="ws"></div><div class="wm"><i></i><i></i><i></i></div></div>
+                  </div>
+                  <div class="cursor"></div>
+                  <div class="desktop-dock"><i></i><i></i><i></i><i></i></div>
+                </div>
+                <div class="live-toolbar">
+                  <button>画质 自动</button><button>码率 4.2 Mbps</button><button>延迟 62 ms</button><button>撤销控制</button><button>结束</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-panel" id="panel-viewer" role="tabpanel" aria-labelledby="tab-viewer">
+            <div class="viewer-mock">
+              <div class="viewer-head">
+                <button class="back" aria-label="返回">‹</button>
+                <div class="viewer-peer"><b>小航的 MacBook Pro</b><span>共享会话 · 内网直连</span></div>
+                <div class="right"><span class="metric-pill">62 ms</span><span class="metric-pill">4.2 Mbps</span><span class="mock-live"><i></i>控制中</span></div>
+              </div>
+              <div class="viewer-stage">
+                <div class="viewer-monitor">
+                  <div class="vm-bar"><i></i><i></i><i></i></div>
+                  <div class="vm-body"><div class="vm-side"></div><div class="vm-main"><div class="vm-card"></div><div class="vm-card"></div><div class="vm-card"></div><div class="vm-card"></div></div></div>
+                </div>
+                <div class="control-lease">CONTROL LEASE · 09:42</div>
+                <div class="viewer-tools">
+                  <button>画质</button><button>全屏</button><button>键盘</button><button class="primary">释放控制</button><button>断开</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-panel" id="panel-mobile" role="tabpanel" aria-labelledby="tab-mobile">
+            <div class="phone-wrap">
+              <div class="phone" aria-label="手机观看端线框">
+                <div class="phone-head"><button class="back" aria-label="返回">‹</button><div><b>小李的 Windows</b><span>已连接 · 内网</span></div><span class="phone-badge">控制中</span></div>
+                <div class="phone-screen">
+                  <div class="phone-video"><div class="phone-cursor"></div></div>
+                  <div class="phone-status"><span>48 ms</span><span>3.8 Mbps</span><span>1080p</span><span>触控板</span></div>
+                  <div class="touchpad">
+                    <div class="touchpad-top"><span>单指移动</span><span>双指滚动</span></div>
+                    <div class="touchpad-center">拖动</div>
+                    <div class="touchpad-actions"><button>显示键盘</button><button>释放控制</button></div>
+                  </div>
+                </div>
+                <div class="phone-bottom"><span>画质</span><span>全屏</span><span>分享</span><span>断开</span></div>
+              </div>
+              <div class="phone-aside">
+                <div class="guideline"><span>MOBILE INPUT</span><h4>默认触控板，不默认直接点按</h4><p>避免页面滚动、缩放手势与远端点击冲突。用户显式切到“直接触控”后才发送绝对坐标。</p></div>
+                <div class="guideline"><span>FOCUS</span><h4>键盘弹出即提示焦点归属</h4><p>屏幕顶部显示“键盘正在发送到远端”，退出时立即释放所有修饰键。</p></div>
+                <div class="guideline"><span>DISCONNECT</span><h4>断开永远在拇指可达区域</h4><p>不依赖自动隐藏工具条；断线、撤销控制与宿主结束都会进入同一个结束面板。</p></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-panel" id="panel-consent" role="tabpanel" aria-labelledby="tab-consent">
+            <div class="dialog-grid">
+              <div class="dialog-demo">
+                <div class="kicker">HOST · EXPLICIT CONSENT</div>
+                <h3 style="margin-top:12px">控制请求不藏在设置里。</h3>
+                <p class="muted small">宿主本机弹出明确的系统内对话框。画面继续播放，控制能力在批准前保持关闭。</p>
+                <div class="permission-dialog">
+                  <header><i>⌁</i><div><b>小李请求控制这台电脑</b><span>来自 192.168.1.23 · 等待你的确认</span></div></header>
+                  <div class="body">
+                    <p>允许后，对方可以：</p>
+                    <ul><li>移动鼠标、点击和滚动</li><li>输入普通键盘按键</li><li>在 10 分钟后自动失去控制，除非你延长</li></ul>
+                    <p>你随时可以点“撤销控制”，或直接结束共享。</p>
+                  </div>
+                  <div class="dialog-actions"><button>拒绝</button><button>仅允许本次</button><button class="primary">允许 10 分钟</button></div>
+                </div>
+              </div>
+              <div class="dialog-demo">
+                <div class="kicker">HOST · LOCAL KILL SWITCH</div>
+                <h3 style="margin-top:12px">本地停止按钮始终可操作。</h3>
+                <p class="muted small">即使远端占用鼠标和键盘，宿主可点击独立悬浮条或系统托盘菜单停止。停止动作先撤销输入，再断媒体。</p>
+                <div class="live-mock" style="min-height:370px;margin-top:15px">
+                  <div class="live-top"><div class="live-title"><span class="mock-orb" style="width:27px;height:27px"></span><div><b>CC Flash · 共享中</b><span>正在被远程控制</span></div></div><div class="live-actions"><button class="stop">立即停止</button></div></div>
+                  <div class="live-screen" style="min-height:300px">
+                    <div class="live-desktop" style="width:84%"><div class="desktop-window" style="width:70%"><div class="ww"></div><div class="wc"><div class="ws"></div><div class="wm"><i></i><i></i><i></i></div></div></div><div class="cursor"></div></div>
+                    <div class="control-banner" style="top:auto;bottom:14px">控制中 · 结束共享不会影响文件与消息服务</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout amber">
+        <strong>详细 UI 设计稿 v2 已单独输出</strong>
+        <p><a href="./CC-Flash-桌面共享UI设计稿-v2.html">打开《CC-Flash-桌面共享UI设计稿-v2.html》</a>：包含设备工作台、共享配置、权限审批、运行中宿主、桌面/手机观看端、弱网路径切换、可信设备、私网设置和错误状态。</p>
+      </div>
+
+      <div class="callout">
+        <strong>入口决策：侧栏主入口 + 会话内工具条</strong>
+        <p>“远程设备”负责发现和管理；进入会话后工具条自动隐藏，只保留网络、画面与控制三个高频维度。结束共享、撤销控制始终在宿主本机独立可见。</p>
+      </div>
+    </section>
+
+    <section id="errors">
+      <div class="section-head">
+        <div>
+          <div class="section-no">12 / ERROR STATES</div>
+          <h2>异常必须告诉用户“发生了什么”和“下一步做什么”。</h2>
+        </div>
+        <p class="section-summary">
+          错误文案避免笼统的“连接失败”。每个状态应给出保持或释放权限后的结果，以及重新尝试的明确按钮。
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>场景</th><th>用户看到的文案</th><th>系统动作</th><th>可恢复方式</th></tr></thead>
+          <tbody>
+            <tr><td><strong>拒绝屏幕录制权限</strong></td><td>“CC Flash 需要屏幕录制权限才能共享画面。”</td><td>不创建媒体轨道；不生成有效会话。</td><td>打开系统设置，返回后重新检测。</td></tr>
+            <tr><td><strong>拒绝辅助功能 / 输入权限</strong></td><td>“画面可以继续观看，但这台电脑暂不允许远程操作。”</td><td>保持 ViewOnly；拒绝控制租约。</td><td>授权后重新请求控制。</td></tr>
+            <tr><td><strong>共享窗口已关闭</strong></td><td>“共享的应用窗口已关闭。”</td><td>停止采集、请求最后一帧、控制自动撤销。</td><td>选择新窗口或结束共享。</td></tr>
+            <tr><td><strong>观看者离线</strong></td><td>“观看者已离线，正在等待重新连接。”</td><td>保留 30 秒；释放远端按键。</td><td>超时结束或好友重新加入。</td></tr>
+            <tr><td><strong>P2P 建连失败</strong></td><td>“当前网络不允许直连，正在尝试安全中继。”</td><td>启动 TURN；若未配置则显示网络限制。</td><td>连接同一 Wi-Fi/VPN 或稍后重试。</td></tr>
+            <tr><td><strong>控制器被撤销</strong></td><td>“宿主已收回远程操作权限。”</td><td>输入立即失效；视频保持只读。</td><td>重新请求控制或继续观看。</td></tr>
+            <tr><td><strong>系统锁屏 / 休眠</strong></td><td>“电脑已锁定，共享会自动暂停。”</td><td>停止发送新帧；撤销租约；释放所有按键。</td><td>解锁后重新确认是否继续。</td></tr>
+            <tr><td><strong>编码器失败</strong></td><td>“正在切换更稳定的画质模式。”</td><td>请求关键帧；按阶梯降级；记录原因码。</td><td>自动恢复，无需用户操作。</td></tr>
+            <tr><td><strong>浏览器不支持 WebRTC</strong></td><td>“当前浏览器不支持共享桌面，请升级浏览器。”</td><td>不建立半连接状态。</td><td>提供 Chrome/Safari 等支持说明。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="section-head">
+        <div>
+          <div class="section-no">13 / SECURITY &amp; PRIVACY</div>
+          <h2>网络可信不等于应用授权；传输可换，安全底线不换。</h2>
+        </div>
+        <p class="section-summary">
+          Tailnet 只是网络层，TURN 只是转发层，两者都不授予远控权限。CC Flash 继续使用应用层身份、票据、逐会话确认和控制租约，并彻底移除明文兼容路径。
+        </p>
+      </div>
+
+      <div class="security-grid">
+        <article class="security-card"><div class="icon">AUTH</div><h3>短码不是访问凭证</h3><p>6 位码只在短窗口内查找会话；真正的加入凭证是随机 <code>128-bit</code> 一次性票据，且只在 WebSocket 首包发送。</p></article>
+        <article class="security-card"><div class="icon">CONSENT</div><h3>逐会话控制批准</h3><p>观看者只能请求，不能自行切换为控制。宿主可限制“一次 / 本会话 / 10 分钟”，每次批准产生新 epoch。</p></article>
+        <article class="security-card"><div class="icon">LEASE</div><h3>租约到期自动撤销</h3><p>控制租约包含 controllerId、sessionId、epoch、到期时间。任何字段不匹配都拒绝输入。</p></article>
+        <article class="security-card"><div class="icon">SEQ</div><h3>防重放与迟到输入</h3><p>输入序号单调递增；旧 epoch、重复序号或超过时间窗的事件直接丢弃，不执行“稍后补发”。</p></article>
+        <article class="security-card"><div class="icon">KILL</div><h3>本地停止不可被遮挡</h3><p>宿主菜单、托盘项和悬浮提示均能停止共享；结束顺序固定为撤销输入、关闭 Peer、销毁会话。</p></article>
+        <article class="security-card"><div class="icon">CLIP</div><h3>剪贴板默认关闭</h3><p>剪贴板可能包含密码、验证码与令牌。只有显式开启并提供敏感信息提醒，才允许受控同步。</p></article>
+        <article class="security-card"><div class="icon">AUDIT</div><h3>不记录屏幕和按键正文</h3><p>审计只保存会话 ID、角色、批准、撤销、结束原因、错误码和非敏感指标。</p></article>
+        <article class="security-card"><div class="icon">NET</div><h3>公网不默认开放</h3><p>宿主服务继续采用 LAN 来源限制；跨网络通过 WebRTC/TURN 或 VPN，不把明文控制接口直接暴露公网。</p></article>
+        <article class="security-card"><div class="icon">LIC</div><h3>许可证边界明确</h3><p>AirHand MIT 可审计借鉴，Tailscale BSD；CrossDesk GPL-3.0、RustDesk AGPL-3.0、Sunshine GPL-3.0 仅参考设计，不直接复制。</p></article>
+        <article class="security-card"><div class="icon">PAKE</div><h3>短码使用 SPAKE2</h3><p>手工 6 位码在线证明，不直接作为会话密钥，也不经信令明文发送；每次失败只允许一次离线猜测价值。</p></article>
+        <article class="security-card"><div class="icon">FAIL</div><h3>不保留明文兼容</h3><p>缺少 DTLS、SRTP 或 QUIC 证书绑定即拒绝媒体/控制。旧客户端只能升级，不能降级到未加密传输。</p></article>
+        <article class="security-card"><div class="icon">VPN</div><h3>VPN/Tailnet 只加网络身份</h3><p>可以从 tailnet ACL 或 WhoIs 获得附加信号，但最终控制仍需 CC Flash session grant、controller lease 和本地停止。</p></article>
+      </div>
+
+      <div class="callout coral">
+        <strong>隐私默认值</strong>
+        <p>共享前先显示完整预览；锁屏后自动暂停；默认不录音、不录屏、不同步剪贴板、不持久化原始帧；结束会话立即清除票据与临时编码缓冲。</p>
+      </div>
+    </section>
+
+    <section id="stability">
+      <div class="section-head">
+        <div>
+          <div class="section-no">14 / RELIABILITY &amp; BUDGET</div>
+          <h2>稳定性来自资源边界、明确状态和可预测降级。</h2>
+        </div>
+        <p class="section-summary">
+          下列数值是发布目标，不是当前实测结果。所有指标都应在 macOS、Windows、Linux 和至少一组移动浏览器上按同一口径采样。
+        </p>
+      </div>
+
+      <div class="stability-grid">
+        <div class="stability-panel">
+          <h3>故障隔离策略</h3>
+          <div class="stability-list">
+            <div class="stability-item"><span>01</span><p><b>Supervisor 看门狗</b>：捕获进程心跳、首帧时间、队列水位和编码状态；连续失败采用指数退避重启。</p></div>
+            <div class="stability-item"><span>02</span><p><b>有界队列</b>：输入、ICE candidate 和遥测都设上限。输入可合并移动；候选队列满时淘汰最旧候选并记原因。</p></div>
+            <div class="stability-item"><span>03</span><p><b>资源硬上限</b>：同时只允许一场共享和一名控制器；媒体工作进程退出时不影响文件 HTTP 服务。</p></div>
+            <div class="stability-item"><span>04</span><p><b>状态事件幂等</b>：会话 epoch 与状态 revision 防止迟到事件覆盖新状态；重连不重复授予权限。</p></div>
+            <div class="stability-item"><span>05</span><p><b>关闭顺序固定</b>：撤销输入租约 → 释放按键 → 停止采集 → 关闭 Peer → 销毁票据 → 记录结束原因。</p></div>
+          </div>
+        </div>
+        <div class="stability-panel">
+          <h3>性能预算 · LAN 首发目标</h3>
+          <table class="budget-table" style="min-width:0;border:0">
+            <tbody>
+              <tr><td>默认画面</td><td>1080p / 30fps / H.264 硬件编码</td></tr>
+              <tr><td>码率范围</td><td>2–10 Mbps 自适应；文字场景优先清晰度</td></tr>
+              <tr><td>输入帧率</td><td>移动事件最高 60Hz；按键立即发送</td></tr>
+              <tr><td>延迟目标</td><td>LAN P50 ≤ 120ms，P95 ≤ 250ms</td></tr>
+              <tr><td>冷启动目标</td><td>已授权后 2.5s 内出现首帧</td></tr>
+              <tr><td>恢复目标</td><td>短暂网络抖动后 8s 内恢复画面</td></tr>
+              <tr><td>工作进程</td><td>内存目标 &lt; 180MB；空闲时不常驻</td></tr>
+              <tr><td>画面缓存</td><td>只保留当前帧/少量关键包，不落盘原始内容</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="integration-list">
+        <div class="integration-item"><span>PATH SWITCH</span><h3>输入暂停 ≤ 100ms</h3><p>检测到路径质量变化或 transport 切换时，先暂停并释放输入；画面恢复后可继续只看，控制需要重新确认。</p></div>
+        <div class="integration-item"><span>QUEUE</span><h3>候选与帧队列有上限</h3><p>ICE/QUIC 候选去重并限长；编码端只保留少量 in-flight 帧，超时转关键帧，不等待无限重传。</p></div>
+        <div class="integration-item"><span>NATIVE QUIC</span><h3>灰度指标</h3><p>只有 P50/P95 延迟、首帧、弱网恢复、CPU、内存均不劣于 WebRTC 基线时才扩大范围。</p></div>
+        <div class="integration-item"><span>RELAY</span><h3>资源硬限制</h3><p>每会话最大 stream/缓冲、空闲超时和每来源连接上限；达到限制只影响共享，不拖垮 CC Flash 文件服务。</p></div>
+      </div>
+
+      <div class="decision-cards">
+        <article class="decision-card"><div class="num">WATCHDOG</div><h4>首帧超时</h4><p>权限通过后 8 秒仍无首帧，展示“采集失败/编码失败”并收集无内容诊断，不无限转圈。</p></article>
+        <article class="decision-card"><div class="num">BACKPRESSURE</div><h4>只保最新画面</h4><p>渲染落后时丢旧帧，连续丢帧触发码率/分辨率下调，避免延迟越积越大。</p></article>
+        <article class="decision-card"><div class="num">RECOVERY</div><h4>控制先于画面关闭</h4><p>任何不确定连接状态都先暂停控制，画面恢复后仍需确认控制租约，不能自动复活输入。</p></article>
+      </div>
+    </section>
+
+    <section id="rollout">
+      <div class="section-head">
+        <div>
+          <div class="section-no">15 / ROLLOUT</div>
+          <h2>四阶段落地，每阶段都可独立验收与回滚。</h2>
+        </div>
+        <p class="section-summary">
+          初版只解决“受控观看与操作”，不一次塞入音频、文件拖放、多人协作和云端账号。这样能把安全与稳定性验证集中在真正的风险上。
+        </p>
+      </div>
+
+      <div class="rollout">
+        <article class="phase"><span>PHASE 01</span><h3>会话与安全骨架</h3><ul><li>新 API 与 <span class="mono">/ws/share</span></li><li>一次性票据、配对码、角色</li><li>状态机、审计字段、限流</li><li>无媒体双端握手 Demo</li></ul></article>
+        <article class="phase"><span>PHASE 02</span><h3>观看链路</h3><ul><li>原生采集与硬件编码</li><li>WebRTC 视频/ICE</li><li>观看端全屏和指标</li><li>失败阶梯与重连</li></ul></article>
+        <article class="phase"><span>PHASE 03</span><h3>受控操作</h3><ul><li>宿主审批与租约</li><li>鼠标、键盘、触摸</li><li>本地停止与 release-all</li><li>多屏/DPI 坐标验收</li></ul></article>
+        <article class="phase"><span>PHASE 04</span><h3>性能层与扩展</h3><ul><li>QUIC Adapter 灰度</li><li>Tailnet 私网路径与诊断</li><li>TURN 配额与自适应</li><li>会话坞/多设备仅作后续</li></ul></article>
+      </div>
+
+      <div class="acceptance">
+        <div class="kicker">RELEASE GATE · 建议验收口径</div>
+        <div class="acceptance-grid">
+          <div class="accept"><b>权限</b><span>未批准控制时，所有输入包均被拒；撤销后 100% 释放按键与按钮。</span></div>
+          <div class="accept"><b>弱网</b><span>1s / 5s / 15s 中断、Wi-Fi 切换与 ICE restart 均返回明确状态。</span></div>
+          <div class="accept"><b>采集</b><span>窗口关闭、显示器切换、锁屏、权限撤销不崩溃、不泄漏帧。</span></div>
+          <div class="accept"><b>多端</b><span>macOS、Windows、Linux 宿主与桌面/移动浏览器观看矩阵逐一回归。</span></div>
+          <div class="accept"><b>安全</b><span>票据重放、短码碰撞、旧 epoch、重复 seq、跨源请求全部拒绝。</span></div>
+          <div class="accept"><b>隔离</b><span>媒体进程崩溃后文件传输、消息和托盘继续工作；退避重启不抖动。</span></div>
+          <div class="accept"><b>体验</b><span>1440、1180、768、393、320px 无页面横向溢出；关键控件 ≥40px。</span></div>
+          <div class="accept"><b>长稳</b><span>至少 2 小时共享和 1,000 次控制事件/权限切换无句柄与内存泄漏。</span></div>
+          <div class="accept"><b>双传输</b><span>WebRTC 与 QUIC 切换前后无重复按键；失败路径不能回退到明文。</span></div>
+          <div class="accept"><b>私网路径</b><span>Tailnet/VPN 可达只减少 NAT 变量，未批准设备仍然无法观看或控制。</span></div>
+          <div class="accept"><b>短码</b><span>SPAKE2 在错误码、重放、并发尝试和中继观测下均不能离线恢复会话密钥。</span></div>
+          <div class="accept"><b>中继</b><span>TURN/QUIC relay 达到流数、缓冲或超时上限时只结束共享，不影响文件与消息服务。</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sources">
+      <div class="section-head">
+        <div>
+          <div class="section-no">16 / REFERENCES</div>
+          <h2>调研与标准依据。</h2>
+        </div>
+        <p class="section-summary">以下链接用于核对产品行为、官方平台能力和协议标准。第三方项目的许可证以其仓库当前声明为准，采用前仍需依赖审计。</p>
+      </div>
+
+      <div class="sources">
+        <a class="source-link" href="https://github.com/sqlpxc/airhand"><i>AH</i><div><b>sqlpxc/airhand</b><span>QUIC 多通道、E2E、直连与媒体恢复；MIT</span></div></a>
+        <a class="source-link" href="https://github.com/kunkundi/crossdesk"><i>CD</i><div><b>kunkundi/crossdesk</b><span>MiniRTC、直连、DeskHub 与可信设备；GPL-3.0-only</span></div></a>
+        <a class="source-link" href="https://github.com/tailscale/tailscale"><i>TS</i><div><b>tailscale/tailscale</b><span>WireGuard 私网、MagicDNS、ACL、DERP 与 tsnet；BSD-3-Clause</span></div></a>
+        <a class="source-link" href="https://transfer.52python.cn/?type=desktop&amp;mode=send"><i>52</i><div><b>transfer.52python.cn</b><span>共享桌面 / 观看桌面页面实测</span></div></a>
+        <a class="source-link" href="https://github.com/MatrixSeven/file-transfer-go"><i>GO</i><div><b>MatrixSeven/file-transfer-go</b><span>Go 信令 + WebRTC 房间；MIT</span></div></a>
+        <a class="source-link" href="https://github.com/Genymobile/scrcpy"><i>SC</i><div><b>Genymobile/scrcpy</b><span>Android 采集、编码、控制和背压；Apache-2.0</span></div></a>
+        <a class="source-link" href="https://github.com/rustdesk/rustdesk"><i>RD</i><div><b>RustDesk</b><span>模块边界、直连/中继策略参考；AGPL-3.0</span></div></a>
+        <a class="source-link" href="https://guacamole.apache.org/doc/gug/guacamole-architecture.html"><i>AG</i><div><b>Apache Guacamole Architecture</b><span>协议翻译服务与浏览器解耦</span></div></a>
+        <a class="source-link" href="https://github.com/novnc/noVNC"><i>NV</i><div><b>noVNC</b><span>浏览器 VNC 客户端与输入映射参考；MPL-2.0 核心</span></div></a>
+        <a class="source-link" href="https://github.com/LizardByte/Sunshine"><i>SU</i><div><b>Sunshine</b><span>硬件编码与低延迟串流参考；GPL-3.0</span></div></a>
+        <a class="source-link" href="https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Perfect_negotiation"><i>PN</i><div><b>MDN · Perfect negotiation</b><span>双方同时发起重协商时的稳定处理方式</span></div></a>
+        <a class="source-link" href="https://www.rfc-editor.org/rfc/rfc8445"><i>ICE</i><div><b>RFC 8445 · ICE</b><span>候选、连接检查与网络路径建立</span></div></a>
+        <a class="source-link" href="https://developer.apple.com/documentation/screencapturekit"><i>SCK</i><div><b>Apple ScreenCaptureKit</b><span>macOS 屏幕与窗口采集框架</span></div></a>
+        <a class="source-link" href="https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture"><i>WGC</i><div><b>Windows Screen Capture</b><span>Windows 屏幕/窗口捕获 API</span></div></a>
+        <a class="source-link" href="https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html"><i>XDG</i><div><b>XDG Desktop Portal · ScreenCast</b><span>Wayland 屏幕共享授权与 PipeWire 会话</span></div></a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <div><b>CC Flash · 共享桌面功能设计方案 v2</b>调研与设计稿 · 2026-12-05 · 基于 v1.3.2</div>
+      <div class="footer-code">DESIGN ONLY · NO BUSINESS CODE MODIFIED<br>target: session core / WebRTC + QUIC / private network / explicit consent</div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const tabs = [...document.querySelectorAll('.ui-tabs [role="tab"]')];
+      const panels = [...document.querySelectorAll('.ui-panel')];
+      function activate(tab) {
+        tabs.forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
+        panels.forEach((panel) => panel.classList.toggle('active', panel.id === tab.getAttribute('aria-controls')));
+      }
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activate(tab));
+        tab.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          let next = index;
+          if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+          if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+          if (event.key === 'Home') next = 0;
+          if (event.key === 'End') next = tabs.length - 1;
+          tabs[next].focus();
+          activate(tabs[next]);
+        });
+      });
+
+      const links = [...document.querySelectorAll('.toc a')];
+      const sections = links.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver((entries) => {
+          const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+          if (!visible) return;
+          links.forEach((link) => link.classList.toggle('active', link.getAttribute('href') === '#' + visible.target.id));
+        }, { rootMargin: '-15% 0px -72% 0px', threshold: [0, .1, .4] });
+        sections.forEach((section) => observer.observe(section));
+      }
+    })();
+  </script>
+</body>
+</html>

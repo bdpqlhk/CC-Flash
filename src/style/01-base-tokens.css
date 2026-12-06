@@ -397,6 +397,13 @@ body.pet-bg-clear { overflow: hidden; background: transparent; }
 
 .sidebar.collapsed .nav-badge { position: absolute; top: 2px; right: 2px; margin-left: 0; }
 
+/* 收起侧栏且未读>0: 只显示小红点(不展示数量); 展开态与移动底栏仍用数字角标 */
+.sidebar.collapsed .nav-dot {
+    position: absolute; top: 8px; right: 10px; width: 8px; height: 8px;
+    border-radius: 50%; background: var(--danger);
+    box-shadow: 0 0 0 2px var(--panel);
+}
+
 .sidebar.collapsed .side-foot { padding: 10px 0; align-items: center; }
 
 .sidebar.collapsed .side-ver,

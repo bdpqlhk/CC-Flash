@@ -206,6 +206,12 @@ onUnmounted(() => {
           <div class="tags"><span class="tag">四页导航</span><span class="tag">多选发送</span><span class="tag">熄屏保活</span><span class="tag">本机节点</span></div>
         </div>
         <div class="card">
+          <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></div>
+          <h3>语音输入与识别</h3>
+          <p>输入框右侧的麦克风按住说、松手出字（讯飞语音识别，中英混说，实时上屏）。对图片文件右键 / 长按，若图里带二维码会自动出现「识别图中二维码」，点一下内容即复制——分享链接、Wi-Fi 密码不用再手抄。手机浏览器的输入框还有扫码入口，扫码即连。</p>
+          <div class="tags"><span class="tag">语音转文字</span><span class="tag">实时上屏</span><span class="tag">识别图中二维码</span><span class="tag">一键复制</span><span class="tag">扫码即连</span></div>
+        </div>
+        <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></svg></div>
           <h3>共享剪贴板</h3>
           <p><b>默认关闭</b>；开启后才与打开本机地址的浏览器/设备共享文本，聊天框粘贴才会回传。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。</p>

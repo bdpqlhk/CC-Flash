@@ -23,7 +23,7 @@ flowchart LR
 
 ```
 src/
-  App.vue              # 界面骨架与编排（<script setup>；约 7,100 行）
+  App.vue              # 界面骨架与编排（<script setup>；约 6,900 行）
   Intro.vue            # 软件内介绍页（章节导航/FAQ）
   composables/         # 13 个领域 composable（从 App.vue 拆出）
                        #   useTheme/useLogs/useClipboardSync/useManualSend/
@@ -43,6 +43,14 @@ src/
   service-control.js   # 服务控制
   share-ticket-cache.js# 分享票据预取/缓存
   pet-activity.js      # 悬浮球新消息/新文件提示
+  ws-bus.js            # WS 事件总线（注册制分发, 单 handler 异常互不阻断）
+  capabilities.js      # 端能力命名表(剪贴板/插件/发现等, 功能查表不散写布尔)
+  contracts/           # 前端边界契约(runtime.js: 讯飞/控制面返回归一化)
+  contracts-sync.test.js # 契约防漂移: contracts.rs 字段快照强相等
+  app/                 # 组合式新模块: useViewRouter/createLifecycle/
+                       #   useFiles/useChat/useSeenWatermark/useXfyunVoice/layers
+  modules/             # 页面模块注册表(视图 id/别名/环境可用性)
+  Intro.vue            # 软件内介绍页（章节导航/FAQ）
 src-tauri/
   src/server.rs        # 服务壳: 路由组装、子模块声明与重导出(原单文件 12,824 行已拆分)
   src/server/          # 功能域子模块:
@@ -51,6 +59,7 @@ src-tauri/
                        #   ws(事件总线) runtime(启停) paths(路径安全/工具)
                        #   clipboard(共享剪贴板) diagnostics(诊断包)
                        #   commands(Tauri 命令) assets(静态资源) tests(自检)
+                       #   contracts(类型化契约) voice(讯飞语音转写代理)
   src/logs.rs          # 日志子系统(warn/普通双 FIFO 环、写入家族、来源限流、清空)
   src/config.rs        # 服务端常量（与 config.js 成对）
   src/lib.rs           # Tauri 装配、托盘、窗口、命令注册

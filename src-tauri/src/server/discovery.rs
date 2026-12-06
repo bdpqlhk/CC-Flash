@@ -95,14 +95,26 @@ pub(crate) fn discovery_token() -> &'static str {
             ui_pref_dir().map(|d| d.join("discovery-token"))
         };
         if let Some(p) = &file {
-            if let Ok(s) = std::fs::read_to_string(p) {
-                let t = s.trim().to_string();
-                if t.len() == 16
-                    && t.bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                {
-                    return t;
+            // 读失败区分类别: NotFound=首次运行正常重生成; 其他错误(网络 home 未挂载/
+            // 权限抖动)保留旧文件并按内存值运行 —— token 是绑定信任锚, 无脑覆盖会击穿
+            // 全部对端的 (id, ip, token) 绑定(2026-12-03 修复目标的回归面)
+            match std::fs::read_to_string(p) {
+                Ok(s) => {
+                    let t = s.trim().to_string();
+                    if t.len() == 16
+                        && t.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    {
+                        return t;
+                    }
                 }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    eprintln!("[discovery] token 文件读取失败(保留内存值, 不覆盖): {e}");
+                    let mut bytes = [0u8; 8];
+                    fill_random(&mut bytes);
+                    return bytes.iter().map(|b| format!("{b:02x}")).collect();
+                }
+                _ => {}
             }
         }
         let mut bytes = [0u8; 8];
@@ -127,14 +139,23 @@ pub(crate) fn discovery_id() -> &'static str {
             ui_pref_dir().map(|d| d.join("discovery-id"))
         };
         if let Some(p) = &file {
-            if let Ok(s) = std::fs::read_to_string(p) {
-                let t = s.trim().to_string();
-                if t.len() == 16
-                    && t.bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                {
-                    return t;
+            match std::fs::read_to_string(p) {
+                Ok(s) => {
+                    let t = s.trim().to_string();
+                    if t.len() == 16
+                        && t.bytes()
+                            .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase())
+                    {
+                        return t;
+                    }
                 }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    eprintln!("[discovery] id 文件读取失败(保留内存值, 不覆盖): {e}");
+                    let mut b = [0u8; 8];
+                    fill_random(&mut b);
+                    return b.iter().map(|x| format!("{x:02x}")).collect();
+                }
+                _ => {}
             }
         }
         let mut b = [0u8; 8];
@@ -1407,7 +1428,7 @@ pub(crate) fn discovery_status_json() -> serde_json::Value {
 
 /// 本机当前应当广播的发现报文。返回 None = 服务未在局域网监听, 不应对外宣告。
 pub(crate) fn announce_packet_bytes() -> Option<Vec<u8>> {
-    let port = PORT.load(Ordering::Relaxed);
+    let port = service_port().load(Ordering::Relaxed);
     // 看"实际绑定"而不是偏好: 用户刚拨开开关但没重启服务时监听仍是 127.0.0.1,
     // 此时广播出去只会让别的设备看到一台连不上的机器。
     if !broadcast_allowed(is_running(), LAN_ACTIVE.load(Ordering::Relaxed), port) {
@@ -1438,7 +1459,7 @@ pub(crate) fn probe_packet_bytes() -> Option<Vec<u8>> {
     if !broadcast_allowed(
         is_running(),
         LAN_ACTIVE.load(Ordering::Relaxed),
-        PORT.load(Ordering::Relaxed),
+        service_port().load(Ordering::Relaxed),
     ) {
         return None;
     }
@@ -1457,7 +1478,7 @@ pub(crate) fn probe_packet_bytes() -> Option<Vec<u8>> {
 
 /// 正常退出时宣告离线; 对端立即移除, 不必等 TTL。
 pub(crate) fn bye_packet_bytes() -> Option<Vec<u8>> {
-    if !LAN_ACTIVE.load(Ordering::Relaxed) || PORT.load(Ordering::Relaxed) == 0 {
+    if !LAN_ACTIVE.load(Ordering::Relaxed) || service_port().load(Ordering::Relaxed) == 0 {
         return None;
     }
     Some(
@@ -1673,7 +1694,7 @@ pub(crate) fn send_subnet_probes(ranges: &[(Ipv4Addr, Ipv4Addr, Ipv4Addr)]) {
             if batch.is_empty() && !broadcast_allowed(
                 is_running(),
                 LAN_ACTIVE.load(Ordering::Relaxed),
-                PORT.load(Ordering::Relaxed),
+                service_port().load(Ordering::Relaxed),
             ) {
                 return;
             }
@@ -1999,6 +2020,10 @@ pub(crate) fn ensure_discovery_v6(port: u16) {
                 }
             }
             let Ok((n, src)) = listener.recv_from(&mut buf) else {
+                // 超时窗内检查停机(v4 线程同款): 置位则收包线程退出(重启服务时重拉)
+                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                    return;
+                }
                 continue;
             };
             if src.ip().is_loopback() || !is_running() || !discovery_packet_admit(src.ip()) {

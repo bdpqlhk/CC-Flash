@@ -103,7 +103,13 @@ pub fn flush_persistents() {
             serde_json::to_vec(&*q).ok()
         };
         if let Some(json) = json {
-            let _ = write_secret_atomic(&path, &json);
+            // 与 schedule_file_events_save 共用 file_save_lock + 序号推进:
+            // 停服/退出的直写不能被在途调度任务用旧快照覆盖(200ms 合并窗口内)
+            let _g = file_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let seq = FILE_SAVE_SEQ.load(Ordering::SeqCst);
+            if write_secret_atomic(&path, &json).is_ok() {
+                FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
+            }
         }
     }
     if let Some(path) = shared_clip_file() {
@@ -112,7 +118,12 @@ pub fn flush_persistents() {
             serde_json::to_vec(&*c).ok()
         };
         if let Some(json) = json {
-            let _ = write_secret_atomic(&path, &json);
+            // 与 schedule_clip_save 共用 clip_save_lock + 序号推进(同类修复)
+            let _g = clip_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let seq = CLIP_SAVE_SEQ.load(Ordering::SeqCst);
+            if write_secret_atomic(&path, &json).is_ok() {
+                CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
+            }
         }
     }
     let ledger = {

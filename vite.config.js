@@ -27,7 +27,8 @@ export default defineConfig({
     // dev/preview 下前端(5173/4173)与 API(桌面壳的 1688)不同源, 代理对齐线上同源形态:
     // 网页端 apiBase 为空串, 请求按相对路径打到同源 —— 不代理则 dev 调试下载/上传全 404
     proxy: {
-      "/api": "http://127.0.0.1:1688",
+      // ws:true: 语音识别 /api/voice/iat 也是 WebSocket, dev 下同样可升级
+      "/api": { target: "http://127.0.0.1:1688", ws: true },
       "/ws": { target: "ws://127.0.0.1:1688", ws: true },
     },
   },
@@ -35,7 +36,7 @@ export default defineConfig({
     port: 4173,
     strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:1688",
+      "/api": { target: "http://127.0.0.1:1688", ws: true },
       "/ws": { target: "ws://127.0.0.1:1688", ws: true },
     },
   },

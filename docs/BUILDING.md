@@ -43,7 +43,20 @@ bash scripts/rebuild-dmg.sh
 bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/CC-Flash_<版本>_aarch64.dmg
 ```
 
-安装窗为 560×420 内容区：`CC Flash.app` 左、`Applications` 右、说明文字紧贴图标标签下方、帮助文档在说明文字下方右侧。`.background/` 与 `.VolumeIcon.icns` 是必需的点文件，Finder 默认隐藏。`hdiutil attach/detach` 带重试；卷被 Finder 提前卸载按已卸载处理，不中止构建。
+安装窗为 640×480 内容区：`CC Flash.app` 左、`Applications` 右、说明文字居中、帮助文档在说明文字下方右侧。`.background/` 与 `.VolumeIcon.icns` 是必需的点文件，Finder 默认隐藏。布局由构建期直接写 `.DS_Store` 完成（macOS 15 的 Finder 不再持久化磁盘映像视图设置）：依赖 `scripts/vendor` 内置的 `ds_store`/`mac_alias`（MIT）与模板 `src-tauri/dmg-assets/ds-store-template`，`verify-dmg.sh` 会校验 `.DS_Store` 大小。`hdiutil attach/detach` 带重试；卷被 Finder 提前卸载按已卸载处理，不中止构建。
+
+### 语音识别（讯飞实时转写）配置
+
+语音输入默认回落浏览器自带识别；要启用讯飞「实时语音转写（大模型版）」（效果更好），在**运行 App 的机器**上配置凭证（二选一）：
+
+1. 环境变量：`XFYUN_APP_ID` / `XFYUN_API_KEY` / `XFYUN_API_SECRET`（console.xfyun.cn → 应用 → 实时语音转写大模型版）。
+2. 凭证文件：`~/.ccflash-xfyun.json`（Windows 为 `%USERPROFILE%\.ccflash-xfyun.json`）：
+
+```json
+{ "app_id": "…", "api_key": "…", "api_secret": "…" }
+```
+
+建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物；未配置时语音按钮自动回落浏览器识别。
 
 Android（需 SDK/NDK；签名由环境变量注入，未设置时产出 unsigned 包）：
 

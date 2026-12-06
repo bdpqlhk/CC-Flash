@@ -59,6 +59,8 @@ async function renderBrandedQr(lib, text, size = 440) {
 // 失联提示图: 构建期内联为 base64, 服务停止后无需再发请求。
 // 用 JPEG(59KB)而非 PNG(133KB): 该图无透明像素, 内联后直接减轻 JS/二进制体积。
 import noSignalImg from "./assets/no-signal.webp";
+// 用户提供的设备入口图标（按原图去白底，保留原像素与配色）
+import deviceWheelIcon from "./assets/device-wheel.png";
 // 可调参数集中管理(轮询/阈值/路径/文案等)
 import {
   API, BLOB_REVOKE_MS, CONTROL_RETRY_MS,
@@ -92,6 +94,18 @@ import { useManualSend } from "./composables/useManualSend.js";
 import { usePeerPins } from "./composables/usePeerPins.js";
 import { useQrShare } from "./composables/useQrShare.js";
 import { useIntro } from "./composables/useIntro.js";
+import { createAppModules } from "./modules/index.js";
+import { useViewRouter } from "./app/useViewRouter.js";
+import { createLifecycle } from "./app/createLifecycle.js";
+import { normalizeCommandResult, normalizeControlStatus } from "./contracts/runtime.js";
+import { deriveCapabilities } from "./capabilities.js";
+import { createWsBus } from "./ws-bus.js";
+import { useSeenWatermark } from "./app/useSeenWatermark.js";
+import { useXfyunVoice } from "./app/useXfyunVoice.js";
+import { useChat } from "./app/useChat.js";
+import { useFiles } from "./app/useFiles.js";
+import { isImageFileName, decodeQrFromBlob } from "./app/qrDecode.js";
+import { defineLayer, createLayerRegistry } from "./app/layers.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
 import { invoke } from "@tauri-apps/api/core";
@@ -135,6 +149,7 @@ function applyServerConfig(c) {
 
 /* ---------- 轻提示: composable useToasts 集中管理(最基础能力, 置顶供后续所有域注入) ---------- */
 const { toasts, showToast, runToastAction } = useToasts({ diagTick });
+const appLifecycle = createLifecycle({ onUnmounted, onError: (e) => diagTick("app:lifecycle", e) });
 
 /* ---------- 环境 ---------- */
 // 诊断落盘默认关闭: 需要排查时执行 localStorage.setItem("wft-diag","1") 并重启
@@ -173,8 +188,8 @@ const onAppInstalled = () => {
   pwaPromptReady.value = false;
   showToast("已安装到主屏幕");
 };
-window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-window.addEventListener("appinstalled", onAppInstalled);
+appLifecycle.addListener(window, "beforeinstallprompt", onBeforeInstallPrompt);
+appLifecycle.addListener(window, "appinstalled", onAppInstalled);
 function installPwa() {
   if (isDesktop || isQrPetWindow) return;
   // 局域网 http:// 不是安全上下文: Chrome 不提供 beforeinstallprompt/SW,
@@ -196,6 +211,9 @@ function installPwa() {
   else showToast("浏览器菜单 →「安装应用 / 添加到主屏幕」");
 }
 const isQrPetWindow = isDesktop && new URLSearchParams(location.search).get("view") === "qr-pet";
+
+/* 端能力命名表(capabilities.js): 功能代码查表组合布尔, 不再散写"isDesktop && !isQrPetWindow"。 */
+const cap = deriveCapabilities({ isDesktop, isRealDesktop, isQrPetWindow });
 const isIOS = isIOSFamily;   // Safari 不支持 webkitdirectory, 文件夹入口对 iOS/iPadOS 隐藏
 const isWeChat = /MicroMessenger/i.test(navigator.userAgent);   // 微信内置浏览器: 下载被拦需引导到系统浏览器
 // 桌面模式:窗口页面不在服务端口上,API 走回环地址;网页模式:相对路径即可;
@@ -224,7 +242,7 @@ async function initMobileLocal() {
   for (let i = 0; i < 30; i++) {
     if (probe !== bootGeneration) return false;
     try {
-      const d = await invokeWithTimeout("control_status_cmd", {}, 2500);
+      const d = normalizeControlStatus(await invokeWithTimeout("control_status_cmd", {}, 2500));
       if (probe !== bootGeneration) return false;
       if (d && d.running && d.port) {
         const addr = `127.0.0.1:${d.port}`;
@@ -292,8 +310,8 @@ const uploadPinPaused = ref(false);   // 401 后暂停上传队列, 配对成功
 function resetSessionState() {
   sessionEpoch++;
   uploadPinPaused.value = false;
-  loadingFiles = false;
-  loadingChat = false;
+  resetFilesInflight();
+  resetChatInflight();
   statusRefreshing = false;
   // 切换电脑地址前中止在途上传并释放 Blob/句柄, 否则旧连接的上传会继续跑、
   // 屏幕常亮/保活也不会释放。必须明确告知用户 —— 静默清空会被误认为"已传完"。
@@ -315,7 +333,7 @@ function resetSessionState() {
   directReceipts.value = [];
   pendingPeerOutcomes.value = [];
   selected.value = new Set();
-  knownFileNames = null;
+  resetFileBaseline();
   chatMsgs.value = [];
   sharedClip.value = { text: "", updatedAt: 0, from: "" };
   chatHtmlCache.clear();   // 切换电脑/服务后消息 id 可能从头计数, 不能复用旧 HTML 缓存
@@ -595,80 +613,33 @@ const _bootView = (() => {
   }
   return "transfer";   // 真实桌面
 })();
-const view = ref(isQrPetWindow ? "pet" : _bootView);   // discover | transfer | service | settings | pet
-const VIEW_TITLES = { discover: "发现", transfer: "消息发送", service: "服务中心", settings: "CC设置" };
-const discoverTitle = computed(() => (isRealDesktop ? "周边设备" : "发现"));
-function setView(v) {
-  // 兼容旧入口：files/chat 都归到合并后的「传输」
-  if (v === "files" || v === "chat") v = "transfer";
-  // 设备/目标已并入消息页: 旧 discover 视图不再存在
-  if (v === "discover") v = "transfer";
-  // 浏览器没有发现/设置/服务中心: 任何入口都回原聊天室
-  if (!isDesktop && !PREVIEW_MOBILE && (v === "settings" || v === "service")) v = "transfer";
-  view.value = v;
-  if (!isQrPetWindow) {
-    try { localStorage.setItem("wft-mobile-view", v); } catch (e) { diagTick("app:catch", e); }
-  }
-  moreOpen.value = false;
-  plusOpen.value = false;
-  if (v === "transfer") {
-    markChatSeen();
-    // 输入框随内容长高的高度是内联 style, v-if 卸载后重建会回到 rows=1;
-    // 切回发送页时按 chatInput 重新量一次, 否则多行草稿看起来"缩回单行"。
-    nextTick(() => { scrollChats(); autoGrowInput(); });
-  } else if (isNarrow.value || mobileTabbed.value) {
-    fileSheetOpen.value = false;
-    deviceInlineOpen.value = false;
-  }
-}
-/* 四页标签栏只属于手机 App; 浏览器回到原聊天室单页, 不再渲染任何底部标签。 */
-const mobileTabbed = computed(() => mobileShell);
-/* 视图切换后 textarea 是重建的: 已有多行草稿需要重新量高度, 否则回到单行样式 */
-watch(view, (v) => {
-  nextTick(() => {
-    if (v === "transfer") autoGrowInput();
-  });
+const appModules = createAppModules({
+  isDesktop, previewMobile: PREVIEW_MOBILE, isQrPetWindow, isRealDesktop, mobileShell,
 });
-
-/* ---------- 合并传输页(微信式)面板状态 ---------- */
+/* 面板状态先于路由实例化: useViewRouter 的切换逻辑会同步读写这些 ref */
 const drawerCollapsed = ref(true);    // 桌面右侧共享文件抽屉: 默认收起, 由头部按钮/引导打开
 const fileSheetOpen = ref(false);     // 窄屏共享文件全屏面板
 const plusOpen = ref(false);          // 输入栏 ＋ 面板
 const moreOpen = ref(false);          // 房间头更多菜单
-/* 手机 App 四页导航(SEND / DEVICES / FILES / CONFIG): 直接复用现有面板状态,
-   不新增一套页面状态, 避免和窄窗桌面/浏览器抢同一套交互。 */
-const mobileFileSelect = ref(false);
-const mobileTab = computed(() => {
-  if (!mobileTabbed.value) return "send";
-  if (view.value === "settings") return "config";
-  if (deviceInlineOpen.value) return "devices";
-  if (fileSheetOpen.value) return "files";
-  return "send";
+const mobileFileSelect = ref(false); // 手机 App 文件多选状态
+const fileDot = ref(false);           // 文件抽屉关闭时收到新文件: 文件夹按钮绿点
+const deviceInlineOpen = ref(false);  // 窄屏设备整页面板
+const {
+  view, viewTitle, mobileTabbed, mobileTab, setView, setMobileTab,
+} = useViewRouter({
+  initialView: isQrPetWindow ? "pet" : _bootView,
+  modules: appModules,
+  isQrPetWindow,
+  mobileShell,
+  isNarrowOf: () => isNarrow,
+  fileSheetOpen, plusOpen, moreOpen, mobileFileSelect, fileDot, deviceInlineOpen,
+  markChatSeen: (...a) => markChatSeen(...a), scrollChats, autoGrowInput, prefetchPageTickets, diagTick,
 });
-function setMobileTab(tab) {
-  if (!mobileTabbed.value) return;
-  plusOpen.value = false;
-  moreOpen.value = false;
-  if (tab !== "files") mobileFileSelect.value = false;
-  if (tab === "files") fileDot.value = false;
-  if (tab === "config") {
-    deviceInlineOpen.value = false;
-    fileSheetOpen.value = false;
-    setView("settings");
-    return;
-  }
-  // 先落覆盖层状态再 setView("transfer"): setView 内会调 markChatSeen,
-  // 反过来写会让 DEVICES/FILES 页打开瞬间把新消息误标已读。
-  deviceInlineOpen.value = tab === "devices";
-  fileSheetOpen.value = tab === "files";
-  setView("transfer");
-  if (tab === "files") nextTick(() => prefetchPageTickets());
-}
+
 const nickOpen = ref(false);          // 昵称设置弹框
 const nickDraft = ref("");            // 弹框草稿: 取消时丢弃, 不污染全局昵称
 const fileMenuName = ref("");         // 移动端文件行动作面板
 const locatedName = ref("");          // “定位”高亮的文件
-const fileDot = ref(false);           // 文件抽屉关闭时收到新文件: 文件夹按钮绿点
 const expandedGroups = ref({});       // 文件组展开状态
 const atBottom = ref(true);           // 时间线是否贴底
 const jumpCount = ref(0);             // 上翻期间的新消息数
@@ -711,8 +682,6 @@ function toggleMultiSelect() {
   }
   multiSelectMode.value = true;
 }
-// 窄屏设备面板: 复用宽屏设备栏的同一套内容, 竖屏整页展开(不是弹框)
-const deviceInlineOpen = ref(false);
 /* ---------- 传输历史/直发回执: composable useTransferHistory 集中管理 ---------- */
 const { historyOpen, directReceipts, pendingPeerOutcomes, mySenderId, transferHistory, saveTransferHistory,
   historyQuery, historyPeer, filteredHistory, openPeerHistory, clearTransferHistory, recordTransfer,
@@ -879,6 +848,8 @@ const mq = window.matchMedia(`(max-width: ${NARROW_MAX_PX}px)`);
 const isNarrow = ref(mq.matches);
 // 纯触屏设备: 回车换行、点发送按钮提交(与手机微信一致); 桌面键盘回车发送
 const touchOnly = window.matchMedia("(hover: none)").matches;
+/* 扫码入口仅手机浏览器显示(桌面壳/手机 App 有更直接的连接方式, 桌面浏览器非触屏) */
+const scanEntryVisible = computed(() => !isDesktop && touchOnly);
 function onMqChange(e) {
   isNarrow.value = e.matches;
   if (!e.matches) {
@@ -892,12 +863,7 @@ function onMqChange(e) {
     moreOpen.value = false;
   }
 }
-if (typeof mq.addEventListener === "function") mq.addEventListener("change", onMqChange);
-else if (typeof mq.addListener === "function") mq.addListener(onMqChange);
-onUnmounted(() => {
-  if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", onMqChange);
-  else if (typeof mq.removeListener === "function") mq.removeListener("change", onMqChange);
-});
+appLifecycle.addListener(mq, "change", onMqChange);
 function scrollChats() {
   const el = chatBox.value;
   if (!el) return;
@@ -927,9 +893,10 @@ async function refreshControl() {
     try {
       // 只有真实桌面走本机 invoke; 移动壳与浏览器都经 HTTP 拉电脑的状态
       // (壳内 invoke 拿到的是手机本机状态, 恒"已停止"——客户端模式的关键修正)
-      const d = isRealDesktop
+      const raw = isRealDesktop
         ? await invokeWithTimeout("control_status_cmd", {}, 5000)
         : await (await apiFetch(apiBase.value + API.info)).json();
+      const d = normalizeControlStatus(raw);
       running.value = d.running;
       port.value = d.port;
       lanIp.value = d.ip;
@@ -971,7 +938,7 @@ async function _restartForDirSwitch() {
   try {
     const portArg = portArgOrNaN();
     if (Number.isNaN(portArg)) { showToast("端口需为 1-65535 的整数，服务未自动重启", "error"); return false; }
-    const st = await tauriInvoke("control_start_cmd", { port: portArg });
+    const st = normalizeCommandResult(await tauriInvoke("control_start_cmd", { port: portArg }), "服务重启失败");
     if (st.ok) {
       running.value = true;
       port.value = st.port;
@@ -1019,7 +986,7 @@ async function applyShareDir(path) {
   };
   let d;
   try {
-    d = await tauriInvoke("set_share_dir_cmd", { path });
+    d = normalizeCommandResult(await tauriInvoke("set_share_dir_cmd", { path }), "设置失败");
   } catch (e) {
     // IPC 异常/超时: 服务已按上面的流程停止, 必须走 finish() 恢复, 不能停在停止态。
     return finish({ ok: false, error: "设置失败：" + (e?.message || e) });
@@ -1042,7 +1009,7 @@ async function applyShareDir(path) {
   if (!yes) return finish({ ok: false, cancelled: true });
   let d2;
   try {
-    d2 = await tauriInvoke("set_share_dir_cmd", { path, force: true });
+    d2 = normalizeCommandResult(await tauriInvoke("set_share_dir_cmd", { path, force: true }), "设置失败");
   } catch (e) {
     return finish({ ok: false, error: "设置失败：" + (e?.message || e) });
   }
@@ -1068,7 +1035,7 @@ async function startServer() {
       showToast("端口需为 1-65535 的整数", "error");
       return;
     }
-    const d = await tauriInvoke("control_start_cmd", { port: portArg });
+    const d = normalizeCommandResult(await tauriInvoke("control_start_cmd", { port: portArg }), "启动失败");
     if (d.ok) {
       running.value = true;
       port.value = d.port;
@@ -1847,6 +1814,28 @@ function selectCopyFallback(e) {
   const ta = e.target.closest(".dialog-box")?.querySelector("textarea");
   if (ta) { ta.focus(); ta.select(); }
 }
+/* 识别图中二维码: 仅桌面端与手机 App; 右键/长按图片菜单打开时后台解码, 命中才出菜单项 */
+const fileQrData = ref("");   // 命中的二维码内容; "" = 非图片/未命中/进行中
+let fileQrToken = 0;          // 菜单快速开关/换文件的竞态令牌: 慢解码不得覆盖新菜单
+async function detectFileQr(name) {
+  const token = ++fileQrToken;   // 先作废旧令牌: 非图片早返回也不让旧解码挂到新菜单
+  fileQrData.value = "";
+  if (!isDesktop || !isImageFileName(name)) return;
+  if (serviceDown()) return;
+  try {
+    const r = await apiFetch(downloadUrl(name));
+    if (!r.ok || token !== fileQrToken) return;
+    const blob = await r.blob();
+    const data = await decodeQrFromBlob(blob);
+    if (token === fileQrToken && data) fileQrData.value = data;
+  } catch (_) { /* 静默: 识别不出就不显示菜单项 */ }
+}
+function copyFileQr() {
+  if (!fileQrData.value) return;
+  copyText(fileQrData.value, "二维码内容已复制");
+  closeContextMenu();
+  closeFileMenu();
+}
 function copyText(text, okMsg) {
   const value = String(text == null ? "" : text);
   const message = okMsg || "已复制";
@@ -1986,141 +1975,6 @@ function toggleAll() {
 }
 function clearSel() { selected.value = new Set(); }
 
-let loadingFiles = false;
-let filesThrottleTimer = null;
-let lastFilesLoadAt = 0;
-let reloadQueued = false;   // 在途时又收到刷新请求(如删除后) → 本轮结束后补拉一次, 不丢弃
-let reloadQueuedManual = false;
-async function loadFiles(manual = false) {
-  // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
-  if (isDesktop && (!running.value || !apiBase.value)) return;
-  if (loadingFiles) {
-    reloadQueued = true;
-    // 在途时点"刷新": 立即给转圈反馈, 补拉按 manual 处理(F3-6)
-    if (manual) { reloadQueuedManual = true; refreshing.value = true; }
-    return;
-  }
-  // 非手动刷新做 800ms 合并节流: 批量上传完成时每个文件都调 loadFiles + 服务端各广播
-  // 一次 files:changed, 500 个文件即数百次串行全量拉取(每个在线设备都拉)
-  if (!manual && Date.now() - lastFilesLoadAt < 800) {
-    if (!filesThrottleTimer) {
-      filesThrottleTimer = setTimeout(() => { filesThrottleTimer = null; loadFiles(false); }, 800);
-    }
-    return;
-  }
-  loadingFiles = true;
-  lastFilesLoadAt = Date.now();
-  const epoch = sessionEpoch;   // 旧电脑的迟到响应不得写入新会话
-  const reqAt = Date.now();   // 列表请求发起时刻: 判定"删除"时排除请求后才完成的上传
-  const spinStart = Date.now();
-  if (manual) refreshing.value = true;
-  // 超时保护: 与 loadChat 同款 —— 无 AbortController 时单个挂死请求会让 loadingFiles
-  // 恒 true, 之后轮询/WS/删除补拉/手动刷新全部只排队不执行, 列表冻结到浏览器底层超时
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 10000);
-  try {
-    // 昵称走 URL 参数: 避免 X-Nickname 自定义头触发 CORS 预检, 刷新只需一次往返
-    const r = await apiFetch(apiBase.value + API.files + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal });
-    if (!r.ok) throw new Error(`文件列表加载失败 (${r.status})`);
-    const d = await r.json();
-    // 会话已切换: 迟到响应丢弃。收尾(清 timer/复位 refreshing/排队补拉)统一交给 finally,
-    // 此处提前 return 曾跳过它们, 导致手动刷新转圈永久卡住。
-    if (epoch !== sessionEpoch) return;
-    // 内容没变就不替换 files: 每 5s 轮询都换新数组会让抽屉(乃至整页模板)重渲染,
-    // 打断输入框光标的绘制 —— 静默期应零重绘
-    const nextFiles = d.files || [];
-    const truncated = !!d.truncated;   // 服务端只返回前 FILES_LIST_MAX 条: 不能据此判定"已删除"
-    const wasTruncated = filesTruncated.value;
-    filesTruncated.value = truncated;
-    const filesSig = JSON.stringify(nextFiles.map(f => [f.name, f.size, f.modified]));
-    if (filesSig !== loadMeta.filesSig) {
-      shareTicketCache.reconcile(allFiles.value, nextFiles);
-      loadMeta.filesSig = filesSig;
-      allFiles.value = nextFiles;
-      // 不在列表签名变化时批量预取票据: 批量上传会每次换页签 10 张，
-      // 60 张/分钟额度很快耗尽，分享/下载反而失败。预取改为用户意图触发。
-    }
-    // 远端文件 → 时间线(文件即消息): 只认上一次快照里没有、且不是本机上传的新文件;
-    // 首次拉取只建基线, 否则打开页面时全部历史文件会刷成一串"新消息"
-    const names = new Set(nextFiles.map(f => f.name));
-    if (knownFileNames) {
-      const selfNames = new Set(uploads.value
-        .filter(u => u.status === "done" || u.status === "uploading" || u.status === "waiting")
-        .map(u => uploadName(u)).filter(Boolean));
-      // 列表被截断(>5000 文件)时不能做"上一轮没有、这一轮有"的新增判定:
-      // 旧文件进入返回窗口会被误报成新消息, 与下方删除判定保持同一 truncated 规则。
-      // 截断→完整的第一份快照也不能做新增 diff: 旧文件只是之前没返回, 不是新文件。
-      const added = (truncated || wasTruncated)
-        ? []
-        : nextFiles.filter(f => !knownFileNames.has(f.name) && !selfNames.has(f.name));
-      if (added.length) {
-        // 上传响应可能晚于 WS 广播: 同名自动改名的 final 名这时还没回写本机队列,
-        // 1.5s 后按最新队列复核, 避免自己的文件在时间线里再出现一张"远端"卡片
-        setTimeout(() => {
-          if (epoch !== sessionEpoch) return;   // 期间重启本机服务/重连: 旧会话的 added 不得写进新会话
-          const self = new Set(uploads.value.map(u => uploadName(u)).filter(Boolean));
-          // 复核时以"当前列表"为准: 1.5s 内文件可能已被删除, 不能再补一张 404 卡片
-          const current = new Set(allFiles.value.map(f => f.name));
-          const fresh = added.filter(f => !self.has(f.name) && current.has(f.name));
-          if (!fresh.length) return;
-          const ts = Date.now() / 1000;
-          remoteFiles.value = remoteFiles.value
-            .concat(fresh.map(f => ({ key: "rf-" + f.name, name: f.name, size: f.size, modified: f.modified, uploader: f.uploader || "", sender_id: f.sender_id, ts })))
-            .slice(-REMOTE_CARDS_MAX);
-          // 文件消息也进"新消息"胶囊: 用户上翻时新文件不该被静默塞进列表
-          if (!atBottom.value) jumpCount.value += fresh.length;
-          else nextTick(scrollChats);
-        }, 1500);
-      }
-      // 文件被删除: 对应卡片一并消失。列表被截断(>5000 个文件)时不能做
-      // "上一轮有、这一轮没有"的判定 —— 未返回的既有文件会被误当成已删除。
-      if (!truncated) {
-        remoteFiles.value = remoteFiles.value.filter(c => names.has(c.name));
-        // 其他设备删除本机上传的文件: 时间线里的上传卡片同样清掉。
-        // 只认"上一轮列表里有、这一轮消失"的名字 —— 刚上传完成的文件上一轮还没进
-        // 列表, 不能用"不在 names 就删"去判定, 否则会把在途完成的上传卡片误清。
-        const vanished = new Set();
-        for (const n of knownFileNames) if (!names.has(n)) vanished.add(n);
-        if (vanished.size) {
-          const keepUploads = uploads.value.filter(u => {
-            if (u.status !== "done" || !vanished.has(uploadName(u))) return true;
-            return u.doneAt && u.doneAt >= reqAt;   // 本次拉取发起后才落盘: 列表可能还没看到
-          });
-          if (keepUploads.length !== uploads.value.length) uploads.value = keepUploads;
-        }
-      }
-    }
-    knownFileNames = names;
-    // 断线补拉/轮询兜底：新增或同名更新提醒，纯删除不提醒；首拉仅建立基线。
-    if (isQrPetWindow && petActivity.observeFiles(allFiles.value)) markPetNotify();
-    // 列表缩水(删除本页等)后回收越界页码: 否则页码条无高亮、‹ 可点到更越界的页
-    if (currentPage.value > totalPages.value) currentPage.value = totalPages.value;
-    // 清理已不存在的选中项
-    if (selected.value.size) {
-      const names = new Set(allFiles.value.map(f => f.name));
-      const keep = [...selected.value].filter(n => names.has(n));
-      if (keep.length !== selected.value.size) selected.value = new Set(keep);
-    }
-  } catch (e) {
-    console.error(e);
-    if (manual) showToast("文件列表加载失败，请检查电脑端服务", "error");
-    // WS 在线时列表轮询被停掉，事件触发的失败必须自己补拉。
-    setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) loadFiles(false); }, 2000);
-  } finally {
-    clearTimeout(timer);
-    loadingFiles = false;
-    // 强制动画至少转一圈: 本地请求毫秒级完成, 否则"看起来没刷新"
-    if (manual) {
-      const wait = Math.max(0, REFRESH_SPIN_MS - (Date.now() - spinStart));
-      setTimeout(() => { refreshing.value = false; }, wait);
-    }
-    if (reloadQueued) {
-      reloadQueued = false;
-      loadFiles(reloadQueuedManual);
-      reloadQueuedManual = false;
-    }
-  }
-}
 
 /* ---------- 分享: 全平台统一复制纯链接 ---------- */
 async function shareFile(name) {
@@ -2662,7 +2516,6 @@ const remoteFiles = ref([]);
 /* 服务端持久化的文件投递事件(独立 200 条上限): 刷新/重启后时间线仍能看到
    发送过的文件; 与 remoteFiles(临时新文件卡)和 uploads(本机在途卡)按文件名去重。 */
 const fileEvents = ref([]);
-let knownFileNames = null;   // 上一次文件列表快照; null = 尚未建立基线
 const REMOTE_CARDS_MAX = 100;
 let openBatch = null;       // 60s 内连续上传归入同一文件组
 let openBatchAt = 0;
@@ -3314,6 +3167,7 @@ function locateUpload(u) { locateFile(uploadName(u)); }
 function openFileMenu(name) {
   blurMobileKeyboard();
   fileMenuName.value = name;
+  detectFileQr(name);   // 手机 App: 长按图片即识别, 命中二维码才出菜单项
   // 操作面板一打开就为这个文件开票: 用户随后点分享/下载时缓存已就绪，
   // 触屏冷路径不必在点击手势里 await 网络(也避免预取整页撞限流)。
   prefetchShareTicket(name);
@@ -3409,11 +3263,78 @@ function jumpToLatest() {
 }
 
 /* ---------- 聊天 ---------- */
-const chatMsgs = ref([]);
+const chatMsgs = ref([]);          // 消息真源: useChat 写入, 水位/时间线消费
+const clearedTs = ref(0);          // 清空显示水位: 时间戳口径, useChat 写入(见 clearChatDisplay)
 const chatInput = ref("");
 const chatInputEl = ref(null);
 // 与服务端一致的 Unicode 字符计数(不能直接用 .length: 浏览器按 UTF-16 码元算)
 const chatCharCount = computed(() => Array.from(chatInput.value || "").length);
+
+/* 输入框内右侧工具: 语音输入。优先讯飞语音听写(流式, 服务端代理持凭证, 见 voice.rs),
+   服务未配置时回落 Web Speech API(浏览器直连, 环境不支持时明确提示)。 */
+const voiceListening = ref(false);
+let voiceRec = null;
+const xfyunVoice = useXfyunVoice({
+  apiFetch, apiBase, chatInput, cfg, diagTick, listening: voiceListening,
+  voiceWsUrl: () => {
+    const base = wsEndpoint();   // 复用主 WS 的端点推导(壳/浏览器/移动 + 访问码参数)
+    return base ? base.replace(API.ws, "/api/voice/iat") : null;
+  },
+  onCleanup: onMountedCleanup,
+});
+let xfyunChecked = false;
+let xfyunOk = false;
+async function toggleVoiceInput() {
+  if (!xfyunChecked) { xfyunChecked = true; xfyunOk = await xfyunVoice.available(); }
+  if (xfyunOk) {
+    if (voiceListening.value) { xfyunVoice.stop(); return; }
+    xfyunVoice.start({
+      onText: () => autoGrowInput(),
+      onFinished: (reason) => {
+        if (reason === "error") showToast("语音识别服务出错，请改用键盘输入", "error");
+        else if (reason === "mic_denied") showToast("麦克风权限被拒绝：请在 系统设置→隐私与安全性→麦克风 中允许后重试", "error");
+        else if (reason === "insecure") showToast("当前页面为非安全上下文(HTTP)，浏览器不提供麦克风；请改用键盘输入或使用桌面/手机 App", "error");
+        autoGrowInput();
+      },
+    });
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { showToast("当前环境不支持语音输入，请使用键盘输入", "error"); return; }
+  if (voiceListening.value && voiceRec) { try { voiceRec.stop(); } catch (e) { diagTick("app:catch", e); } return; }
+  try {
+    voiceRec = new SR();
+    voiceRec.lang = "zh-CN";
+    voiceRec.interimResults = true;
+    voiceRec.continuous = false;
+    let base = chatInput.value;
+    let lastRec = "";
+    voiceRec.onresult = (ev) => {
+      let text = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+      // 听写期间用户手动编辑过输入框: 以当前内容重定起点, 不吞用户编辑
+      if (lastRec && chatInput.value !== base + lastRec) {
+        base = chatInput.value.endsWith(lastRec)
+          ? chatInput.value.slice(0, chatInput.value.length - lastRec.length)
+          : chatInput.value;
+      }
+      lastRec = text;
+      chatInput.value = (base + text).slice(0, cfg.value.msgMax);
+      autoGrowInput();
+    };
+    voiceRec.onerror = (ev) => {
+      const err = ev && ev.error;
+      if (err === "no-speech" || err === "aborted") return; // 无语音/手动停止: 静默结束, 不打扰
+      const denied = err === "not-allowed" || err === "service-not-allowed";
+      showToast(denied ? "麦克风权限被拒绝，请改用键盘输入" : "语音识别失败，请改用键盘输入", "error");
+    };
+    voiceRec.onend = () => { voiceListening.value = false; voiceRec = null; };
+    voiceRec.start();
+    voiceListening.value = true;
+  } catch (e) { voiceListening.value = false; showToast("当前环境无法启动语音输入", "error"); }
+}
+/* 扫码入口: 打开本机二维码弹窗, 供其他设备扫描连接 */
+function openScanEntry() { openQr(); }
 let chatOverWarned = false;
 // 会话加载元数据集中收口(2026-12-04 审查 P1-5): 内容签名/首载标记不再挂在
 // 函数属性上, 重置只有 loadMetaReset() 一条路径 —— 新增会话切换路径漏调
@@ -3465,7 +3386,6 @@ watch(chatInput, autoGrowInput);
 // 布局变化后下一帧重算, 避免输入框突然变成半屏高。
 watch(deviceInlineOpen, () => nextTick(autoGrowInput));
 const nickInput = ref("");
-const seenChatId = ref(0);     // 最后一条已读消息 id: 满 200 条后条数恒定, 不能用条数算未读
 const chatCount = ref(0);
 const chatBox = ref(null);
 
@@ -4090,6 +4010,7 @@ function onContextMenu(e) {
     sel,
     file,
   };
+  if (file) detectFileQr(file);   // 命中二维码的图片: 后台解码, 菜单项异步点亮
 }
 function ctxCopy() {
   const page = shareUrl.value && !shareUrl.value.includes("--") ? shareUrl.value : "";
@@ -4178,7 +4099,7 @@ async function restartServiceForLan() {
       running.value = false;
       if (!await _restartForDirSwitch()) return false;
     } else return false;
-    const status = await invokeWithTimeout("control_status_cmd", {}, 5000);
+    const status = normalizeControlStatus(await invokeWithTimeout("control_status_cmd", {}, 5000));
     if (status.running !== true || status.lanActive !== true) {
       throw new Error("局域网监听未就绪，请检查服务状态");
     }
@@ -4292,49 +4213,60 @@ async function sendHello() {
     });
   } catch (e) { diagTick("app:catch", e); }
 }
-const unread = computed(() => chatMsgs.value.filter(m => m.id > seenChatId.value).length);
-function fmtUnread(n) { return n > 99 ? "99+" : String(n); }
-function setSeenToLatest() {
-  const last = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1] : null;
-  seenChatId.value = last ? last.id : 0;
-}
 const curNick = computed(() => clampNick(nickInput.value.trim() || autoNick.value));
 /* 合并后只有「传输」一个页面: 页面在前台且窗口有焦点时, 消息可见即已读。
    失焦/切后台保留未读; 浏览器标签标题同步未读数(桌面壳由侧栏角标承担)。 */
+/* 弹层注册表: Esc 关闭顺序(P2-9) + chatCovered 遮挡判定由同一张表派生(见 app/layers.js)。
+   新弹层只需在表中 defineLayer 一项: 数组顺序即 Esc 优先级; coversChat 表达是否遮住聊天
+   (缺省 true —— 宁可保留未读也不误清已读, 可传函数按运行时状态判定);
+   特殊动作用专用 closer(确认框走 resolveConfirm(false), 文件面板按窄/宽分别收起,
+   配对走 snoozePin 与遮罩同语义)。isOpen/close 均为闭包, 表构造可在 ref 定义之前。 */
+const layerRegistry = createLayerRegistry([
+  defineLayer("contextMenu", { isOpen: () => !!contextMenu.value, close: () => closeContextMenu() }),
+  defineLayer("confirm", { isOpen: () => !!confirmState.value, close: () => resolveConfirm(false) }),   // =取消(审查 F2-2)
+  defineLayer("update", { isOpen: () => !!showUpdate.value, close: () => { showUpdate.value = false; } }),
+  defineLayer("autostartTip", { isOpen: () => !!showAutostartTip.value, close: () => { showAutostartTip.value = false; } }),
+  defineLayer("pinDialog", { isOpen: () => !!pinDialogDevice.value, close: () => { pinDialogDevice.value = null; } }),
+  defineLayer("history", { isOpen: () => !!historyOpen.value, close: () => { historyOpen.value = false; } }),
+  defineLayer("fileMenu", { isOpen: () => !!fileMenuName.value, close: () => { fileMenuName.value = ""; } }),
+  defineLayer("plusPanel", { isOpen: () => !!plusOpen.value, close: () => { plusOpen.value = false; }, coversChat: false }),
+  defineLayer("deviceInline", { isOpen: () => !!deviceInlineOpen.value, close: () => { deviceInlineOpen.value = false; } }),
+  defineLayer("mobileFileSelect", { isOpen: () => !!mobileFileSelect.value, close: () => { mobileFileSelect.value = false; }, coversChat: false }),
+  defineLayer("lanAsk", { isOpen: () => !!lanAskOpen.value, close: () => { lanAskOpen.value = false; } }),
+  defineLayer("copyFallback", { isOpen: () => !!copyFallbackShow.value, close: () => { copyFallbackShow.value = false; } }),
+  defineLayer("diagnostics", { isOpen: () => !!diagnosticsOpen.value, close: () => closeDiagnostics() }),
+  defineLayer("manualSend", { isOpen: () => !!manualSendOpen.value, close: () => closeManualSend() }),
+  defineLayer("preview", { isOpen: () => !!previewName.value, close: () => closePreview() }),
+  defineLayer("morePanel", { isOpen: () => !!moreOpen.value, close: () => { moreOpen.value = false; }, coversChat: false }),
+  defineLayer("needPin", { isOpen: () => !!needPin.value, close: () => snoozePin() }),   // 与遮罩点击同语义: 60s 内不再自动弹出
+  // 二维码弹层是覆盖全页的浮层(视觉在最上层), 必须先于文件抽屉响应 Esc:
+  // 抽屉开着时点二维码再按 Esc, 旧顺序会先关看不见的抽屉、浮层纹丝不动。
+  defineLayer("qr", { isOpen: () => !!qrShow.value, close: () => { qrShow.value = false; } }),
+  defineLayer("filePanel", {
+    isOpen: () => filePanelIsSheet() ? !!fileSheetOpen.value : !drawerCollapsed.value,
+    close: () => { if (filePanelIsSheet()) fileSheetOpen.value = false; else drawerCollapsed.value = true; },
+    coversChat: true,   // sheet 与宽屏抽屉均有全页 backdrop(06-preview-layer.css), 打开即遮聊天(旧语义漏了宽屏抽屉的回归面)
+  }),
+  defineLayer("del", { isOpen: () => !!showDel.value, close: () => closeDel() }),
+  defineLayer("nick", { isOpen: () => !!nickOpen.value, close: () => { nickOpen.value = false; } }),
+  defineLayer("intro", { isOpen: () => !!introShow.value, close: () => closeIntro() }),
+]);
+
 /* 聊天是否被弹层/设备面板/文件页遮住: 遮住时收到新消息不能算已读,
-   否则 SEND 标签红点永远不出现, 用户会漏消息。 */
+   否则 SEND 标签红点永远不出现, 用户会漏消息。
+   遮挡集合由上方弹层注册表派生, 与 Esc 顺序表同一张表。 */
 const chatCovered = computed(() => {
   if (view.value !== "transfer") return true;
-  return deviceInlineOpen.value
-    || fileSheetOpen.value
-    || manualSendOpen.value
-    || pinDialogDevice.value
-    || previewName.value
-    || needPin.value
-    || showDel.value
-    || historyOpen.value
-    || diagnosticsOpen.value
-    || fileMenuName.value
-    || contextMenu.value
-    || qrShow.value
-    || nickOpen.value
-    || lanAskOpen.value
-    || copyFallbackShow.value
-    || confirmState.value
-    || showUpdate.value
-    || showAutostartTip.value
-    || introShow.value;
+  return layerRegistry.coversChat();
 });
-function markChatSeen() {
-  if (chatCovered.value) return;
-  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-  // 上翻历史时即使窗口重新获得焦点也不能把未看的新消息清零
-  if (!atBottom.value) return;
-  setSeenToLatest();
-}
-watch([unread, view], () => {
+/* 聊天已读水位群(useSeenWatermark): 未读计数/追平/条件化标已读单源。
+   消息装载(loadChat/清空显示)属写侧, 仍在下方 B1b 迁移。 */
+const {
+  seenChatId, unread, fmtUnread, setSeenToLatest, markChatSeen, resetSeen,
+} = useSeenWatermark({ chatMsgs, chatCovered, atBottom });
+watch([unread, view, viewTitle], () => {
   if (isQrPetWindow) return;
-  const base = "CC Flash · " + (view.value === "discover" ? discoverTitle.value : (VIEW_TITLES[view.value] || "消息发送"));
+  const base = "CC Flash · " + viewTitle.value;
   document.title = unread.value > 0 ? `(${fmtUnread(unread.value)}) ${base}` : base;
 }, { immediate: true });
 /* ---------- 设备昵称/头像: composable useNick 集中管理 ---------- */
@@ -4360,126 +4292,7 @@ function onDocChatClick(e) {
   if (!url) return;
   openExternal(url);
 }
-/* 清空显示: 仅清本窗口(与 PyQt 镜像清空语义一致); 新消息到达后恢复显示(只显示新消息) */
-const clearedTs = ref(0);   // 清空水位: 消息时间戳(服务端封顶 200 条, 用条数做水位在满 200 时永不解除)
-function clearChatDisplay() {
-  // 水位取最后一条可见消息的时间戳而非条数: 条数 ≤200 恒成立, "length > 水位条数" 永假 → 满 200 条时
-  // 点清空后本机永久空白; 时间戳在服务端重启(消息清零)后依然单调可比。
-  // 已处于清空态(可见列表为空)时不得把水位覆盖成 0, 否则重复点清空丢水位、历史整段回归
-  // 文件投递事件也参与水位: 否则清空显示后文件卡片仍留在时间线
-  const lastChat = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].timestamp : 0;
-  const lastFile = fileEvents.value.reduce((mx, f) => Math.max(mx, f.timestamp || 0), 0);
-  clearedTs.value = Math.max(clearedTs.value, lastChat, lastFile);
-  // 必须立即清显示列表: WS 在线时 loadChat 只由"新消息事件"触发, 安静的聊天室里
-  // 清空后 loadChat 永远不来, 只设标记会表现为"点了清空没反应"(轮询时代的回归)
-  chatMsgs.value = [];
-  directReceipts.value = [];
-  pendingPeerOutcomes.value = [];
-  remoteFiles.value = [];
-  // 列表已空: 分页偏移与"新消息"胶囊一并归零, 否则空列表仍显示"加载更早"
-  timelineStart.value = 0;
-  jumpCount.value = 0;
-  showToast("已清空数据（不影响其他设备与服务端记录）");
-}
-let loadingChat = false;
-let reloadChatQueued = false;
-let chatRecoveredOffline = false;   // 断网恢复后首拉: 历史消息不应全部计为未读
-async function loadChat() {
-  // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
-  if (isDesktop && (!running.value || !apiBase.value)) return;
-  // 在途互斥 + 补拉(与 loadFiles 对齐): 刷屏时每个 chat:new 都触发全量拉取,
-  // 后发先至的旧响应会覆盖新数据 → 消息回闪
-  if (loadingChat) { reloadChatQueued = true; return; }
-  loadingChat = true;
-  const epoch = sessionEpoch;
-  // 超时保护: 无 AbortController 时单个挂死请求会让 loadingChat 恒 true,
-  // 互斥把影响面从"单次"放大为"聊天停更直至浏览器默认超时(~5min)"
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 10000);
-  try {
-    const r = await apiFetch(apiBase.value + API.chat + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal });
-    if (!r.ok) throw new Error(`消息加载失败 (${r.status})`);
-    // 超时必须覆盖响应体读取: 半开 Wi-Fi 下 r.json() 会挂到浏览器底层超时,
-    // 期间 loadingChat 恒 true, WS 触发的补拉全部只排队不执行(聊天停更)。
-    const d = await r.json();
-    if (epoch !== sessionEpoch) {
-      loadingChat = false;
-      if (reloadChatQueued) { reloadChatQueued = false; loadChat(); }
-      return;
-    }
-    const msgs = d.messages || [];
-    // 水位过滤是"已清空历史不再复现"的唯一保证: 旧实现用 chatCleared 布尔开关, 新消息一到
-    // 开关即解除, 全量 msgs 覆盖显示 → 之前清掉的历史整段回来。过滤后新消息正常出现,
-    // 水位之下(已清空)的永远不再进入本窗口; clearedTs 初始为 0, 未清空时全员放行
-    // 内容没变就不替换数组: 轮询/WS 重复拉取同一批消息时,
-    // 旧实现每次都重建 list → 整条时间线重渲染, 输入时光标被反复打断。
-    // 签名必须覆盖完整 id 列表: 只比"条数+末条 id"时, 服务端删除末条后
-    // 新消息复用同一 id, "删除+新增"在一次拉取内完成会被误判为没变化。
-    let prevLastId = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].id : 0;
-    const visible = msgs.filter((m) => m.timestamp > clearedTs.value);
-    // 签名包含引用状态: 服务端删除原消息后会清空引用，只比 id 会让本地
-    // 消息对象保持旧 quote，引用原文永远不消失。
-    const sig = visible
-      .map((m) => `${m.id}${m.quote ? "q" + m.quote.id : "-"}`)
-      .join(",") + "|" + clearedTs.value;
-    if (sig !== loadMeta.chatSig) {
-      loadMeta.chatSig = sig;
-      chatMsgs.value = visible;
-    }
-    // 文件投递事件(持久化): 内容不变就不替换数组, 避免 3s 轮询反复重渲染时间线
-    const files = Array.isArray(d.files) ? d.files : [];
-    const filesSig = files.map((f) => `${f.name}:${f.timestamp}:${f.size}`).join("|");
-    if (filesSig !== loadMeta.chatFilesSig) {
-      loadMeta.chatFilesSig = filesSig;
-      fileEvents.value = files;
-    }
-    chatCount.value = msgs.length;
-    const firstLoad = !loadMeta.chatInit;
-    // 服务端聊天 id 回退(历史文件丢失/崩溃丢未落盘尾部): 已读水位还是旧高值时,
-    // 新消息 id 全部小于 seenChatId, 未读角标会永久失效 —— 检测到回退即清零,
-    // 并把 fresh 计数基线一并归零, 交由下方 firstLoad/atBottom 分支重算
-    if (!firstLoad && msgs.length && msgs[msgs.length - 1].id < seenChatId.value) {
-      seenChatId.value = 0;
-      prevLastId = 0;
-    }
-    if (isQrPetWindow && petActivity.observeMessages(msgs)) markPetNotify();
-    // 首次拉取把已有历史视为已读: 后台自启/刚打开页面时不应顶着 99+ 未读
-    // 断网恢复必须在 firstLoad 之前消费: 恢复首拉的 _init=false 同时满足 firstLoad,
-    // 旧顺序会先走 markChatSeen 并把恢复标志留到下一次, 下一次无条件 setSeenToLatest
-    // 会把恢复后新到的消息也标已读。
-    if (chatRecoveredOffline) {
-      chatRecoveredOffline = false;
-      setSeenToLatest();
-    } else if (firstLoad) {
-      markChatSeen();   // 被设备/文件页或弹层遮住时不算已读
-    } else if (atBottom.value) {
-      markChatSeen();
-    } else {
-      // 用户上翻看历史: 新消息不能被静默标已读, 计入胶囊与未读角标
-      const fresh = msgs.filter((m) => m.id > prevLastId).length;
-      if (fresh > 0) jumpCount.value += fresh;
-    }
-    // 滚动判据用"最后一条消息 id"而非条数: 服务端封顶 200 条后条数恒定,
-    // 旧判据 (msgs.length !== old) 永假 —— 聊天满 200 条后新消息不再自动滚到底
-    const lastSig = msgs.length ? msgs[msgs.length - 1].id : 0;
-    if (lastSig !== loadMeta.chatLastSig) {
-      loadMeta.chatLastSig = lastSig;
-      // 用户上翻看历史时不能被强制拽到底: 只有贴底或首拉才跟随;
-      // 未读胶囊已在上面按实际新增条数累加, 这里不再重复计数
-      if (firstLoad || atBottom.value) nextTick(scrollChats);
-    } else if (!loadMeta.chatInit) {
-      nextTick(scrollChats);
-    }
-    loadMeta.chatInit = true;
-  } catch (e) {
-    console.error(e);
-    // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
-    setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) loadChat(); }, 2000);
-  }
-  finally { clearTimeout(timer); }
-  loadingChat = false;
-  if (reloadChatQueued) { reloadChatQueued = false; loadChat(); }
-}
+let chatRecoveredOffline = false;   // 断网恢复后首拉: 历史消息不应全部计为未读(读/清经 useChat 注入)
 /* 回车发送需豁免输入法组字: 中文 IME 组字期间的 Enter 是"确认候选词",
    isComposing/keyCode 229 时不得触发发送 —— 否则把未上屏的拼音串当消息发出去 */
 /* IME 组字期的 Enter 是"选词"不是"提交": 所有单行输入框的 Enter 提交都走这里,
@@ -4824,60 +4637,96 @@ function connectWs() {
     wsRetryDelay = 1000;
     lastWsMsg = Date.now();
     applyWsMode();
-    // 服务端重启会清空内存票据: 重连即作废本地缓存, 避免分享出死链
-    clearShareTicketCache();
-    loadChat();     // 连接即全量同步一次, 补上断线窗口期
-    loadFiles();
-    // 与 sync:needed 分支对齐: 断线期间对端改过剪贴板时, 重连拉到新值要立即写本机,
-    // 不能只更新 sharedClip 等下一次 clipboard:changed 或 4.5s 兜底
-    loadSharedClip().then(() => applyRemoteClipboard());
-    sendDiscoveryProbe();   // 重连后补一次主动探测, 覆盖断线期间新上线的设备
+    wsBus.emit({ type: "ws:open" });   // 重连补拉动作在 ws:open 订阅处, 语义不变
   };
   ws.onmessage = (e) => {
     lastWsMsg = Date.now();   // 任何消息(含 hb 心跳)都证明连接活着
-    let ev;
-    try { ev = JSON.parse(e.data); } catch (_) { return; }
-    if (ev.type === "chat:new") {
-      markPetNotify();
-      loadChat();
-    } else if (ev.type === "chat:changed") {
-      // 删除消息: 只重拉, 不点新消息提醒。引用快照会被服务端清空，
-      // 必须同时清 HTML 缓存，否则旧气泡仍带着被删原文。
-      chatHtmlCache.clear();
-      loadChat();
-    } else if (ev.type === "devices:presence") {
-      // 服务端在每条有效 UDP 宣告后直接推送完整列表；不再等 HTTP 轮询。
-      // 悬浮球窗不展示设备列表, 不做无用写入(避免 pet 窗整页跟随 peers 变化重渲染)
-      if (isDesktop && !isQrPetWindow && Array.isArray(ev.devices)) {
-        lastWsDevicesAt = Date.now();
-        peers.value = ev.devices;
-      }
-    } else if (ev.type === "devices:changed") {
-      if (isDesktop) refreshPeers();
-    } else if (ev.type === "clipboard:changed") {
-      loadSharedClip().then(() => {
-        // App 壳: 本机服务的共享槽变化后写回本机系统剪贴板
-        applyRemoteClipboard();
-        // 打开着剪贴板面板时同步草稿, 但不打断正在编辑的内容
-      });
-    } else if (ev.type === "sync:needed") {
-      // 服务端广播积压导致事件被丢弃: WS 在线时轮询是停的, 必须立即补一次全量
-      loadChat(); loadFiles(); refreshPeers();
-      loadSharedClip().then(applyRemoteClipboard);
-    } else if (ev.type === "files:changed") {
-      // 上传完成直接点亮，不依赖列表基线/HTTP 拉取；删除也发 files:changed，需区分。
-      if (ev.action === "uploaded") {
-        markPetNotify();
-        // 别人上传且抽屉/面板关着时，在文件夹按钮上点绿点；自己的上传不点
-        if (!filePanelVisible() && Date.now() - lastSelfUploadAt > 3000) fileDot.value = true;
-      }
-      loadFiles();
-    }
-    else if (ev.type === "status:up" || ev.type === "status:down") refreshStatus();
+    try { wsBus.emit(JSON.parse(e.data)); } catch (_) {}
   };
   ws.onclose = () => { ws = null; wsUrl_ = null; applyWsMode(); scheduleWsRetry(); };
   ws.onerror = () => { try { ws && ws.close(); } catch (_) { diagTick("app:catch", _); } };
 }
+
+/* ---------- WS 事件总线: 服务端推送按 type 分发(注册制, 新事件只需 on 一行) ---------- */
+/* 与旧 if-else 链逐分支等价; 单个处理器抛错经 onError 落诊断, 不阻断其余分发。 */
+const wsBus = createWsBus({ onError: (e, type) => diagTick("app:ws-bus", `${type}: ${e?.message || e}`) });
+/* 聊天写侧(useChat): 消息装载/清空显示/chat:new·changed 注册, 见 app/useChat.js;
+   读侧(未读水位/追平)在上面的 useSeenWatermark。 */
+const {
+  loadChat, clearChatDisplay, resetChatInflight,
+} = useChat({
+  chatMsgs, chatCount, clearedTs,
+  apiFetch, apiBase, running, isDesktop, isQrPetWindow,
+  deviceNick,
+  sessionEpochOf: () => sessionEpoch,
+  recoveredOfflineOf: () => chatRecoveredOffline,
+  clearRecoveredOffline: () => { chatRecoveredOffline = false; },
+  fileEvents, directReceipts, pendingPeerOutcomes, remoteFiles, timelineStart, loadMeta,
+  seenWatermark: { seenChatId, setSeenToLatest, markChatSeen, resetSeen },
+  atBottom, jumpCount,
+  scrollChats, showToast,
+  wsOpen: () => !!(ws && ws.readyState === WebSocket.OPEN),
+  markPetNotify, petActivity, chatHtmlCache, wsBus,
+});
+/* 文件列表读侧(useFiles): loadFiles/远端卡片派生/删除同步/分页清理, 见 app/useFiles.js;
+   上传队列(uploads/XHR 工作流)仍归 App.vue。 */
+const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
+  apiFetch, apiBase, running, isDesktop, deviceNick,
+  sessionEpochOf: () => sessionEpoch,
+  allFiles, filesTruncated, remoteFiles, refreshing,
+  currentPage, totalPages, selected, loadMeta,
+  uploads, uploadName, lastSelfUploadAtOf: () => lastSelfUploadAt,
+  atBottom, jumpCount,
+  scrollChats, showToast,
+  wsOpen: () => !!(ws && ws.readyState === WebSocket.OPEN),
+  shareTicketCache, REMOTE_CARDS_MAX,
+  markPetNotify, petActivity, isQrPetWindow,
+});
+wsBus.on("ws:open", () => {
+  // 服务端重启会清空内存票据: 重连即作废本地缓存, 避免分享出死链
+  clearShareTicketCache();
+  loadChat();     // 连接即全量同步一次, 补上断线窗口期
+  loadFiles();
+  // 与 sync:needed 分支对齐: 断线期间对端改过剪贴板时, 重连拉到新值要立即写本机,
+  // 不能只更新 sharedClip 等下一次 clipboard:changed 或 4.5s 兜底
+  loadSharedClip().then(() => applyRemoteClipboard());
+  sendDiscoveryProbe();   // 重连后补一次主动探测, 覆盖断线期间新上线的设备
+});
+wsBus.on("devices:presence", (ev) => {
+  // 服务端在每条有效 UDP 宣告后直接推送完整列表；不再等 HTTP 轮询。
+  // 悬浮球窗不展示设备列表, 不做无用写入(避免 pet 窗整页跟随 peers 变化重渲染)
+  if (isDesktop && !isQrPetWindow && Array.isArray(ev.devices)) {
+    lastWsDevicesAt = Date.now();
+    peers.value = ev.devices;
+  }
+});
+wsBus.on("devices:changed", () => {
+  if (isDesktop) refreshPeers();
+});
+wsBus.on("clipboard:changed", () => {
+  loadSharedClip().then(() => {
+    // App 壳: 本机服务的共享槽变化后写回本机系统剪贴板
+    applyRemoteClipboard();
+    // 打开着剪贴板面板时同步草稿, 但不打断正在编辑的内容
+  });
+});
+wsBus.on("sync:needed", () => {
+  // 服务端广播积压导致事件被丢弃: WS 在线时轮询是停的, 必须立即补一次全量
+  loadChat(); loadFiles(); refreshPeers();
+  loadSharedClip().then(applyRemoteClipboard);
+});
+wsBus.on("files:changed", (ev) => {
+  // 上传完成直接点亮，不依赖列表基线/HTTP 拉取；删除也发 files:changed，需区分。
+  if (ev.action === "uploaded") {
+    markPetNotify();
+    // 别人上传且抽屉/面板关着时，在文件夹按钮上点绿点；自己的上传不点
+    if (!filePanelVisible() && Date.now() - lastSelfUploadAt > 3000) fileDot.value = true;
+  }
+  loadFiles();
+});
+wsBus.on("status:up", () => refreshStatus());
+wsBus.on("status:down", () => refreshStatus());
+
 // WS 在线时停掉聊天/列表轮询(省电省请求); 断开时恢复轮询兜底
 let wsLiveState = null;   // null = 尚未初始化; 只有状态真正翻转才重排计时器
 function applyWsMode() {
@@ -4904,7 +4753,7 @@ watch([running, port, serverAddr], () => {
     // 状态接口拿到真实端口后补拉一次, 不必等 5s 轮询或 WS 建连
     if (isDesktop && view.value === "transfer") { loadFiles(false); loadChat(); }
     // App 壳双向剪贴板: 服务启停/换端口/换电脑后重建基线
-    if (isDesktop && !isQrPetWindow) restartClipboardSync();
+    if (cap.clipboardSync) restartClipboardSync();
   } else { closeWs(); stopClipboardSync(); }
 });
 // Pet 显隐只由开关决定(服务停止也常驻圆点, 用状态点表达运行/停止)。
@@ -4978,7 +4827,7 @@ onMounted(() => {
   if (isQrPetWindow) {
     (async () => {
       try {
-        petDragUnlisten = await getCurrentWebview().onDragDropEvent(async (event) => {
+        getCurrentWebview().onDragDropEvent(async (event) => {
           const p = event.payload;
           if (p.type === "enter" || p.type === "over") {
             if (petUploading.value) return;
@@ -5049,16 +4898,16 @@ onMounted(() => {
           } finally {
             petUploading.value = false;
           }
-        });
+        }).then((un) => { if (setupDisposed) un(); else petDragUnlisten = un; }).catch((e) => diagTick("app:catch", e));
       } catch (e) { diagTick("app:catch", e); }
       try {
-        petProgressUnlisten = await listen("pet-upload-progress", (ev) => {
+        listen("pet-upload-progress", (ev) => {
           const d = ev.payload || {};
           if (Number.isFinite(d.pct)) petUploadPct.value = Math.max(0, Math.min(99, Math.round(d.pct)));
-        });
+        }).then((un) => { if (setupDisposed) un(); else petProgressUnlisten = un; });
       } catch (e) { diagTick("app:catch", e); }
       try {
-        petCopyUnlisten = await listen("pet-address-copied", () => showPetCopyHint());
+        listen("pet-address-copied", () => showPetCopyHint()).then((un) => { if (setupDisposed) un(); else petCopyUnlisten = un; });
       } catch (e) { diagTick("app:catch", e); }
     })();
   }
@@ -5210,42 +5059,9 @@ onMounted(() => {
   // 分享票据预取: 悬停到分享按钮即开票(见 prefetchShareTicket)
   document.addEventListener("pointerover", onDocShareHover, true);
   onMountedCleanup(() => document.removeEventListener("pointerover", onDocShareHover, true));
-  // Esc 关闭最上层弹层(P2-9): 顺序表驱动 —— 新弹层只需在表中插入一项,
-  // 语义优先级即数组顺序; 特殊动作用专用 closer(确认框走 resolveConfirm(false),
-  // 文件面板按窄/宽分别收起, 配对走 snoozePin 与遮罩同语义)。
-  // 顺序与旧实现逐分支等价(预览 > 附近发送 > 配对 > 历史 > 二维码 > 删除 > 昵称 > 介绍)。
-  const escLayerList = [
-    { open: () => !!contextMenu.value, close: () => closeContextMenu() },
-    { open: () => !!confirmState.value, close: () => resolveConfirm(false) },   // =取消(审查 F2-2)
-    { open: () => !!showUpdate.value, close: () => { showUpdate.value = false; } },
-    { open: () => !!showAutostartTip.value, close: () => { showAutostartTip.value = false; } },
-    { open: () => !!pinDialogDevice.value, close: () => { pinDialogDevice.value = null; } },
-    { open: () => !!historyOpen.value, close: () => { historyOpen.value = false; } },
-    { open: () => !!fileMenuName.value, close: () => { fileMenuName.value = ""; } },
-    { open: () => !!plusOpen.value, close: () => { plusOpen.value = false; } },
-    { open: () => !!deviceInlineOpen.value, close: () => { deviceInlineOpen.value = false; } },
-    { open: () => !!mobileFileSelect.value, close: () => { mobileFileSelect.value = false; } },
-    { open: () => !!lanAskOpen.value, close: () => { lanAskOpen.value = false; } },
-    { open: () => !!copyFallbackShow.value, close: () => { copyFallbackShow.value = false; } },
-    { open: () => !!diagnosticsOpen.value, close: closeDiagnostics },
-    { open: () => !!manualSendOpen.value, close: closeManualSend },
-    { open: () => !!previewName.value, close: closePreview },
-    { open: () => !!moreOpen.value, close: () => { moreOpen.value = false; } },
-    { open: () => !!needPin.value, close: snoozePin },   // 与遮罩点击同语义: 60s 内不再自动弹出
-    // 二维码弹层是覆盖全页的浮层(视觉在最上层), 必须先于文件抽屉响应 Esc:
-    // 抽屉开着时点二维码再按 Esc, 旧顺序会先关看不见的抽屉、浮层纹丝不动。
-    { open: () => !!qrShow.value, close: () => { qrShow.value = false; } },
-    { open: () => filePanelIsSheet() ? fileSheetOpen.value : !drawerCollapsed.value,
-      close: () => { if (isNarrow.value) fileSheetOpen.value = false; else drawerCollapsed.value = true; } },
-    { open: () => !!showDel.value, close: closeDel },
-    { open: () => !!nickOpen.value, close: () => { nickOpen.value = false; } },
-    { open: () => !!introShow.value, close: closeIntro },
-  ];
+  // Esc 关闭最上层弹层(P2-9): 表在 setup 作用域(layerRegistry, 见 chatCovered 上方), 此处只挂监听。
   const escLayers = (e) => {
-    if (e.key !== "Escape") return;
-    for (const layer of escLayerList) {
-      if (layer.open()) { layer.close(); return; }
-    }
+    layerRegistry.handleEscape(e);
   };
   document.addEventListener("keydown", escLayers);
   onMountedCleanup(() => document.removeEventListener("keydown", escLayers));
@@ -5280,7 +5096,7 @@ onMounted(() => {
     onMountedCleanup(() => clearInterval(peerPoll));
   }
   // App 壳双向剪贴板: 状态就绪后启动; 卸载/隐藏时清理
-  if (!isQrPetWindow && isDesktop) {
+  if (cap.clipboardSync) {
     setTimeout(() => { if (!setupDisposed && running.value) initClipboardSync(); }, 1200);
     const onClipVisibility = () => {
       if (document.visibilityState !== "visible") return;
@@ -5444,8 +5260,6 @@ onMounted(() => {
 });
 onUnmounted(() => {
   setupDisposed = true;
-  window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-  window.removeEventListener("appinstalled", onAppInstalled);
   for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
@@ -5462,11 +5276,7 @@ onUnmounted(() => {
   clearTimeout(petHoverTimer);
   clearTimeout(petCloseTimer);
   petStopTimers();
-  // 窄屏断点监听: 此前从不反注册, 热重载后回调叠加
-  if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", onMqChange);
-  else if (typeof mq.removeListener === "function") mq.removeListener(onMqChange);
   clearInterval(wsWatchdogTimer);
-  clearTimeout(filesThrottleTimer);
   document.body.style.overflow = "";
   // Intro 自己负责 stopIntroSpy; App 这里没有该函数(旧调用会抛错并中断后续清理)
   try { petDragUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
@@ -5571,6 +5381,7 @@ async function refreshStatus() {
       }
       d = await resp.json();
     }
+    d = normalizeControlStatus(d);
     lastForbiddenMsg = "";
     if (epoch !== sessionEpoch || probe !== bootGeneration || mobileStopped.value) return;
     // 移动端本机节点: 本机码随状态下发(Tauri 可信通道), 自动用于后续请求;
@@ -5671,7 +5482,7 @@ async function refreshStatus() {
       // 服务端内容与断网前一致, loadFiles/loadChat 会因签名相同跳过赋值,
       // 界面永久停在空列表
       loadMetaReset();
-      knownFileNames = null;
+      resetFileBaseline();
       remoteFiles.value = [];
       // clearedTs 不重置: 本机清空意图不应被一次网络抖动(离线→恢复)作废,
       // 否则短暂失联重连后已清空的历史又会全量回来
@@ -5723,15 +5534,16 @@ async function refreshStatus() {
         </button>
       </div>
       <nav class="nav">
-        <button class="nav-item" :class="{ active: view === 'transfer' }" title="消息发送" @click="setView('transfer')">
-          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></span><span class="nav-label">消息发送</span>
-          <span v-if="unread > 0" class="nav-badge">{{ fmtUnread(unread) }}</span>
+        <button class="nav-item" :class="{ active: view === 'transfer' }" :title="appModules.title('transfer')" @click="setView('transfer')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg></span><span class="nav-label">{{ appModules.title("transfer") }}</span>
+          <span v-if="unread > 0 && !sidebarCollapsed" class="nav-badge">{{ fmtUnread(unread) }}</span>
+          <span v-else-if="unread > 0 && sidebarCollapsed" class="nav-dot" :title="`${unread} 条未读消息`" :aria-label="`${unread} 条未读消息`"></span>
         </button>
-        <button v-if="isRealDesktop" class="nav-item svc" :class="{ active: view === 'service' }" title="服务中心" @click="setView('service')">
-          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span><span class="nav-label">服务中心</span>
+        <button v-if="isRealDesktop && appModules.isVisible('service')" class="nav-item svc" :class="{ active: view === 'service' }" :title="appModules.title('service')" @click="setView('service')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span><span class="nav-label">{{ appModules.title("service") }}</span>
         </button>
-        <button v-if="isRealDesktop || mobileShell" class="nav-item" :class="{ active: view === 'settings' }" title="CC设置" @click="setView('settings')">
-          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span><span class="nav-label">CC设置</span>
+        <button v-if="(isRealDesktop || mobileShell) && appModules.isVisible('settings')" class="nav-item" :class="{ active: view === 'settings' }" :title="appModules.title('settings')" @click="setView('settings')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span><span class="nav-label">{{ appModules.title("settings") }}</span>
         </button>
       </nav>
       <div class="side-foot">
@@ -5750,7 +5562,7 @@ async function refreshStatus() {
       <!-- 顶部栏(桌面壳): 各页统一展示标题与地址; 传输页额外用房间头承载对话操作 -->
       <div v-if="isRealDesktop" class="topbar">
         <div class="topbar-head">
-          <h2>{{ view === "discover" ? discoverTitle : (VIEW_TITLES[view] || VIEW_TITLES.transfer) }}</h2>
+          <h2>{{ viewTitle }}</h2>
           <div class="sub">{{ running ? (lanActive ? "同一 Wi-Fi 下的设备扫码或复制地址即可访问" : "仅本机模式 · 其他设备无法访问（到「CC设置」开启局域网）") : "服务未启动 —— 到「服务中心」页启动" }}</div>
         </div>
         <div class="topbar-url">
@@ -5906,19 +5718,13 @@ async function refreshStatus() {
                       :title="deviceInlineOpen ? '收起周边设备' : '展开周边设备'"
                       :aria-expanded="deviceInlineOpen ? 'true' : 'false'"
                       @click.stop="toggleDeviceInline">
-                <svg class="tx-dev-ico" width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <circle cx="12" cy="12" r="5.2" fill="currentColor"/>
-                  <circle cx="12" cy="12" r="8.1" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="3 3.36"/>
-                </svg>
+                <img class="tx-dev-ico tx-dev-img" :src="deviceWheelIcon" alt="" aria-hidden="true" />
                 <span>设备</span>
                 <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
               </button>
               <div v-if="isRealDesktop" class="tx-room-brief">
                 <button v-if="canTargetDevices && deviceRailCollapsed" class="tx-rail-open" title="展开周边设备" @click="toggleDeviceRail">
-                  <svg class="tx-dev-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <circle cx="12" cy="12" r="5.2" fill="currentColor"/>
-                    <circle cx="12" cy="12" r="8.1" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="3 3.36"/>
-                  </svg>
+                  <img class="tx-dev-ico tx-dev-img" :src="deviceWheelIcon" alt="" aria-hidden="true" />
                   设备
                   <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
                 </button>
@@ -6192,10 +5998,24 @@ async function refreshStatus() {
 
             <footer class="tx-composer" :class="{ 'has-quote': quoting }">
               <button class="tx-plus" :class="{ open: plusOpen }" title="上传文件 / 文件夹" @click="togglePlus">＋</button>
-              <textarea ref="chatInputEl" class="tx-input" v-model="chatInput" rows="1"
-                        :placeholder="running ? (sendTarget ? ((touchOnly || !isRealDesktop) ? `发送到 ${targetLabel}…` : `发送到 ${targetLabel}…（Enter 直发）`) : ((touchOnly || !isRealDesktop) ? '说点什么…' : '说点什么…（Enter 发送）')) : '服务未启动'"
-                        :title="touchOnly ? '点右侧按钮发送' : 'Enter 发送，Shift+Enter 换行'"
-                        @focus="onInputFocus" @keydown.enter="onChatEnter" @input="onChatInput"></textarea>
+              <div class="tx-input-wrap">
+                <textarea ref="chatInputEl" class="tx-input" v-model="chatInput" rows="1"
+                          :placeholder="running ? (sendTarget ? ((touchOnly || !isRealDesktop) ? `发送到 ${targetLabel}…` : `发送到 ${targetLabel}…（Enter 直发）`) : ((touchOnly || !isRealDesktop) ? '说点什么…' : '说点什么…（Enter 发送）')) : '服务未启动'"
+                          :title="touchOnly ? '点右侧按钮发送' : 'Enter 发送，Shift+Enter 换行'"
+                          @focus="onInputFocus" @keydown.enter="onChatEnter" @input="onChatInput"></textarea>
+                <!-- 输入框内部最右侧: 语音输入 / 扫码入口（不占输入框外空间） -->
+                <span class="tx-input-tools">
+                  <button type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
+                          title="语音输入" aria-label="语音输入" :aria-pressed="voiceListening"
+                          @mousedown.prevent @click.stop="toggleVoiceInput">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
+                  </button>
+                  <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="扫码：显示本机二维码" aria-label="扫码"
+                          @mousedown.prevent @click.stop="openScanEntry">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+                  </button>
+                </span>
+              </div>
               <span v-if="chatInput" class="tx-char-count" :class="{ over: chatCharCount > cfg.msgMax }">{{ chatCharCount }} / {{ cfg.msgMax }}</span>
               <button class="tx-send" :disabled="!chatInput.trim() || sending || chatCharCount > cfg.msgMax" @click="sendChat">{{ sending ? "发送中…" : (mobileTabbed ? "发送" : (sendTarget ? "直发" : "发送")) }}</button>
             </footer>
@@ -6351,6 +6171,7 @@ async function refreshStatus() {
               <button @click="downloadFileWeb(fileMenuName); closeFileMenu()">下载</button>
             </template>
             <button @click="shareFile(fileMenuName); closeFileMenu()">分享</button>
+            <button v-if="fileQrData" @click="copyFileQr()">识别图中二维码</button>
             <button class="danger" @click="confirmDelete(fileMenuName); closeFileMenu()">删除</button>
             <button @click="closeFileMenu">取消</button>
           </div>
@@ -6779,6 +6600,7 @@ async function refreshStatus() {
       <button v-if="isRealDesktop" role="menuitem" @click="ctxFileCopy">复制文件</button>
       <button role="menuitem" @click="ctxFileShare">分享链接</button>
       <button role="menuitem" @click="ctxFileLocate">定位文件</button>
+      <button v-if="isDesktop && fileQrData" role="menuitem" @click="copyFileQr">识别图中二维码</button>
       <span class="ctx-sep"></span>
     </template>
     <button role="menuitem" @click="ctxCopy">{{ contextMenu.hasSel ? "复制选中内容" : "复制页面地址" }}</button>

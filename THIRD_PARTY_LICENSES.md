@@ -698,6 +698,7 @@
 | npm | `p-try` | `2.2.0` | MIT |
 | npm | `path-exists` | `4.0.0` | MIT |
 | npm | `picocolors` | `1.1.1` | ISC |
+| npm | `jsqr` | `1.4.0` | MIT |
 | npm | `pngjs` | `5.0.0` | MIT |
 | npm | `postcss` | `8.5.31` | MIT |
 | npm | `qrcode` | `1.5.4` | MIT |
@@ -729,3 +730,10 @@
   由项目重新着色/描摹，详见 [ASSETS.md](ASSETS.md)。
 - 应用图标、Logo、截图、安装窗背景/猫插画：项目品牌资产，见 [TRADEMARK.md](TRADEMARK.md)。
 - 系统 WebView（WKWebView / WebView2 / Android WebView）与操作系统库不随本仓库分发。
+
+## 构建工具（vendored，不随应用分发）
+
+- `scripts/vendor/ds_store` 1.3.4、`scripts/vendor/mac_alias` 2.2.4：MIT License，
+  仅用于 macOS 安装窗构建期写入 `.DS_Store` 布局（macOS 15 的 Finder 不再
+  持久化磁盘映像视图设置）。许可证全文见 `scripts/vendor/LICENSE-ds_store`
+  与 `scripts/vendor/LICENSE-mac_alias`。

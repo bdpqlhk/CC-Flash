@@ -610,7 +610,7 @@ pub async fn pet_upload_paths_cmd(
     }
     // 与 HTTP 上传入口一致: 停服窗口内不再受理新导入, 避免启动清理跑完后
     // 凭空落一个没人回收的 .ccimport-*.ccpart
-    if STOPPING.load(Ordering::SeqCst) {
+    if stopping().load(Ordering::SeqCst) {
         return serde_json::json!({ "ok": false, "error": "服务正在停止，请稍后重试" });
     }
     if paths.is_empty() {
@@ -655,7 +655,7 @@ pub async fn pet_upload_paths_cmd(
     let mut errors: Vec<serde_json::Value> = Vec::new();
     'files: for (src, expected) in sources {
         // 与 HTTP 上传入口一致: 停服窗口内中止剩余导入(入口只查了一次)
-        if STOPPING.load(Ordering::SeqCst) {
+        if stopping().load(Ordering::SeqCst) {
             errors.push(serde_json::json!({ "name": "?", "error": "服务正在停止，剩余文件未导入" }));
             break 'files;
         }

@@ -75,6 +75,18 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 - 事件类型：`chat:new`、`chat:changed`、`clipboard:changed`、`devices:changed`、`devices:presence`（携带完整设备列表）、`files:changed`（`action:"uploaded"` 表示新上传）、`status:up` / `status:down`、`sync:needed`（服务端广播积压、需全量同步）、`hb`（15s 心跳）。字段可能随版本调整，客户端应忽略未知事件。
 - 服务端对 WS 连接数（全局 64、单来源 8）、消息长度（64 KiB）有限制；详见 [SECURITY-MODEL.md](SECURITY-MODEL.md)。
 
+## 5.5 语音识别（讯飞实时转写代理）
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/api/voice/status` | GET | 返回 `{"configured":bool}` —— 服务端是否已配置讯飞凭证 |
+| `/api/voice/iat` | WebSocket | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/result/end/error） |
+
+- 凭证只存服务端：环境变量 `XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET`（优先）或本机文件 `~/.ccflash-xfyun.json`（`{"app_id","api_key","api_secret"}`，建议权限 600）。
+- 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭；前端自动回落浏览器自带识别。
+- 受 Origin/PIN 中间件约束（与其他 `/api/*` 一致）；并发闸限 2/来源，帧上限 64KiB，30s 空闲回收。
+- 客户端协议：文本 `"stop"` = 结束并取最终结果；下行 `{"type":"result","text":...}` 为转写文本（流式更新），`{"type":"end"}` 为会话结束。
+
 ## 6. 限制与约定
 
 - 单条消息 200000 字符；聊天总字符 2,000,000；昵称 20 字符；上传深度 8 段；文件列表最多 5000 条。

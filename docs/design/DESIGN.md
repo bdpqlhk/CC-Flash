@@ -52,6 +52,12 @@ typography:
     fontWeight: 400
     lineHeight: 1
     letterSpacing: "0.03em"
+  remote-display:
+    fontFamily: "Noto Sans SC Display, PingFang SC, Microsoft YaHei, sans-serif"
+    fontSize: "clamp(54px, 7vw, 96px)"
+    fontWeight: 800
+    lineHeight: 1
+    letterSpacing: "-0.04em"
 rounded:
   none: "0px"
   ring: "50%"
@@ -282,3 +288,67 @@ Each FAQ row is a hairline-separated native `details` element. The summary uses 
 - **Don't** make the retro metaphor louder than the product mechanism, platform caveats, or download action.
 - **Don't** continue feed rotation, packet motion, or smooth scrolling when reduced motion is requested.
 - **Don't** use page numbers as serial decoration unless they also identify a real section anchor.
+
+## Companion Surface: Desktop Sharing UI Design Draft v4
+
+This section documents a separate design artifact, not a restyle of the public website:
+`docs/design/CC-Flash-桌面共享UI设计稿-v4.html`.
+The public site keeps the `broadcast-programming-teletext-service` world. The desktop-sharing
+design draft uses a consumer remote-workspace world so a first-time user can understand
+screens, approvals, and local stop controls without decoding terminal chrome.
+
+### World And Principles
+
+- **World:** consumer remote-workspace presentation, informed by a white utility-product
+  shell, oversized black product statements, and a blue/green signal for connection.
+- **Reference boundary:** the public UU Remote site is a craft reference for layout,
+  product mockup composition, rounded device cards, and sticker-like state labels. Its
+  trademarks, proprietary illustrations, QR codes, and copy are not part of this system.
+- **Mode:** Operate. Familiar controls, visible permissions, and local stop paths take
+  priority over spectacle.
+
+### Tokens
+
+- **Ground:** page `#FFFFFF`, cool gray `#F6F8FB`, raised neutral `#F7F8FA`.
+- **Ink:** primary `#111213`, secondary `#626873`, tertiary `#646B76`.
+- **Signal:** action blue `#2563EB`, cyan `#00C8FF`, live green `#7BDC4F`,
+  approval yellow `#FFD84D`, risk coral `#FF6659`.
+- **Semantic text:** green text `#087A48`, yellow text `#6F4700`, coral text `#9F261F`.
+- **Lines:** default `#E7E9EE`, strong `#D9DDE5`.
+- **Radius:** 11px controls, 14px compact panels, 18–22px work surfaces and device frames.
+- **Elevation:** subtle downward neutral shadow with blur; no decorative chromatic glow.
+- **Type:** self-hosted Noto Sans SC 800 subsets back the display voice with system sans for
+  controls and body copy. Display maximum is 96px (6rem). Functional text never ships below 11px.
+
+### Components
+
+- **Remote workspace:** persistent left navigation, page header, work area, and right-side
+  contextual notes in the design-document presentation.
+- **Device and session cards:** one-pixel neutral border, light neutral fill, blue current
+  selection, and a text label plus status dot for every state.
+- **Actions:** blue primary action, neutral secondary action, coral destructive action,
+  11px minimum status labels, visible 3px blue focus ring.
+- **Product proof:** laptop frame with a light application UI and an overlapping phone frame;
+  all interface content is drawn from CC Flash product facts, never another product’s assets.
+- **State stickers:** short labels only (“低延迟”, “1080p”, “安全”), used as nearby context,
+  never as an eyebrow stacked directly above the headline.
+
+### State And Safety Contracts
+
+- Host states: idle, waiting for approval, view-only, control granted, input active,
+  suspended, reconnecting, ended.
+- Viewer states must use the same Session Core conclusion as the host.
+- Viewing and control are separately authorized. Trust only removes pairing friction.
+- Lock screen, network change, revoke, pause, and disconnect release input before showing
+  recovery. Local pause and end controls remain visible throughout a session.
+- The interface never presents the absence of a permission as a successful control state.
+- Screenshots and mock data are illustrative; device names, addresses, codes, and timing
+  values are not measured production data.
+
+### Responsive And Accessibility
+
+- Required widths: 1440, 1180, 768, 390, and 320.
+- At 390px the hero, platform cards, product proof, tabs, notes, tables, and toolbars remain
+  inside the viewport without page-level horizontal scrolling.
+- At 320px the tabs may scroll within their own rail; the page itself must not.
+- Keyboard focus, reduced-motion behavior, and text-plus-color state encoding are required.

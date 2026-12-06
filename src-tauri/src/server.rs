@@ -75,6 +75,8 @@ pub(crate) mod transfer;
 pub(crate) mod assets;
 pub(crate) mod chat;
 pub(crate) mod clipboard;
+pub(crate) mod contracts;
+pub(crate) mod voice;
 pub(crate) mod commands;
 pub(crate) mod diagnostics;
 pub(crate) mod discovery;
@@ -91,6 +93,8 @@ pub(crate) use transfer::*;
 pub(crate) use assets::*;
 pub(crate) use chat::*;
 pub(crate) use clipboard::*;
+pub(crate) use contracts::*;
+pub(crate) use voice::*;
 pub(crate) use commands::*;
 pub(crate) use diagnostics::*;
 pub(crate) use discovery::*;
@@ -218,6 +222,8 @@ fn router(share: PathBuf) -> Router {
             post(discovery_probe).layer(DefaultBodyLimit::max(4 * 1024)),
         )
         .route("/ws", get(ws_handler))
+        .route("/api/voice/status", get(voice_status))
+        .route("/api/voice/iat", get(voice_ws_handler))
         .route("/api/info", get(info))
         .route("/api/control/status", get(ctrl_status))
         .route("/api/control/start", post(ctrl_start))

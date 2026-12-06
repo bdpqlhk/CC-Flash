@@ -13,9 +13,11 @@
 .tx-hbtn:hover { background: var(--accent-bg); color: var(--accent-text); border-color: var(--accent); }
 /* 窄窗/手机头部的设备入口: 与共享文件同一行, 只显示图标 + 「设备」。
    图标换成环形分段+实心圆心, 尺寸/内边距收紧, 不再抢聊天标题的空间。 */
-.tx-hbtn.tx-dev-btn { height: 24px; min-height: 24px; padding: 0 5px; gap: 2px; font-size: 11.5px; line-height: 1; border-radius: 7px; background: transparent; border-color: color-mix(in srgb, var(--accent) 30%, var(--card-border)); color: var(--accent-text); font-weight: 700; }
+.tx-hbtn.tx-dev-btn { height: 30px; min-height: 30px; padding: 0 9px; gap: 4px; font-size: 13.5px; line-height: 1; border-radius: 9px; background: transparent; border-color: color-mix(in srgb, var(--accent) 30%, var(--card-border)); color: var(--accent-text); font-weight: 700; }
 .tx-hbtn.tx-dev-btn.on { background: var(--accent-bg); border-color: var(--accent); }
 .tx-hbtn.tx-dev-btn svg { flex: 0 0 auto; }
+.tx-hbtn.tx-dev-btn .tx-dev-img { width: 17px; height: 17px; object-fit: contain; display: block; flex: 0 0 auto; }
+.tx-rail-open .tx-dev-img { width: 18px; height: 18px; object-fit: contain; display: block; flex: 0 0 auto; }
 /* 设备数量: 跟在「设备」文案后的紧凑计数, 0 台时模板不渲染。
    用中性底色 + text2: 亮色模式下 accent-text 在浅底上对比不足;
    与头部既有计数徽标(.tx-hbtn b)保持同一套视觉。 */
@@ -32,7 +34,7 @@
 /* 窄窗/手机头部: 设备入口靠左，共享文件/更多/头像靠右 */
 .tx-hbtn.tx-dev-btn-left { margin-right: 7px; flex-shrink: 0; }
 @media (max-width: 980px) {
-    .tx-hbtn.tx-dev-btn { height: 24px; min-height: 24px; padding: 0 5px; gap: 2px; font-size: 11.5px; }
+    .tx-hbtn.tx-dev-btn { height: 30px; min-height: 30px; padding: 0 9px; gap: 4px; font-size: 13.5px; }
 }
 
 .tx-hbtn b { font-size: 10px; font-family: "SF Mono", Menlo, Consolas, monospace; background: var(--bg2); color: var(--text2); border-radius: 8px; padding: 2px 5px; }
@@ -436,6 +438,21 @@
 }
 
 .tx-input:focus { border-color: var(--accent); }
+
+/* 输入框内部右侧工具: 语音 / 扫码（绝对定位在 textarea 内，不占外部空间） */
+.tx-input-wrap { position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; }
+.tx-input-wrap .tx-input { flex: 1 1 auto; width: 100%; padding-right: 72px; }
+.tx-input-tools { position: absolute; right: 6px; bottom: 6px; display: flex; align-items: center; gap: 2px; }
+.tx-inline-btn {
+    width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; color: var(--text3); cursor: pointer;
+    transition: color var(--transition), background var(--transition);
+}
+.tx-inline-btn:hover { color: var(--accent-text); background: var(--accent-bg); }
+.tx-inline-btn.on { color: var(--danger); background: var(--danger-bg); animation: tx-mic-pulse 1.2s ease-in-out infinite; }
+@keyframes tx-mic-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .tx-inline-btn.on { animation: none; } }
 
 .tx-send {
     height: 40px; padding: 0 24px; border-radius: 10px; border: none; flex-shrink: 0;

@@ -319,33 +319,36 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub async fn control_status_cmd() -> serde_json::Value {
+pub async fn control_status_cmd() -> ControlStatusResponse {
     // 网卡枚举/磁盘查询是同步阻塞调用, 每 2.5s 一次: 放工作线程, 不能卡 UI 主线程
     tauri::async_runtime::spawn_blocking(|| {
-        let (running, port, ip) = status();
+        let snapshot = service_snapshot();
         let share = share_dir().to_str().map(strip_verbatim);
         let (free, total) = disk_space();
         let pin = access_pin()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        serde_json::json!({
-            "running": running, "port": port, "ip": ip, "share": share,
-            "free": free.map(humans).unwrap_or_else(|| "无法获取".into()),
-            "total": total.map(humans).unwrap_or_else(|| "无法获取".into()),
-            "version": APP_VERSION,
-            "config": frontend_config(),
+        ControlStatusResponse {
+            running: snapshot.running,
+            port: snapshot.port,
+            ip: snapshot.ip,
+            phase: snapshot.phase,
+            share,
+            free: free.map(humans).unwrap_or_else(|| "无法获取".into()),
+            total: total.map(humans).unwrap_or_else(|| "无法获取".into()),
+            version: APP_VERSION.into(),
+            config: frontend_config(),
             // 访问码仅供可信桌面壳(设置页展示), HTTP 通道不下发
-            "pinEnabled": pin.is_some(),
-            "openLan": open_lan(),
-            "lanActive": LAN_ACTIVE.load(Ordering::Relaxed),
-            "pin": pin.unwrap_or_default(),
-        })
+            pin_enabled: pin.is_some(),
+            open_lan: open_lan(),
+            lan_active: LAN_ACTIVE.load(Ordering::Relaxed),
+            pin: pin.unwrap_or_default(),
+            error: None,
+        }
     })
     .await
-    .unwrap_or_else(
-        |_| serde_json::json!({ "running": false, "port": 0, "ip": "--", "error": "状态读取失败" }),
-    )
+    .unwrap_or_else(|_| ControlStatusResponse::unavailable("状态读取失败"))
 }
 
 /// 移动端不能"托管任意共享目录": 手机沙盒里没有用户可浏览的目录概念,
@@ -356,22 +359,26 @@ pub(crate) fn mobile_client_only() -> bool {
 }
 
 #[tauri::command]
-pub async fn control_start_cmd(port: Option<u16>) -> serde_json::Value {
+pub async fn control_start_cmd(port: Option<u16>) -> CommandResult {
     // start 内含两轮各 1.5s 的残留清理扫描: 同步命令会卡住 UI 主线程
     tauri::async_runtime::spawn_blocking(move || match start(port) {
-        Ok(port) => serde_json::json!({ "ok": true, "port": port }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        Ok(port) => CommandResult::success(Some(port)),
+        Err(e) => CommandResult::failure(e),
     })
     .await
-    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "启动失败" }))
+    .unwrap_or_else(|_| CommandResult::failure("启动失败"))
 }
 
 #[tauri::command]
-pub async fn control_stop_cmd() -> serde_json::Value {
+pub async fn control_stop_cmd() -> CommandResult {
     // stop 最多等待 2s 关闭 + 3s 在途上传: 必须离开主线程执行
-    tauri::async_runtime::spawn_blocking(|| serde_json::json!({ "ok": stop() }))
-        .await
-        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "停止失败" }))
+    tauri::async_runtime::spawn_blocking(|| {
+        // 保持旧接口形态: stop() 返回 false 时仍只返回 {ok:false},
+        // 由调用方沿用原有兜底文案。
+        CommandResult { ok: stop(), port: None, error: None }
+    })
+    .await
+    .unwrap_or_else(|_| CommandResult::failure("停止失败"))
 }
 
 #[tauri::command]

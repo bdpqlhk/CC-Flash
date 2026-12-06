@@ -7,6 +7,61 @@
 
 ## 最近版本
 
+### 2026-12-06 全量深度检查与修复批（工作树，未发版）
+
+- 🔍 **六路并行全量深查**（服务端 15 模块全文/App.vue 7,000 行/13+ composables/平台配置/跨层一致性，非仅本次改动），发现并修复：
+- 🩹 **P0×2**：① `resetSessionState` 残留悬空引用 `loadingFiles`（B2 拆分迁移遗漏）→ 移动 App 的停止/重启/重试服务三路径必抛 ReferenceError 且 `mobileControlBusy` 永久卡死——修复：useFiles 导出 `resetFilesInflight()`（互斥标志+节流定时器一并复位），App.vue 改走钩子；onUnmounted 的 `filesThrottleTimer` 悬空同步清除。② 语音结果契约断裂——服务端原样转发讯飞大模型版帧而前端按旧听写格式解析，转写永不回填 → `useXfyunVoice` 重写：按 `data.cn.st.rt`/`msg_type` 解析、type 0 句确定/type 1 中间、committed+interim 组装。
+- 🩹 **P1×5**：语音 WS 补齐四层防护（并发闸限 2=每连接一个计费会话/单来源槽位/64KiB 限幅/停服 kick+30s 空闲看门狗）；讯飞 Ping 显式回 Pong（tokio-tungstenite 不自动回，不回则网关静默关闭会话——此前"静默无响应"的另一半根因）；`useXfyunVoice` 走 `apiBase`+`voiceWsUrl()`（壳内 origin 不是服务端口，此前壳内整链坏死）；听写状态机（starting 互斥防双击、CONNECTING 期停止可取消、握手失败释放麦克风并提示）；discovery v6 收包线程补 CANCEL 检查（停服泄漏线程+socket，重启后双份处理）。
+- 🔧 **P2×8**：chat_delete 序列化移出锁（对齐 P2-1 纪律）；`flush_persistents` 补 file-events/clip 的落盘序号协调（停服窗口数据回退）；stop 超时路径恢复 `DISCOVERY_CANCEL`（设备发现静默失效自愈）；detectFileQr 令牌先于早返回（非图片菜单不再错挂旧图片识别结果）；移除 `knownFileNames` 死代码；Cargo 注释协议纠正（hmac-sha256→HmacSHA1）；语音/识别错误提示可操作化（麦克风权限→系统设置路径）；**CI 测试 glob 修正**（`src/*.test.js` + `src/app/*.test.js` 显式列出——此前 src/app/ 子目录测试 CI 静默不跑，正是两个 P0 入库的盲区）。
+- 🩹 **追加修复（同一批）**：崩溃自检死代码改真实实现——持久化运行标记（启动写 `~/.ccflash-running-mark`、干净停服清除、异常退出残留 → 下次启动告警"上次可能未正常退出"）；原 LAST_EXIT_CLEAN 内存态标志为死代码且 stop 超时路径语义颠倒（未停成反标"干净"）已一并移除；stop 超时路径补 `DISCOVERY_CANCEL` 恢复（设备发现静默失效自愈）；`voice_status` 走 contracts.rs 类型化 `VoiceStatus` 契约（消除手写 json! 键名）+ 防漂移测试覆盖 VoiceStatus 全字段 + useXfyunVoice.js 消费点核对；麦克风失败分档提示（非安全上下文 HTTP ≠ 权限拒绝，提示语可操作化）。
+- 📌 **延后项（设计级，不阻塞）**：TOFU fe80→IPv4 迁移口子收紧（需迁移确认协议，收紧会破坏双栈设备合法迁移）、IPv6 /64 聚合限流语义、CGNAT 网段扫描、restore_cached_devices 重设计、崩溃自检持久化标记、上传队列抽取。语音链路 [voice] 帧级调试日志暂留（新功能排障期，稳定后移除）。
+- ✅ 门禁：`cargo test` **104 过**（含真转写回归）/ clippy **0** / `node --test` **85/85** / build ✓；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、瘦身三遍到地板，终版 DMG 见流水线。
+
+## 最近版本
+
+### 2026-12-06 讯飞实时语音转写接入（工作树，未发版，已配凭证待真机核验）
+
+- 🎙 **语音输入接入讯飞「实时语音转写（大模型版）」**（用户实际开通的服务，5 小时免费额度，中英+202 方言免切）：语音入口优先走讯飞流式识别，服务未配置凭证时**自动回落现有 Web Speech**，入口与交互不变。架构为服务端代理——浏览器采集 16k/16bit/单声道 PCM（二进制直传，实时节奏）→ 本机服务新增 `/api/voice/iat` WebSocket（`src-tauri/src/server/voice.rs`）→ 讯飞 `wss://office-api-ast-dx.iflyaisol.com/ast/communicate/v1` → 结果实时回填输入框。协议要点：握手 query 携带 appId/accessKeyId/utc/lang=autodialect/audio_encode=pcm_s16le/samplerate=16000 + **HmacSHA1 签名**（参数升序、键值 urlencode、"k=v&" 拼接去尾 &、accessKeySecret 签名后 base64）；音频二进制直传（推荐 40ms/1280B）；结束发文本 `{"end":true}`；结果帧含 data.cn.st.rt（type 0=确定 1=中间）与 data.ls（末帧）。
+- 🔐 **凭证安全**：凭证只存服务端——环境变量优先或本机文件 `~/.ccflash-xfyun.json`（权限 600，桌面主通道，热读取免重启），**绝不进前端分发物**；未配置时 `/api/voice/iat` 回 `not_configured`。**鉴权失败自动回落** Web Speech（不卡错误提示）。
+- 🩺 **过程中修复的 P0**：tokio-tungstenite 的 rustls-tls-webpki-roots 特性不带加密 provider → 首次 TLS 握手 panic → **整个 App 闪退**（panic=abort）。修复：显式启用 ring provider + 进程级 install_default。
+- 💓 **心跳关键修复**：讯飞网关会发 WS Ping，tokio-tungstenite **不自动回 Pong**——不回则网关"正常关闭"会话（无错误帧的静默断开）。下行任务显式回 Pong。
+- 📦 **依赖**：`hmac 0.12`/`sha1 0.10`/`base64 0.22`/`httpdate 1`/`rustls 0.23`(ring) + tokio-tungstenite 升主依赖（启用 rustls-tls-webpki-roots）。**体积代价**：binary +~800KB（TLS 栈），DMG 终版 3,500,802 B。
+- 🧪 **新增真转写回归测试**（`debug_xfyun_roundtrip`）：真实凭证+合成语音→讯飞→断言转写非空（首个运行已验证全链路：started+完整转写"你好，世界这是讯飞语音识别测试。"）；反复异常会话触发讯飞侧并发/风控时网关静默关闭——该环境条件下测试跳过而非失败。
+- ✅ 门禁：`cargo test` **104 过**（含真转写回归）/ clippy 0 / node **85/85** / build ✓；三轮自测 0 失败、UX 19/19。**待真机核验**：真机点语音按钮说话（转写出字、停止收尾）。
+- 📌 **排障记录**（同批珍贵经验）：① 讯飞"apikey not found"=截图转写错位（APIKey 第 8/9 位转置），官方算法对照实验证明实现正确；② 静默关闭需区分：网关鉴权 401（key 错）vs 会话建立后静默（服务未开通/并发占用/未回 Pong）；③ afconvert WAV 含 FLLR 填充块，PCM 切片按 data 块标记定位（固定 44/4098 偏移不可靠）；④ 讯飞只在语句结束（status:2/end）后返回最终结果，流式中只有 type=1 中间帧。
+- 🔐 **凭证安全**：凭证只存服务端——环境变量 `XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET`（优先）或本机凭证文件 `~/.ccflash-xfyun.json`（`{"app_id","api_key","api_secret"}`，桌面 App 由 Finder 启动不继承 shell 环境，文件为主通道；权限 600），**绝不进前端分发物**；未配置时 `/api/voice/status` 返回 configured=false，`/api/voice/iat` 回 `not_configured`。**首接实测发现**：用户提供的 APIKey 被讯飞判 `apikey not found`（Rust 代理与 Python 官方算法对照实验结果一致——实现正确、凭证侧问题），鉴权失败已做体验兜底：自动标记凭证无效并回落 Web Speech，不卡错误提示。待用户在讯飞控制台逐字核对/重置 APIKey（确认应用 9bb81755 已开通语音听写流式版）。
+- 🔧 **壳权限补齐**：macOS `Info.plist` 补 `NSMicrophoneUsageDescription`（无声明系统直接拦麦克风采集）；Android 清单补 `RECORD_AUDIO`。
+- 📦 **依赖**：`hmac 0.12`/`sha2 0.10`/`base64 0.22`/`httpdate 1`（签名链）、`tokio-tungstenite` 升为**主依赖并启用 rustls-tls-webpki-roots**（wss 出站必须 TLS；rustls 纯 Rust 免系统 openssl，Linux CI 友好）。**体积代价**：binary 4,267,952 → 4,683,184 B（+415KB，TLS 栈），DMG 终版 3,230,637 B；换取真实可用的壳内语音输入（WKWebView 不提供 Web Speech，此前桌面壳内语音实际不可用）。
+- ✅ 门禁：cargo check/clippy 0、`cargo test` **103 过/1 忽略**、`node --test` **85/85**、`npm run build` 通过；探针实测——未配置时 `/api/voice/status` 404→前端正确回落（xfyunOk=false、听写启动）、错误提示分档（权限/服务错误/静默收尾）；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、终版 DMG **3,230,637 B**。**待凭证激活**：填入三凭证后真机点语音按钮实测转写链路（讯飞 wss 连通→出字→60s 会话收尾）。
+
+### 2026-12-06 扫码入口与图中二维码识别（工作树，未发版）
+
+- 📱 **扫码入口裁剪**：输入框内右侧的扫码入口改为**仅手机浏览器**显示（`!isDesktop && touchOnly`——无壳触屏设备）；桌面壳/手机 App/桌面浏览器不再显示（桌面与手机 App 有更直接的连接方式）。
+- 🎨 **扫码图标更换**：原"二维码方块"图标语义不清（像二维码本身不像"扫码"），换为通用**扫描框**图标（四角框 + 中线）。
+- 🔍 **识别图中二维码（新功能，桌面端 + 手机 App）**：文件卡片右键菜单（桌面）与长按操作面板（手机 App）对**图片文件**后台识别二维码——命中才显示"识别图中二维码"菜单项（定位文件之后），点击提取内容并复制，提示"二维码内容已复制"；未命中/非图片不显示，不打扰。解码用 **jsQR（新增依赖，MIT，1.4.0）**，动态 import 按需加载（独立 chunk 130KB 不进主包，浏览器端与未识别会话零加载）；识别范围限位图扩展名（png/jpg/webp/gif/bmp），超大图先等比缩到 1200px 再解；菜单快速开关/换文件用竞态令牌，慢解码不覆盖新菜单。
+- 🧷 **端上细节**：识别仅桌面壳与手机 App 触发（浏览器端不下载不解码）；下载走与预览同源的票据/Pin 链路，配对保护文件识别不出时菜单项不出现。
+- ✅ 门禁：`node --test` **85/85**、`npm run build` ✓、`cargo test` **103 过/1 忽略**、clippy 0；探针实测：桌面浏览器扫码入口=0/语音=1，手机浏览器扫码入口=1 且图标=扫描框，jsQR 真解码提取 `https://…` 数据 ✓、坏图返回 null ✓、扩展名门控 ✓；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、终版 DMG **3,014,351 B**（+90KB 为 jsQR 按需 chunk）。
+
+### 2026-12-06 架构优化（工作树，未发版）
+
+- 🧱 **类型化契约**：服务端新增 `server/contracts.rs`（`ServiceSnapshot`/`FrontendConfig`/`PollIntervals`/`InfoResponse`/`ControlStatusResponse`/`CommandResult`，serde camelCase 单一序列化口径，`ServicePhase` 三态补上优雅停服可观测语义），`chat.rs`/`pin.rs`/`runtime.rs` 的手写 `json!` 字面量全部改为类型化结构，`service_snapshot()` 成为状态快照唯一来源；前端新增 `src/contracts/runtime.js` 运行时归一化器（坏类型走安全默认值，新字段原样透传）。
+- 🗂 **模块注册表 + 视图路由 + 生命周期**：`src/modules/`（视图 id/旧入口别名/环境可用性单点登记，重复与别名冲突启动期即抛错）、`src/app/useViewRouter.js`（setView 语义单源：切换联动/已读标记/草稿高度）、`src/app/createLifecycle.js`（监听器与定时器统一登记、卸载逆序清理、disposed 安全）。
+- 🔀 **WS 事件总线**：新增 `src/ws-bus.js` 注册制分发（`on(type, handler)`，单处理器异常互不阻断、错误落诊断），App.vue 的 `ws.onmessage` 7 分支 if-else 链收缩为 3 行 emit + 10 个注册处理器（含 `ws:open` 重连补拉），逐分支语义等价。
+- 🪟 **弹层注册表**：新增 `src/app/layers.js`——Esc 关闭顺序（22 层）与 chatCovered 遮挡判定（19 项并列）**合并为同一张表**，新弹层登记点从 2 处变 1 处；漏登记 `coversChat` 默认按"遮住"处理（宁保留未读不误清）；文件面板窄/宽语义用函数型 coversChat 精确保留；Esc 顺序与旧实现逐分支等价。
+- 💬 **聊天域拆分（B1，读/写分离）**：读侧新增 `src/app/useSeenWatermark.js`（未读计数/追平已读/条件化标已读单源，弹层遮挡/页面隐藏/失焦/上翻四重守卫，visibility/hasFocus 可注入）；写侧新增 `src/app/useChat.js`（loadChat 110 行逻辑逐字迁入：断线恢复/水位过滤/签名去重/滚动跟随、clearChatDisplay、chat:new·changed 注册、在途互斥与 2s 失败补拉）——聊天读/写两侧首次分离，App.vue 7,160→7,039 行。跨域状态（sessionEpoch/断网恢复标志）以 getter 对注入规避闭包捕获，消息三 ref（chatMsgs/chatCount/clearedTs）回归 App.vue 所有、以可写引用注入（与 fileEvents 同模式），打破水位↔装载的循环依赖。
+- 📂 **文件列表读侧拆分（B2）**：新增 `src/app/useFiles.js`——loadFiles 全逻辑逐字迁入（800ms 合并节流/手动刷新转圈/签名去重/远端文件→时间线卡片派生含 1.5s 自传复核/删除同步含截断规则/分页回收/选中清理/失败 2s 补拉）+ `resetFileBaseline()` 会话重置钩子。上传队列（uploads/XHR 工作流，与分享票据/配对暂停/唤醒锁深度耦合）仍归 App.vue 如实标注为 B2 残留。App.vue 7,039→**6,923 行**（自 A 组起累计 -1,237 行）。
+- 🧪 **契约防漂移**：新增 `src/contracts-sync.test.js`——解析 `contracts.rs` 字段与快照清单强相等（字段增删即红，强制有意识的契约变更+前端核对），并断言 `runtime.js` 覆盖 ServiceSnapshot/CommandResult 全字段、`ServicePhase` 枚举与前端 PHASES 白名单一致。
+- 🏷 **端能力命名表（B4）**：新增 `src/capabilities.js`——`deriveCapabilities()` 把环境判别布尔命名成能力语义（clipboardSync/desktopPlugins/discovery/desktopShell/qrPetWindow），功能代码查表不再散写复合布尔；剪贴板同步簇 2 处复合门控先行迁移，其余按增量策略（复合式 ≥2 次才迁，单变量布局类保留）。+5 单测。
+- 🔄 **服务端生命周期聚合（B3 批次一+二，完成）**：批次一把 `runtime.rs` 的 `STOPPING`/`STOP_IN_FLIGHT`/`LAST_PREFERRED_PORT` 三个散 static 收拢为单点 `LifecycleState`（访问走 `stopping()`/`stop_in_flight()` 访问器，diagnostics/transfer 6 处跨模块调用点机械改名）；批次二把原 `ws.rs` 的 `PORT` 收拢为 `service_port()` 访问器（runtime 写 + discovery 5 读 + 服务快照统一口径）——调用面与存储解耦，后续换 `Arc<ServerState>` 注入只动 runtime.rs 内部。`PEER_CONN` 为函数内自持单点、`running_slot` 已是访问器形态，维持原状。
+- ✅ 门禁：`cargo test` **103 过/1 忽略**、clippy 0、`node --test` **85/85**（新增 ws-bus 5 / layers 8 / contracts-sync 4 / seen-watermark 6 / capabilities 5 等）、`npm run build` 通过；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、产物瘦身三遍到地板（卷图标候选 29,773B > 原版 9,606B 不替换；UDZO 3,502,866 > UDBZ 2,924,434 维持 UDBZ），release 冒烟通过，终版 DMG **2,924,434 B**。
+
+### 2026-12-05 晚（工作树，未发版）
+
+- 🖼 **安装窗**：窗口 560×420 → **640×480**、图标 104 → **128pt**、背景按新尺寸重出（1280×960 @144DPI，说明文字矢量重绘）；修复 macOS 15 下 Finder 不再持久化 `.DS_Store` 导致安装窗回到默认布局的问题——改为构建期直接写 `.DS_Store`（`scripts/vendor` 内置 MIT 许可的 `ds_store`/`mac_alias`，模板 `dmg-assets/ds-store-template`），`verify-dmg.sh` 增加布局校验。**图标边缘优化（12-06 终版）**：以原 icns 成员为画布分档锐化（256px r1.6/p95、512 r2.2/p85、128 r1.2/p75、64/32 递减、16 不锐化，仅动 RGB、alpha 不动，全套 9 成员、去 512px 冗余 ic14）——期间验证了 `assets/brand/ccflash-logo-1024.png` 母版路线并否决（合成白底口径仅 186 vs 原成员 722，母版本身更软）；关闭 QuickLook 预览。系统渲染器（NSImage）同口径复测 **722.7→905.6**（@256）、**441.0→543.1**（@192），安装窗截图同口径 **561.4→667.8**；4 倍放大轮廓更紧、无光晕。icns 114KB→331KB、DMG ≈2.8MB。
+- 🎛 **桌面消息发送页**：设备入口图标替换为用户提供的绿色风车图（按原图去白底、保留原色，不重绘），按钮放大（30px 高 / 13.5px 字 / 17px 图标）；输入框**内部最右侧**新增语音输入与扫码入口（语音走 Web Speech API、不支持时明确提示；扫码打开本机二维码），文字区内边距避让。三遍自测发现并修复两处语音边界：听写过程中手动编辑输入框不再被识别结果覆盖（自动重定起点）；`no-speech`/`aborted` 静默结束不再误报"识别失败"（仅权限类错误提示），fake-SR 动态测试 12/12。**风车图深度优化（12-06）**：旧版去白底误用 `alpha=1-min(R,G,B)/255`（只对黑色剪影成立），彩色图形 49% 像素沦为半透明导致发糊；改从用户原图 78×88 正规抠底（边界洪泛去白 + 边缘带按内部色反推 alpha 并反预乘），按 17px 实际显示尺寸定制瓣缝宽度（腐蚀 1px），生成 17px 的 4 倍整数 68px 资产；半透明占比 49%→20%，17px 显示模拟瓣缝清晰可辨，真实壳 8 倍放大复核。
+- 🔴 **收起侧栏**：有未读消息时只显示小红点（不再显示数量）；展开侧栏与移动底栏仍保留数字角标。
+- ✅ 门禁：`cargo test` 98 过/1 忽略、clippy 0、`node --test` 40/40、`npm run build` 通过；dev 900/1280/393 与 release 冒烟、DMG 挂载截图核对。
+
 ### 2026-12-05（已发版 v1.3.2，未签名正式版）
 
 - 🧱 **结构手术**：`server.rs` 12,824 行拆为 238 行壳 + 13 个功能域模块（transfer/chat/discovery/pin/ws/runtime/paths/clipboard/diagnostics/commands/assets/tests）；`App.vue` 8,282 → 7,162 行，抽出 13 个 composable（主题/日志/剪贴板/手动发送/传输历史/昵称/Markdown/配对码/唤醒锁/二维码/介绍页/Toast/更新）；`api.rs` 更名 `transfer.rs`。

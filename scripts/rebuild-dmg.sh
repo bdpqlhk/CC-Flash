@@ -86,7 +86,7 @@ fi
 # 关键: icns 内的 PNG 必须是 RGBA(8-bit/color type 6)。pngquant 生成的调色板 PNG
 # 在 IconServices 里会被解成彩色噪声(2026-11-28 实测"彩虹图标"), iconutil 却照常
 # 解析, 容易误判为资源 fork 损坏 —— 故做「限色后转回 RGBA」, 既压体积又不踩坑。
-# 档位 32/128/256(256 供 104pt 图标的 2x 屏使用), icns ≈7.4KB。
+# 档位 32/128/256(256 供 128pt 图标的 2x 屏使用), icns ≈7.4KB。
 # fileicon 会重建全部尺寸把 fork 撑到 ≈875KB, 仅作兜底。
 if command -v Rez >/dev/null 2>&1 && command -v SetFile >/dev/null 2>&1; then
   python3 "$ROOT/scripts/embed-doc-icon.py" "$ASSETS/doc-icon.icns" "$STAGE/应用程序打不开怎么办.rtf" \
@@ -135,60 +135,44 @@ VOL_NAME="$(basename "$MNT")"   # 同名卷冲突时为 "CC Flash 1" 等, AppleS
 # 不会随 hdiutil create 继承到镜像根，卷在桌面/标题栏仍显示通用磁盘图标。
 command -v SetFile >/dev/null 2>&1 && SetFile -a C "$MNT" 2>/dev/null || true
 
-# Finder 布局(560×420 窗口, 与 background.png 1120×840 同比例):
-# 应用 {106,88} / 应用程序 {440,88} / 帮助文档 {420,300}; 图标 104
-# 帮助文档放在底部说明文字下方，窗口加高避免说明文字/文档标签被裁切。
-# 坐标取自参考图 #26 实测比例: 应用图标中心 19%、应用程序 78.5%
-osascript <<APPLESCRIPT
-set mntPath to "$MNT"
-set volName to "$VOL_NAME"
-set bgFile to (POSIX file (mntPath & "/.background/background.png"))
-tell application "Finder"
-  activate
-  -- 挂载后 Finder 需要片刻才认识新卷; 同名旧卷可能仍挂载着("CC Flash 1"),
-  -- 必须按卷名定位 container window: front window 会指到旧卷, 布局写错窗口
-  -- 导致新卷没有 .DS_Store(2026-11-28 两次实测踩坑), 故 open 失败重试
-  repeat with i from 1 to 6
-    try
-      open disk volName
-      exit repeat
-    on error
-      delay 0.7
-    end try
-  end repeat
-  delay 0.6
-  set theWindow to container window of disk volName
-  set current view of theWindow to icon view
-  try
-    set toolbar visible of theWindow to false
-  end try
-  try
-    set statusbar visible of theWindow to false
-  end try
-  # bounds 为 {左,上,右,下}: 高度 448 = 内容 420 + 标题栏 28, 背景按 560×420 设计;
-  # 少算标题栏会让底部说明文字被裁掉(2026-11-28 实测)
-  set bounds of theWindow to {120, 60, 680, 508}
-  set viewOptions to the icon view options of theWindow
-  set arrangement of viewOptions to not arranged
-  set icon size of viewOptions to 104
-  -- 参考图的文件名标签明显大于 Finder 默认 12pt(实测参考约 16pt);
-  -- Finder 只接受 10-16, 18/20 报 -10000, 故取上限 16
-  try
-    set text size of viewOptions to 16
-  end try
-  set background picture of viewOptions to bgFile
-  # 布局严格对齐参考样式(WorkBuddy): 应用最左、应用程序最右, 中间整段留给箭头;
-  # 说明文字上移, 帮助文档紧接在说明文字下方右侧（与 Applications 同列）, 中间不留大段空白。
-  # x 取参考图实测中心比例 19%/78.5%(1086 宽参考: 206/852), 换算到 560 内容区
-  set position of item "CC Flash.app" of theWindow to {106, 88}
-  set position of item "Applications" of theWindow to {440, 88}
-  set position of item "应用程序打不开怎么办.rtf" of theWindow to {420, 300}
-  # 不调用 update without registering applications: 新版 Finder 报 -10010;
-  # close 时会把图标位置/视图选项写入 .DS_Store(下方有回读验证)
-  delay 0.8
-  close theWindow
-end tell
-APPLESCRIPT
+# 安装窗布局: 直接写 .DS_Store, 不依赖 Finder。
+# 原因: macOS 15 对磁盘映像不再持久化视图设置 —— Finder 里设置窗口/图标/背景后
+# 关闭窗口, 镜像里的 .DS_Store 仍是 6KB 空壳(2026-12-05 本机实测), 发出去的安装窗
+# 会回到默认布局。模板取自上一版 DMG, 仅更新窗口尺寸/图标与文字大小/图标位置;
+# 背景别名按当前挂载卷重新生成(旧别名跨卷可能失效)。
+echo "==> 写入安装窗布局(.DS_Store)"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$MNT" "$ROOT/src-tauri/dmg-assets/ds-store-template" "$ROOT/scripts/vendor" <<'PYEOF'
+import os, sys
+mnt, template, vendor = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, vendor)
+from ds_store import DSStore
+import mac_alias
+old = DSStore.open(template, "r")
+bwsp = dict(old['.']['bwsp'])
+icvp = dict(old['.']['icvp'])
+old.close()
+bwsp['WindowBounds'] = '{{120, 160}, {640, 508}}'
+icvp['iconSize'] = 128.0
+icvp['textSize'] = 16.0
+# 关闭 QuickLook 图标预览: 预览路径会用较低分辨率缓存, 大图标边缘发虚
+icvp['showIconPreview'] = False
+icvp['backgroundImageAlias'] = mac_alias.Alias.for_file(
+    os.path.join(mnt, ".background", "background.png")).to_bytes()
+ds_path = os.path.join(mnt, ".DS_Store")
+ds = DSStore.open(ds_path, "w+")
+ds['.']['bwsp'] = bwsp
+ds['.']['icvp'] = icvp
+ds['CC Flash.app']['Iloc'] = (121, 96)
+ds['Applications']['Iloc'] = (503, 96)
+ds['应用程序打不开怎么办.rtf']['Iloc'] = (480, 372)
+ds.close()
+# 回读校验: 布局必须真的写入, 否则宁可失败也不发布默认窗口
+chk = DSStore.open(ds_path, "r")
+bounds = chk['.']['bwsp']['WindowBounds']
+chk.close()
+assert '640' in bounds and '508' in bounds, f".DS_Store 布局未生效: {bounds}"
+print("布局已写入:", bounds)
+PYEOF
 
 echo "==> 布局完成, 压缩为 UDBZ"
 # 卸载失败直接转换会得到缺布局/失败的镜像: 重试并 force, 仍失败就报错退出。

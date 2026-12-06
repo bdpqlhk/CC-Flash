@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CC Flash · 桌面共享 UI 设计稿 v2</title>
+  <style>
+    :root {
+      --bg: #07100d;
+      --bg-2: #0b1612;
+      --surface: #101b17;
+      --surface-2: #14231d;
+      --surface-3: #192b24;
+      --app: #0d1117;
+      --app-head: #10151c;
+      --app-line: #293a32;
+      --text: #e8efe9;
+      --muted: #9caca3;
+      --faint: #72847a;
+      --line: rgba(225, 241, 231, .13);
+      --line-strong: rgba(225, 241, 231, .24);
+      --mint: #9fe3c0;
+      --green: #46d79d;
+      --green-bg: rgba(70, 215, 157, .1);
+      --amber: #f2b441;
+      --amber-2: #b97520;
+      --amber-bg: rgba(242, 180, 65, .1);
+      --coral: #ff756c;
+      --coral-bg: rgba(255, 117, 108, .1);
+      --blue: #7fb0ff;
+      --blue-bg: rgba(127, 176, 255, .1);
+      --on-accent: #1b1205;
+      --sans: "Cubic 11", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: "Silkscreen", "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+      --radius: 18px;
+      --radius-sm: 11px;
+      --shadow: 0 24px 70px rgba(0,0,0,.34);
+      --content: 1280px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 8% 2%, rgba(70,215,157,.08), transparent 28rem),
+        radial-gradient(circle at 95% 12%, rgba(242,180,65,.06), transparent 25rem),
+        var(--bg);
+      color: var(--text); font: 16px/1.7 var(--sans);
+      -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+    }
+    button { font: inherit; color: inherit; }
+    a { color: var(--mint); text-underline-offset: 3px; }
+    a:hover { text-decoration-thickness: 2px; }
+    code, .mono { font-family: var(--mono); overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+    ::selection { color: #07100d; background: var(--mint); }
+    .skip { position: fixed; top: -60px; left: 16px; z-index: 100; padding: 10px 14px; background: var(--amber); color: var(--on-accent); border-radius: 8px; text-decoration: none; }
+    .skip:focus { top: 12px; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 30; border-bottom: 1px solid var(--line);
+      background: rgba(7,16,13,.9); backdrop-filter: blur(18px);
+    }
+    .topbar-in {
+      width: min(var(--content), calc(100% - 40px)); height: 66px; margin: 0 auto;
+      display: flex; align-items: center; gap: 22px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; flex: 0 0 auto; }
+    .brand-orb { width: 35px; height: 35px; border: 2px solid var(--coral); border-radius: 50%; display: grid; place-items: center; position: relative; }
+    .brand-orb::before { content: "CC"; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: #07c160; color: #04190d; font: 800 11px/1 var(--mono); }
+    .brand-orb::after { content: ""; position: absolute; right: 0; top: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--bg); }
+    .brand b { display: block; font-size: 14px; line-height: 1.2; }
+    .brand small { display: block; color: var(--muted); font: 650 12px/1.3 var(--mono); }
+    .topnav { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+    .topnav::-webkit-scrollbar { display: none; }
+    .topnav a { flex: 0 0 auto; padding: 8px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 13px; }
+    .topnav a:hover { color: var(--text); background: rgba(255,255,255,.04); }
+    .topmeta { margin-left: auto; flex: 0 0 auto; color: var(--muted); font: 650 12px/1.3 var(--mono); }
+    .topmeta span { color: var(--mint); }
+
+    .hero {
+      width: min(var(--content), calc(100% - 40px)); margin: 0 auto;
+      padding: clamp(64px, 8vw, 112px) 0 76px;
+      display: grid; grid-template-columns: minmax(0,1.3fr) minmax(310px,.7fr);
+      gap: clamp(40px,7vw,92px); align-items: end;
+    }
+    .eyebrow { color: var(--mint); font: 700 12px/1.4 var(--mono); letter-spacing: .12em; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { margin: 16px 0 22px; font-size: clamp(46px, 7vw, 90px); line-height: .99; letter-spacing: -.06em; font-weight: 760; text-wrap: balance; }
+    h1 span { color: var(--amber); }
+    .hero-lead { max-width: 760px; margin: 0; color: #c6d2ca; font-size: clamp(16px,1.8vw,20px); line-height: 1.75; }
+    .hero-note { padding: 21px; border: 1px solid var(--line-strong); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow); }
+    .hero-note span { color: var(--amber); font: 700 12px/1.4 var(--mono); }
+    .hero-note strong { display: block; margin: 12px 0 7px; font-size: 22px; line-height: 1.25; letter-spacing: -.025em; }
+    .hero-note p { margin: 0; color: var(--muted); font-size: 13px; }
+    .hero-note .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+    .hero-note .chips i { padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; color: #c0cdc5; font: 600 12px/1.2 var(--mono); font-style: normal; }
+
+    main { width: min(var(--content), calc(100% - 40px)); margin: 0 auto; }
+    section { padding: 78px 0; border-top: 1px solid var(--line); scroll-margin-top: 92px; }
+    .section-head { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(260px,.6fr); gap: 44px; align-items: end; margin-bottom: 30px; }
+    .section-no { margin-bottom: 11px; color: var(--amber); font: 700 12px/1.4 var(--mono); letter-spacing: .1em; }
+    h2 { margin-bottom: 10px; font-size: clamp(34px,4.5vw,56px); line-height: 1.08; letter-spacing: -.045em; text-wrap: balance; }
+    h4 { margin: 0 0 8px; font-size: 16px; line-height: 1.4; }
+    .section-summary { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
+    .section-subtitle { margin: 28px 0 14px; font-size: 18px; }
+
+    .principles { display: grid; grid-template-columns: repeat(4,1fr); gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--line); }
+    .principle { padding: 19px; background: var(--surface); }
+    .principle span { color: var(--mint); font: 700 12px/1.2 var(--mono); }
+    .principle b { display: block; margin: 9px 0 5px; font-size: 15px; }
+    .principle p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .ia {
+      display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 16px;
+      padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+    }
+    .ia-root { align-self: start; padding: 17px; border: 1px solid rgba(159,227,192,.28); border-radius: 10px; background: var(--green-bg); }
+    .ia-root span { color: var(--mint); font: 700 12px/1.2 var(--mono); }
+    .ia-root b { display: block; margin-top: 7px; font-size: 15px; }
+    .ia-branches { display: grid; grid-template-columns: repeat(4,1fr); gap: 9px; }
+    .ia-branch { min-height: 154px; padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: #0d1713; }
+    .ia-branch span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .ia-branch b { display: block; margin: 9px 0 8px; font-size: 14px; }
+    .ia-branch ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+    .screen-nav {
+      position: sticky; top: 66px; z-index: 20; display: flex; gap: 4px;
+      padding: 10px; margin: 0 0 16px; overflow-x: auto; scrollbar-width: none;
+      border: 1px solid var(--line); border-radius: 14px; background: rgba(10,19,15,.94); backdrop-filter: blur(16px);
+    }
+    .screen-nav::-webkit-scrollbar { display: none; }
+    .screen-nav button {
+      flex: 0 0 auto; min-height: 42px; padding: 8px 12px; border: 1px solid transparent;
+      border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px;
+    }
+    .screen-nav button:hover { color: var(--text); background: rgba(255,255,255,.04); }
+    .screen-nav button[aria-selected="true"] { color: var(--on-accent); background: var(--amber); font-weight: 750; }
+    .screen-stage { border: 1px solid var(--line); border-radius: 22px; padding: clamp(12px,2vw,24px); background: #07100d; overflow: hidden; }
+    .screen-panel { display: none; }
+    .screen-panel.active { display: block; animation: none; }
+    .screen-meta {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 18px;
+      margin: 0 auto 14px; max-width: 1100px;
+    }
+    .screen-meta h3 { margin: 0 0 3px; font-size: 20px; }
+    .screen-meta p { margin: 0; color: var(--muted); font-size: 12px; }
+    .screen-tag { flex: 0 0 auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--amber); font: 700 12px/1.2 var(--mono); }
+
+    .app-window {
+      width: min(1100px,100%); margin: 0 auto; display: grid; grid-template-columns: 178px minmax(0,1fr);
+      min-height: 680px; border: 1px solid var(--app-line); border-radius: 14px; overflow: hidden;
+      background: var(--app); box-shadow: var(--shadow);
+    }
+    .app-side { padding: 16px 10px; background: var(--app-head); border-right: 1px solid var(--app-line); }
+    .app-brand { display: flex; align-items: center; gap: 8px; padding: 2px 6px 18px; }
+    .app-brand .brand-orb { width: 31px; height: 31px; }
+    .app-brand b { font-size: 12px; }
+    .app-nav { display: grid; gap: 4px; }
+    .app-nav div { min-height: 40px; padding: 8px 10px; display: flex; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 8px; color: #9caaa1; font-size: 12px; }
+    .app-nav div.active { color: #ffd890; background: var(--amber-bg); border-color: rgba(242,180,65,.32); font-weight: 700; }
+    .app-nav i { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid currentColor; border-radius: 5px; font: 700 11px/1 var(--mono); font-style: normal; }
+    .app-main { min-width: 0; background: var(--app); }
+    .app-headline { min-height: 66px; padding: 12px 20px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--app-line); }
+    .app-headline h4 { margin: 0 0 2px; font-size: 19px; }
+    .app-headline p { margin: 0; color: #8f9f96; font-size: 12px; }
+    .app-headline .right { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+    .status-pill { min-height: 32px; padding: 5px 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 99px; color: #afc1b6; background: rgba(255,255,255,.025); font: 650 12px/1.2 var(--mono); }
+    .status-pill.on { color: #b9efd4; border-color: rgba(70,215,157,.28); background: var(--green-bg); }
+    .status-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .app-content { padding: 17px 20px 22px; }
+    .mode-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; margin-bottom: 14px; }
+    .mode-tabs div { min-height: 42px; display: grid; place-items: center; border: 1px solid var(--app-line); border-radius: 7px; background: #101820; color: #a7b7ad; font-size: 12px; }
+    .mode-tabs div.on { color: #ffd892; background: var(--amber-bg); border-color: rgba(242,180,65,.48); font-weight: 750; }
+
+    .hero-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .surface-card { min-width: 0; padding: 16px; border: 1px solid var(--app-line); border-radius: 10px; background: #121a20; }
+    .surface-card h4 { margin: 0 0 4px; font-size: 15px; }
+    .surface-card > p { margin: 0 0 13px; color: #96a79d; font-size: 12px; }
+    .code-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid #30443a; border-radius: 8px; background: #0c1511; }
+    .code-row b { font: 700 24px/1.1 var(--mono); letter-spacing: .12em; }
+    .code-row small { display: block; margin-top: 4px; color: #9db0a4; font-size: 12px; }
+    .path-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+    .path-chips span { padding: 5px 7px; border: 1px solid var(--app-line); border-radius: 5px; color: #aebeb4; font: 600 12px/1.2 var(--mono); }
+    .path-chips span.on { color: #b9efd4; border-color: rgba(70,215,157,.26); background: var(--green-bg); }
+    .switchline { min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #c2cec6; font-size: 12px; }
+    .toggle { width: 34px; height: 19px; flex: 0 0 auto; position: relative; border-radius: 99px; background: #34443b; }
+    .toggle::after { content: ""; position: absolute; left: 3px; top: 3px; width: 13px; height: 13px; border-radius: 50%; background: #91a096; }
+    .toggle.on { background: #1d7a56; }
+    .toggle.on::after { left: 18px; background: #c5f5dc; }
+    .primary-btn, .secondary-btn, .danger-btn { min-height: 42px; padding: 8px 12px; border-radius: 7px; cursor: pointer; font-size: 12px; font-weight: 700; }
+    .primary-btn { border: 0; background: var(--amber); color: var(--on-accent); }
+    .secondary-btn { border: 1px solid #384c41; background: #111b16; color: #c2d0c7; }
+    .danger-btn { border: 1px solid rgba(255,117,108,.36); background: var(--coral-bg); color: #ffaaa4; }
+    .full { width: 100%; }
+    .section-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; color: #9aaca1; font: 650 12px/1.2 var(--mono); }
+    .field { min-height: 42px; padding: 10px 11px; display: flex; align-items: center; border: 1px solid #32463b; border-radius: 7px; background: #0d1713; color: #aebeb4; font-size: 12px; }
+    .field strong { color: #dbe6df; font-family: var(--mono); font-size: 15px; letter-spacing: .05em; }
+
+    .recent-list { display: grid; gap: 7px; margin-top: 12px; }
+    .recent-item { min-height: 58px; padding: 9px 10px; display: flex; align-items: center; gap: 10px; border: 1px solid var(--app-line); border-radius: 8px; background: #0d1713; }
+    .device-avatar { width: 36px; height: 36px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 8px; background: #1b2f26; color: var(--mint); font: 700 12px/1 var(--mono); }
+    .recent-item b { display: block; font-size: 12px; }
+    .recent-item small { display: block; margin-top: 2px; color: #8ea097; font-size: 12px; }
+    .recent-item button { margin-left: auto; min-height: 36px; padding: 6px 10px; border: 1px solid rgba(242,180,65,.32); border-radius: 6px; background: var(--amber-bg); color: #ffd892; cursor: pointer; font-size: 12px; }
+
+    .share-grid { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(280px,.72fr); gap: 14px; }
+    .preview {
+      position: relative; min-height: 485px; overflow: hidden; border: 1px solid #30453a; border-radius: 10px;
+      background:
+        linear-gradient(90deg, rgba(77,120,98,.18) 1px, transparent 1px),
+        linear-gradient(rgba(77,120,98,.18) 1px, transparent 1px),
+        linear-gradient(145deg,#182620,#0c1511);
+      background-size: 35px 35px, 35px 35px, 100% 100%;
+    }
+    .preview-window { position: absolute; left: 20%; top: 19%; width: 58%; height: 54%; overflow: hidden; border: 1px solid rgba(222,240,228,.18); border-radius: 8px; background: #14221c; box-shadow: 0 20px 55px rgba(0,0,0,.38); }
+    .preview-bar { height: 27px; display: flex; align-items: center; gap: 5px; padding: 0 9px; border-bottom: 1px solid rgba(222,240,228,.12); }
+    .preview-bar i { width: 5px; height: 5px; border-radius: 50%; background: #7a9285; }
+    .preview-body { height: calc(100% - 27px); display: grid; grid-template-columns: 1fr 2fr; }
+    .preview-side { border-right: 1px solid rgba(222,240,228,.1); background: rgba(255,255,255,.025); }
+    .preview-lines { padding: 25px; display: grid; align-content: start; gap: 10px; }
+    .preview-lines i { height: 8px; border-radius: 2px; background: rgba(222,240,228,.14); }
+    .preview-lines i:nth-child(1) { width: 43%; background: rgba(242,180,65,.42); }
+    .preview-lines i:nth-child(2) { width: 78%; }
+    .preview-lines i:nth-child(3) { width: 62%; }
+    .preview-lines i:nth-child(4) { width: 90%; margin-top: 14px; }
+    .preview-top { position: absolute; top: 12px; left: 12px; padding: 5px 8px; border: 1px solid rgba(225,240,231,.14); border-radius: 5px; background: rgba(7,13,10,.82); color: #b7c7bd; font: 650 12px/1.2 var(--mono); }
+    .preview-bottom { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid rgba(225,240,231,.14); border-radius: 8px; background: rgba(7,13,10,.9); }
+    .preview-bottom b { display: block; font-size: 12px; }
+    .preview-bottom span { color: #8fa397; font: 600 12px/1.3 var(--mono); }
+    .setup-stack { display: grid; align-content: start; gap: 10px; }
+    .setup-block { padding: 13px; border: 1px solid var(--app-line); border-radius: 9px; background: #121a20; }
+    .radio-list { display: grid; gap: 6px; }
+    .radio-list span { min-height: 38px; padding: 8px 9px; display: flex; align-items: center; gap: 7px; border: 1px solid #2d3e35; border-radius: 7px; color: #c0ccc4; font-size: 12px; }
+    .radio-list span.on { border-color: rgba(70,215,157,.32); background: var(--green-bg); }
+    .radio-list i { width: 12px; height: 12px; border: 1px solid #6d8075; border-radius: 50%; }
+    .radio-list .on i { border: 4px solid var(--green); }
+
+    .access-layout { display: grid; grid-template-columns: 330px minmax(0,1fr); gap: 14px; }
+    .qr-card { display: grid; place-items: center; align-content: start; padding: 20px; border: 1px solid var(--app-line); border-radius: 10px; background: #121a20; text-align: center; }
+    .qr-card h4 { margin: 8px 0 5px; font-size: 16px; }
+    .qr-card p { margin: 0 0 15px; color: var(--muted); font-size: 12px; }
+    .fake-qr { width: 188px; height: 188px; padding: 10px; background: #f4f7f3; border-radius: 8px; }
+    .fake-qr svg { display: block; width: 100%; height: 100%; }
+    .access-code { margin: 15px 0; padding: 11px 13px; border: 1px solid #385044; border-radius: 8px; background: #0c1511; }
+    .access-code span { display: block; color: #9bafa2; font-size: 12px; }
+    .access-code b { display: block; margin-top: 3px; font: 750 23px/1.2 var(--mono); letter-spacing: .14em; }
+    .access-controls { display: grid; align-content: start; gap: 10px; }
+    .permission-banner { padding: 15px; border: 1px solid rgba(242,180,65,.26); border-radius: 9px; background: var(--amber-bg); }
+    .permission-banner span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .permission-banner b { display: block; margin: 8px 0 5px; font-size: 14px; }
+    .permission-banner p { margin: 0; color: #d6c8af; font-size: 12px; }
+    .safety-list { display: grid; gap: 7px; }
+    .safety-item { min-height: 52px; padding: 9px 10px; display: flex; align-items: center; gap: 10px; border: 1px solid var(--app-line); border-radius: 8px; background: #0e1814; }
+    .safety-item i { width: 28px; height: 28px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 7px; background: var(--green-bg); color: var(--mint); font: 700 12px/1 var(--mono); font-style: normal; }
+    .safety-item b { display: block; font-size: 12px; }
+    .safety-item small { display: block; color: #90a298; font-size: 12px; }
+
+    .host-live { position: relative; width: min(1100px,100%); min-height: 700px; margin: 0 auto; overflow: hidden; border: 1px solid var(--app-line); border-radius: 14px; background: #07100d; box-shadow: var(--shadow); }
+    .live-head { min-height: 60px; padding: 10px 15px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--app-line); background: var(--app-head); }
+    .live-head h4 { margin: 0 0 2px; font-size: 14px; }
+    .live-head p { margin: 0; color: #97a89e; font-size: 12px; }
+    .live-head .actions { margin-left: auto; display: flex; gap: 6px; }
+    .live-head button { min-height: 38px; }
+    .live-canvas { min-height: 640px; padding: 22px; display: grid; place-items: center; position: relative; background: radial-gradient(circle at 50% 38%, #102019, #050907 68%); }
+    .shared-desktop { width: min(900px,94%); aspect-ratio: 16/9; position: relative; overflow: hidden; border: 1px solid #3c5548; border-radius: 7px; background: #eef2ed; box-shadow: 0 28px 75px rgba(0,0,0,.45); }
+    .shared-desktop::before { content: ""; position: absolute; inset: 0; background: linear-gradient(135deg, rgba(255,255,255,.7), transparent 50%); pointer-events: none; }
+    .remote-bar { height: 25px; border-bottom: 1px solid #d2d9d3; background: #dbe1db; display: flex; align-items: center; gap: 5px; padding: 0 9px; }
+    .remote-bar i { width: 6px; height: 6px; border-radius: 50%; background: #9daaa2; }
+    .remote-layout { height: calc(100% - 25px); display: grid; grid-template-columns: 98px 1fr; }
+    .remote-side { border-right: 1px solid #d2d9d3; background: #e3e8e2; }
+    .remote-main { padding: 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 13px; align-content: start; }
+    .remote-main i { min-height: 90px; border: 1px solid #d8dfd9; border-radius: 5px; background: rgba(255,255,255,.7); }
+    .remote-cursor { position: absolute; left: 58%; top: 53%; width: 0; height: 0; border-top: 16px solid var(--amber); border-right: 8px solid transparent; transform: rotate(-26deg); filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+    .host-warning { position: absolute; z-index: 4; top: 13px; left: 50%; transform: translateX(-50%); padding: 5px 2px; border-bottom: 1px solid rgba(242,180,65,.75); color: #ffe0a0; background: transparent; font-size: 12px; font-weight: 750; text-shadow: 0 1px 5px rgba(0,0,0,.8); white-space: nowrap; }
+    .host-dock { position: absolute; left: 50%; bottom: 13px; transform: translateX(-50%); display: flex; gap: 4px; padding: 6px 2px; border-top: 1px solid rgba(225,240,231,.28); background: rgba(7,13,10,.88); }
+    .host-dock button { min-height: 38px; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: #bdcac2; font-size: 12px; }
+    .host-dock button.danger { color: #ffaaa4; background: var(--coral-bg); }
+
+    .session-window { width: min(1100px,100%); min-height: 700px; margin: 0 auto; overflow: hidden; border: 1px solid #26372f; border-radius: 14px; background: #050908; box-shadow: var(--shadow); }
+    .session-head { min-height: 56px; padding: 7px 12px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #25362e; background: #0d1412; }
+    .back-btn { width: 44px; height: 44px; flex: 0 0 44px; border: 1px solid #2c4036; border-radius: 8px; background: transparent; color: #a9b7ae; font-size: 18px; }
+    .session-title b { display: block; font-size: 12px; }
+    .session-title span { color: #8c9e94; font: 600 12px/1.3 var(--mono); }
+    .session-head .right { margin-left: auto; display: flex; gap: 6px; }
+    .metric { min-height: 32px; padding: 5px 7px; display: inline-flex; align-items: center; border-radius: 6px; background: #121d19; color: #aebdb4; font: 600 12px/1.2 var(--mono); }
+    .metric.good { color: #b9efd4; background: var(--green-bg); }
+    .session-canvas { min-height: 590px; position: relative; display: grid; place-items: center; padding: 18px; background: radial-gradient(circle at 50% 44%, #102019, #040806 67%); }
+    .viewer-screen { width: min(930px,100%); aspect-ratio: 16/9; overflow: hidden; position: relative; border: 1px solid #344d40; border-radius: 7px; background: #eef2ed; box-shadow: 0 26px 70px rgba(0,0,0,.46); }
+    .viewer-screen .remote-menu { position: absolute; left: 11px; right: 11px; bottom: 10px; height: 38px; padding: 6px; display: flex; align-items: center; gap: 5px; border: 1px solid rgba(225,240,231,.16); border-radius: 8px; background: rgba(8,14,11,.92); }
+    .viewer-screen .remote-menu i { width: 18px; height: 18px; border-radius: 4px; background: #718779; opacity: .7; }
+    .session-toolbar { position: absolute; left: 50%; bottom: 15px; transform: translateX(-50%); display: flex; gap: 4px; padding: 6px 2px; border-top: 1px solid rgba(225,240,231,.28); background: rgba(7,12,10,.88); }
+    .session-toolbar button { min-height: 40px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: #c0ccc5; font-size: 12px; }
+    .session-toolbar button.primary { color: var(--on-accent); background: var(--amber); font-weight: 750; }
+    .control-lease { position: absolute; top: 13px; right: 13px; padding: 7px 10px; border: 1px solid rgba(70,215,157,.3); border-radius: 7px; background: rgba(70,215,157,.12); color: #b9efd4; font: 650 12px/1.2 var(--mono); }
+    .path-toast { position: absolute; top: 13px; left: 13px; padding: 7px 10px; border: 1px solid rgba(242,180,65,.34); border-radius: 7px; background: var(--amber-bg); color: #ffdca0; font: 650 12px/1.2 var(--mono); }
+
+    .phone-wrap { display: grid; grid-template-columns: 380px minmax(0,1fr); gap: 40px; max-width: 930px; margin: 0 auto; align-items: start; }
+    .phone { width: 380px; max-width: 100%; min-height: 750px; overflow: hidden; position: relative; border: 7px solid #1b2722; border-radius: 36px; background: #07100c; box-shadow: var(--shadow); }
+    .phone::before { content: ""; position: absolute; z-index: 9; top: 8px; left: 50%; transform: translateX(-50%); width: 92px; height: 21px; border-radius: 99px; background: #1b2722; }
+    .phone-head { min-height: 66px; padding: 21px 12px 9px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #25362e; }
+    .phone-head .back-btn { width: 38px; height: 38px; flex-basis: 38px; }
+    .phone-head b { display: block; font-size: 12px; }
+    .phone-head span { display: block; color: #91a49a; font: 600 12px/1.3 var(--mono); }
+    .phone-badge { margin-left: auto; padding: 4px 6px; border-radius: 5px; color: #b9efd4; background: var(--green-bg); font: 700 12px/1.2 var(--mono); }
+    .phone-content { padding: 11px; }
+    .phone-video { aspect-ratio: 16/10; overflow: hidden; position: relative; border: 1px solid #32483d; border-radius: 10px; background: #eef2ed; }
+    .phone-video::before { content: ""; position: absolute; inset: 20px; border-radius: 5px; background: #17251f; box-shadow: 0 12px 26px rgba(0,0,0,.35); }
+    .phone-cursor { position: absolute; left: 67%; top: 56%; width: 0; height: 0; border-top: 14px solid var(--amber); border-right: 7px solid transparent; transform: rotate(-26deg); }
+    .phone-metrics { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+    .phone-metrics span { padding: 4px 6px; border-radius: 5px; background: #111c17; color: #a8b9af; font: 600 12px/1.2 var(--mono); }
+    .touchpad {
+      min-height: 335px; margin-top: 8px; padding: 15px; display: grid; align-content: space-between;
+      border: 1px solid #2d4639; border-radius: 14px; background-color: #0d1813;
+      background-image: radial-gradient(rgba(159,227,192,.14) 1px, transparent 1px); background-size: 19px 19px;
+    }
+    .touchpad-top { display: flex; justify-content: space-between; color: #a5b8ac; font: 600 12px/1.3 var(--mono); }
+    .touchpad-center { justify-self: center; width: 92px; height: 92px; display: grid; place-items: center; border: 1px solid rgba(159,227,192,.25); border-radius: 50%; color: #b7d7c5; font-size: 12px; }
+    .touch-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .touch-actions button { min-height: 44px; border: 1px solid #30483a; border-radius: 8px; background: #121e18; color: #c6d4cb; font-size: 12px; }
+    .touch-actions button.primary { border-color: var(--amber); background: var(--amber); color: var(--on-accent); font-weight: 750; }
+    .phone-bottom { display: flex; justify-content: center; gap: 25px; padding: 10px 0 13px; color: #9db0a4; font: 600 12px/1.2 var(--mono); }
+    .phone-notes { display: grid; gap: 11px; }
+    .phone-note { padding: 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+    .phone-note span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .phone-note h4 { margin: 8px 0 5px; font-size: 15px; }
+    .phone-note p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .trust-layout { display: grid; grid-template-columns: minmax(0,1fr) 330px; gap: 14px; }
+    .trust-list { display: grid; gap: 8px; }
+    .trust-row { min-height: 66px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; border: 1px solid var(--app-line); border-radius: 9px; background: #0d1713; }
+    .trust-row b { display: block; font-size: 13px; }
+    .trust-row small { display: block; margin-top: 2px; color: #91a399; font-size: 12px; }
+    .trust-row .fingerprint { margin-left: auto; color: #82958a; font: 600 12px/1.2 var(--mono); }
+    .trust-row button { min-height: 34px; padding: 5px 8px; border: 1px solid #3b4d43; border-radius: 6px; background: transparent; color: #b4c2b9; font-size: 12px; }
+    .add-trust { padding: 16px; border: 1px solid var(--app-line); border-radius: 10px; background: #121a20; }
+    .add-trust textarea { width: 100%; min-height: 105px; resize: vertical; padding: 10px; border: 1px solid #34483d; border-radius: 7px; background: #0b1511; color: var(--text); font: 12px/1.5 var(--mono); }
+
+    .network-layout { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(300px,.85fr); gap: 14px; }
+    .network-map { padding: 18px; border: 1px solid var(--app-line); border-radius: 10px; background: #0b1511; }
+    .network-map svg { width: 100%; height: auto; display: block; }
+    .network-list { display: grid; gap: 9px; }
+    .network-row { padding: 13px; border: 1px solid var(--app-line); border-radius: 9px; background: #121a20; }
+    .network-row .top { display: flex; justify-content: space-between; gap: 10px; }
+    .network-row b { font-size: 13px; }
+    .network-row em { color: var(--mint); font: 700 12px/1.2 var(--mono); font-style: normal; }
+    .network-row p { margin: 5px 0 0; color: #91a399; font-size: 12px; }
+    .network-row.warn { border-color: rgba(242,180,65,.25); background: var(--amber-bg); }
+    .network-row.warn em { color: var(--amber); }
+
+    .wall-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; }
+    .wall-tile { min-width: 0; overflow: hidden; border: 1px solid #2c4036; border-radius: 9px; background: #0e1713; }
+    .wall-screen { aspect-ratio: 16/9; position: relative; background: #16231d; }
+    .wall-screen::before { content: ""; position: absolute; inset: 14%; border-radius: 5px; background: linear-gradient(145deg,#20372b,#111c17); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+    .wall-screen span { position: absolute; left: 8px; top: 8px; padding: 4px 6px; border-radius: 5px; color: #b9efd4; background: rgba(70,215,157,.12); font: 700 12px/1.2 var(--mono); }
+    .wall-info { padding: 10px; display: flex; align-items: center; gap: 8px; }
+    .wall-info b { display: block; font-size: 12px; }
+    .wall-info small { display: block; color: #91a399; font-size: 12px; }
+    .wall-info button { margin-left: auto; min-height: 40px; padding: 5px 8px; border: 1px solid #344a3d; border-radius: 6px; background: transparent; color: #b4c4ba; font-size: 12px; }
+    .budget-strip { display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 10px; border: 1px solid var(--app-line); border-radius: 9px; background: #121a20; color: #a8b9af; font-size: 12px; }
+    .budget-strip strong { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .budget-strip .spacer { flex: 1; }
+
+    .flow-map { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; }
+    .flow-node { min-height: 138px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .flow-node span { color: var(--amber); font: 700 12px/1.2 var(--mono); }
+    .flow-node b { display: block; margin: 9px 0 5px; font-size: 14px; }
+    .flow-node p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .token-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 10px; }
+    .token { padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .swatch { width: 100%; height: 42px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 7px; }
+    .token b { display: block; font-size: 13px; }
+    .token code { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .token p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+    .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .spec { padding: 17px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+    .spec h3 { margin-bottom: 10px; font-size: 20px; }
+    .spec ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+    .spec li { margin: 5px 0; }
+
+    .callout { margin-top: 18px; padding: 17px 19px; border: 1px solid rgba(159,227,192,.24); border-radius: var(--radius-sm); background: var(--green-bg); }
+    .callout strong { display: block; margin-bottom: 4px; color: var(--mint); font-size: 13px; }
+    .callout p { margin: 0; color: #bad7c8; font-size: 12.5px; }
+    .callout.amber { border-color: rgba(242,180,65,.26); background: var(--amber-bg); }
+    .callout.amber strong { color: var(--amber); }
+    .callout.amber p { color: #d8ccb6; }
+
+    .state-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; }
+    .state-card { padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .state-card span { color: var(--blue); font: 700 12px/1.2 var(--mono); }
+    .state-card.warn span { color: var(--amber); }
+    .state-card.bad span { color: var(--coral); }
+    .state-card h3 { margin: 9px 0 5px; font-size: 20px; }
+    .state-card p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    footer { border-top: 1px solid var(--line); padding: 28px 0 46px; }
+    .footer-in { width: min(var(--content), calc(100% - 40px)); margin: 0 auto; display: flex; justify-content: space-between; gap: 22px; color: var(--muted); font-size: 12px; }
+    .footer-in b { display: block; color: var(--text); }
+    .footer-code { color: var(--faint); font: 600 12px/1.5 var(--mono); text-align: right; }
+
+    @media (max-width: 1050px) {
+      .topnav { display: none; }
+      .hero { grid-template-columns: 1fr; gap: 36px; }
+      .hero-note { max-width: 660px; }
+      .section-head { grid-template-columns: 1fr; gap: 12px; }
+      .principles { grid-template-columns: 1fr 1fr; }
+      .ia { grid-template-columns: 1fr; }
+      .ia-branches { grid-template-columns: 1fr 1fr; }
+      .app-window { grid-template-columns: 58px minmax(0,1fr); }
+      .app-brand b, .app-nav div span { display: none; }
+      .app-brand, .app-nav div { justify-content: center; }
+      .share-grid, .trust-layout, .network-layout { grid-template-columns: 1fr; }
+      .preview { min-height: 400px; }
+      .phone-wrap { grid-template-columns: 1fr; justify-items: center; }
+      .phone-notes { max-width: 700px; width: 100%; }
+      .wall-grid { grid-template-columns: 1fr 1fr; }
+      .token-grid { grid-template-columns: 1fr 1fr; }
+      .flow-map { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 720px) {
+      .topbar-in, .hero, main, .footer-in { width: min(100% - 28px, var(--content)); }
+      .topbar-in { height: 60px; }
+      .brand small { display: none; }
+      .topmeta { display: none; }
+      .hero { padding: 56px 0 62px; }
+      h1 { font-size: clamp(42px,13vw,62px); }
+      section { padding: 62px 0; scroll-margin-top: 72px; }
+      h2 { font-size: clamp(31px,9vw,42px); }
+      .principles, .ia-branches, .hero-cards, .access-layout, .phone-wrap, .state-grid, .token-grid, .spec-grid, .flow-map { grid-template-columns: 1fr; }
+      .screen-nav { top: 60px; }
+      .app-window { display: block; min-height: 0; }
+      .app-side { display: none; }
+      .app-headline { align-items: flex-start; }
+      .mode-tabs { grid-template-columns: 1fr 1fr; }
+      .share-grid { grid-template-columns: 1fr; }
+      .preview { min-height: 310px; }
+      .preview-window { left: 13%; width: 72%; }
+      .host-live { min-height: 520px; }
+      .live-canvas { min-height: 460px; padding: 10px; }
+      .live-head .actions button:first-child { display: none; }
+      .host-dock, .session-toolbar { max-width: calc(100% - 18px); overflow-x: auto; }
+      .session-canvas { min-height: 450px; padding: 10px; }
+      .phone { width: min(380px,100%); }
+      .wall-grid { grid-template-columns: 1fr; }
+      .footer-in { flex-direction: column; }
+      .footer-code { text-align: left; }
+    }
+
+    @media (max-width: 380px) {
+      .topbar-in, .hero, main, .footer-in { width: calc(100% - 22px); }
+      .brand b { font-size: 12px; }
+      .brand-orb { width: 31px; height: 31px; }
+      .brand-orb::before { width: 23px; height: 23px; font-size: 10px; }
+      .screen-stage { padding: 8px; }
+      .screen-meta { flex-direction: column; }
+      .app-content { padding: 12px; }
+      .code-row { align-items: flex-start; flex-direction: column; }
+      .access-layout { gap: 10px; }
+      .fake-qr { width: 160px; height: 160px; }
+      .phone { border-width: 5px; border-radius: 30px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="topbar">
+    <div class="topbar-in">
+      <a class="brand" href="#top" aria-label="CC Flash 桌面共享 UI 设计稿">
+        <span class="brand-orb" aria-hidden="true"></span>
+        <span><b>CC Flash · 桌面共享</b><small>UI SPECIFICATION · V2</small></span>
+      </a>
+      <nav class="topnav" aria-label="页面导航">
+        <a href="#ia">信息架构</a>
+        <a href="#screens">逐屏设计</a>
+        <a href="#states">状态</a>
+        <a href="#tokens">视觉规范</a>
+        <a href="#spec">交互规范</a>
+      </nav>
+      <div class="topmeta"><span>READY</span> · 2026-12-05</div>
+    </div>
+  </header>
+
+  <div id="top"></div>
+  <div class="hero">
+    <div>
+      <h1>一屏看清，<br><span>谁在连接、走哪条路、能否控制。</span></h1>
+      <p class="hero-lead">在现有 CC Flash 石墨信号台视觉上增加“远程设备”模块。信息按连接、权限、路径和会话状态组织，常用操作不超过两层；控制授权、结束共享和释放输入始终有明确出口。</p>
+    </div>
+    <aside class="hero-note">
+      <span>DESIGN INTENT</span>
+      <strong>不把所有远控功能同时摊在主界面。</strong>
+      <p>设备工作台负责“找和连”，会话页负责“看和控制”，诊断页只在网络异常或用户主动查看时出现。</p>
+      <div class="chips"><i>Device first</i><i>Consent visible</i><i>Path transparent</i><i>Fail closed</i></div>
+    </aside>
+  </div>
+
+  <main id="main">
+    <section id="ia">
+      <div class="section-head">
+        <div><div class="section-no">01 / INFORMATION ARCHITECTURE</div><h2>新增一个主入口，四个稳定分区。</h2></div>
+        <p class="section-summary">侧栏增加“远程设备”，内部仅保留本机共享、远程控制、最近设备、私网与中继。会话中的文件、画质、剪辑板等次级功能进入自动隐藏工具条。</p>
+      </div>
+      <div class="principles">
+        <div class="principle"><span>01</span><b>默认安全</b><p>默认只读，远程操作需要宿主逐会话批准。</p></div>
+        <div class="principle"><span>02</span><b>状态可见</b><p>始终显示在线、路径、延时和控制租约。</p></div>
+        <div class="principle"><span>03</span><b>操作简洁</b><p>主操作只有一个，危险动作明确分离。</p></div>
+        <div class="principle"><span>04</span><b>响应式</b><p>320px 起无页面横向溢出，触控目标 40–44px。</p></div>
+      </div>
+      <div class="ia" style="margin-top:16px">
+        <div class="ia-root"><span>PRIMARY</span><b>远程设备</b><p class="small" style="margin:8px 0 0;color:var(--muted)">替换 v1 中分散在发送页的入口</p></div>
+        <div class="ia-branches">
+          <div class="ia-branch"><span>SHARE</span><b>本机共享</b><ul><li>设备码与安全状态</li><li>开始共享</li><li>观看/控制权限</li></ul></div>
+          <div class="ia-branch"><span>CONNECT</span><b>远程控制</b><ul><li>设备码 / 链接</li><li>私网地址</li><li>安全码确认</li></ul></div>
+          <div class="ia-branch"><span>HISTORY</span><b>最近设备</b><ul><li>在线状态</li><li>可信标识</li><li>上次路径</li></ul></div>
+          <div class="ia-branch"><span>NETWORK</span><b>私网与中继</b><ul><li>LAN / Tailnet</li><li>P2P / TURN</li><li>诊断与配额</li></ul></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screens">
+      <div class="section-head">
+        <div><div class="section-no">02 / SCREEN-BY-SCREEN</div><h2>从发现设备到结束控制，每个关键状态都有明确界面。</h2></div>
+        <p class="section-summary">下面八屏可直接作为前端状态拆分和视觉验收底稿。切换导航可在桌面、观看端、移动端和组织页之间查看。</p>
+      </div>
+
+      <div class="screen-nav" role="tablist" aria-label="桌面共享 UI 屏幕">
+        <button role="tab" aria-selected="true" aria-controls="s-hub" id="t-hub">01 设备工作台</button>
+        <button role="tab" aria-selected="false" aria-controls="s-share" id="t-share">02 共享设置</button>
+        <button role="tab" aria-selected="false" aria-controls="s-access" id="t-access">03 访问与授权</button>
+        <button role="tab" aria-selected="false" aria-controls="s-host" id="t-host">04 宿主运行态</button>
+        <button role="tab" aria-selected="false" aria-controls="s-viewer" id="t-viewer">05 桌面观看端</button>
+        <button role="tab" aria-selected="false" aria-controls="s-mobile" id="t-mobile">06 手机控制端</button>
+        <button role="tab" aria-selected="false" aria-controls="s-trust" id="t-trust">07 可信设备</button>
+        <button role="tab" aria-selected="false" aria-controls="s-network" id="t-network">08 路径诊断</button>
+        <button role="tab" aria-selected="false" aria-controls="s-wall" id="t-wall">09 会话坞</button>
+      </div>
+
+      <div class="screen-stage">
+        <div class="screen-panel active" id="s-hub" role="tabpanel" aria-labelledby="t-hub">
+          <div class="screen-meta"><div><h3>设备工作台</h3><p>打开“远程设备”后的默认页；本地共享与远程连接并列，最近设备只承担回到会话的职责。</p></div><span class="screen-tag">DESKTOP / 1440</span></div>
+          <div class="app-window">
+            <aside class="app-side">
+              <div class="app-brand"><span class="brand-orb"></span><b>CC Flash</b></div>
+              <div class="app-nav"><div><i>↗</i><span>消息发送</span></div><div class="active"><i>▣</i><span>远程设备</span></div><div><i>◎</i><span>服务中心</span></div><div><i>⚙</i><span>CC设置</span></div></div>
+            </aside>
+            <div class="app-main">
+              <div class="app-headline"><div><h4>远程设备</h4><p>共享这台电脑，或连接已验证的设备</p></div><div class="right"><span class="status-pill on"><i></i>私网已就绪</span></div></div>
+              <div class="app-content">
+                <div class="mode-tabs"><div class="on">本机共享</div><div>远程控制</div><div>最近设备</div><div>私网与中继</div></div>
+                <div class="hero-cards">
+                  <section class="surface-card">
+                    <h4>这台电脑</h4><p>服务在线 · 当前没有进行中的共享</p>
+                    <div class="code-row"><div><b>824 719</b><small>设备码仅用于发现，不等于授权</small></div><button class="primary-btn">共享桌面</button></div>
+                    <div class="path-chips"><span class="on">局域网 192.168.1.8</span><span class="on">Tailnet 可用</span><span>P2P 自动</span></div>
+                    <div class="switchline"><span>允许申请远程操作</span><span class="toggle"></span></div>
+                    <div class="switchline"><span>仅允许可信设备</span><span class="toggle"></span></div>
+                  </section>
+                  <section class="surface-card">
+                    <h4>连接另一台电脑</h4><p>输入设备码、一次性链接或私网地址</p>
+                    <div class="section-label"><span>连接目标</span><span>SECURE JOIN</span></div>
+                    <div class="field"><strong>123 456 789</strong></div>
+                    <div class="path-chips" style="margin:10px 0 14px"><span class="on">设备码</span><span>配对码</span><span>私网地址</span></div>
+                    <button class="primary-btn full">连接设备</button>
+                    <p style="margin:9px 0 0;color:#8fa197;font-size:12px;text-align:center">首次连接会校验设备身份与安全码</p>
+                  </section>
+                </div>
+                <section class="surface-card" style="margin-top:12px">
+                  <div class="section-label"><span>最近与可信设备</span><span>TRUSTED · ONLINE FIRST</span></div>
+                  <div class="recent-list">
+                    <div class="recent-item"><span class="device-avatar">MB</span><div><b>Hangkun 的 MacBook Pro</b><small>可信设备 · 私网直连 · 在线</small></div><button>连接</button></div>
+                    <div class="recent-item"><span class="device-avatar">PC</span><div><b>Office Windows</b><small>可信设备 · 上次连接 18:42</small></div><button>连接</button></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-share" role="tabpanel" aria-labelledby="t-share">
+          <div class="screen-meta"><div><h3>共享设置</h3><p>先选择显示源并预览，再设置观看/控制权限。未选择有效屏幕时“继续”保持禁用。</p></div><span class="screen-tag">HOST SETUP</span></div>
+          <div class="app-window">
+            <aside class="app-side"><div class="app-brand"><span class="brand-orb"></span><b>CC Flash</b></div><div class="app-nav"><div><i>↗</i><span>消息发送</span></div><div class="active"><i>▣</i><span>远程设备</span></div><div><i>◎</i><span>服务中心</span></div><div><i>⚙</i><span>CC设置</span></div></div></aside>
+            <div class="app-main">
+              <div class="app-headline"><div><h4>共享这台电脑</h4><p>第 1 步，共 3 步 · 选择内容与权限</p></div><div class="right"><span class="status-pill">退出设置</span></div></div>
+              <div class="app-content">
+                <div class="share-grid">
+                  <div class="preview"><span class="preview-top">实时预览 · 不会上传到云端</span><div class="preview-window"><div class="preview-bar"><i></i><i></i><i></i></div><div class="preview-body"><div class="preview-side"></div><div class="preview-lines"><i></i><i></i><i></i><i></i></div></div></div><div class="preview-bottom"><div><b>显示器 1 · 内建 Retina</b><span>2560 × 1600 · 30 fps</span></div><button class="secondary-btn">切换内容</button></div></div>
+                  <div class="setup-stack">
+                    <div class="setup-block"><div class="section-label"><span>共享范围</span><span>SOURCE</span></div><div class="radio-list"><span class="on"><i></i>整个显示器</span><span><i></i>应用窗口</span><span><i></i>自定义区域</span></div></div>
+                    <div class="setup-block"><div class="section-label"><span>访问权限</span><span>DEFAULT SAFE</span></div><div class="switchline"><span>允许观看</span><span class="toggle on"></span></div><div class="switchline"><span>允许申请远程操作</span><span class="toggle"></span></div><div class="switchline"><span>同步剪贴板</span><span class="toggle"></span></div></div>
+                    <div class="setup-block"><div class="section-label"><span>访问有效期</span><span>SESSION</span></div><div class="radio-list"><span class="on"><i></i>直到我结束共享</span><span><i></i>30 分钟</span></div></div>
+                    <button class="primary-btn full">继续生成访问方式</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-access" role="tabpanel" aria-labelledby="t-access">
+          <div class="screen-meta"><div><h3>访问与授权</h3><p>第 2 步：优先展示二维码/链接；手动短码单独标注“只用于配对”。</p></div><span class="screen-tag">WAITING VIEWER</span></div>
+          <div class="app-window">
+            <aside class="app-side"><div class="app-brand"><span class="brand-orb"></span><b>CC Flash</b></div><div class="app-nav"><div><i>↗</i><span>消息发送</span></div><div class="active"><i>▣</i><span>远程设备</span></div><div><i>◎</i><span>服务中心</span></div><div><i>⚙</i><span>CC设置</span></div></div></aside>
+            <div class="app-main">
+              <div class="app-headline"><div><h4>邀请观看者</h4><p>第 2 步，共 3 步 · 当前只读，还没有人控制</p></div><div class="right"><span class="status-pill on"><i></i>等待连接</span></div></div>
+              <div class="app-content">
+                <div class="access-layout">
+                  <div class="qr-card">
+                    <div class="fake-qr"><svg viewBox="0 0 29 29" role="img" aria-label="访问二维码示意图"><rect width="29" height="29" fill="#fff"/><g fill="#07100d"><path d="M2 2h8v8H2zm2 2v4h4V4zm14-2h9v9h-9zm2 2v5h5V4zM2 19h9v9H2zm2 2v5h5v-5z"/><path d="M13 2h2v3h-2zm3 4h3v2h-3zm-3 4h5v2h-5zm7-1h2v5h-2zm4 7h3v2h-3zm-6 1h4v2h-4zm-2 3h2v4h-2zm5 1h3v2h-3zm5 3h3v3h-3zm-5 3h3v3h-3zm-9-10h4v2h-4zm0 4h2v2h-2zm3 2h4v2h-4zm5 4h4v2h-4z"/></g></svg></div>
+                    <h4>扫码加入共享</h4><p>手机扫码后先进入只读观看</p>
+                    <div class="access-code"><span>手动配对码</span><b>482 913</b></div>
+                    <button class="secondary-btn full">复制访问链接</button>
+                  </div>
+                  <div class="access-controls">
+                    <div class="permission-banner"><span>SECURITY</span><b>链接含一次性 128-bit 票据</b><p>短码仅用于手动配对，采用 SPAKE2；不是账号密码，也不能单独授予控制权限。</p></div>
+                    <div class="safety-list">
+                      <div class="safety-item"><i>1</i><div><b>观看权限</b><small>已开启 · 会话结束后自动失效</small></div></div>
+                      <div class="safety-item"><i>2</i><div><b>远程操作</b><small>需要观看者请求后由你在本机批准</small></div></div>
+                      <div class="safety-item"><i>3</i><div><b>剪贴板</b><small>默认关闭 · 开启时提示敏感信息风险</small></div></div>
+                      <div class="safety-item"><i>4</i><div><b>当前路径</b><small>局域网直连 · 私网路径作为后备</small></div></div>
+                    </div>
+                    <button class="danger-btn full">取消共享</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-host" role="tabpanel" aria-labelledby="t-host">
+          <div class="screen-meta"><div><h3>宿主运行态</h3><p>画面占据主体；顶部固定显示观看者、路径、控制状态和本机“立即停止”。</p></div><span class="screen-tag">CONTROL ACTIVE</span></div>
+          <div class="host-live">
+            <div class="live-head"><span class="brand-orb" style="width:30px;height:30px"></span><div><h4>正在共享 · 显示器 1</h4><p>小李的 MacBook Pro · 私网直连 · 远程操作已批准</p></div><div class="actions"><button class="secondary-btn">观看者</button><button class="secondary-btn">复制链接</button><button class="danger-btn">立即停止</button></div></div>
+            <div class="live-canvas">
+              <div class="host-warning">小李正在控制这台电脑 · 约 09:42 后自动撤销</div>
+              <div class="shared-desktop"><div class="remote-bar"><i></i><i></i><i></i></div><div class="remote-layout"><div class="remote-side"></div><div class="remote-main"><i></i><i></i><i></i><i></i></div></div><div class="remote-cursor"></div></div>
+              <div class="host-dock"><button>路径 · Tailnet</button><button>延时 42ms</button><button>码率 4.2Mbps</button><button>撤销控制</button><button class="danger">结束共享</button></div>
+            </div>
+          </div>
+          <div class="callout amber"><strong>本机停止永远可达</strong><p>结束动作顺序固定：暂停新输入 → release-all → 关闭控制租约 → 停止媒体 → 销毁票据。文件与消息服务保持运行。</p></div>
+        </div>
+
+        <div class="screen-panel" id="s-viewer" role="tabpanel" aria-labelledby="t-viewer">
+          <div class="screen-meta"><div><h3>桌面观看端</h3><p>默认全屏画面；工具条在空闲后隐藏，靠近底部或按快捷键时出现。</p></div><span class="screen-tag">NATIVE / WEB</span></div>
+          <div class="session-window">
+            <div class="session-head"><button class="back-btn" aria-label="返回">‹</button><div class="session-title"><b>Hangkun 的 MacBook Pro</b><span>远程会话 · Tailnet 直连</span></div><div class="right"><span class="metric">P2P</span><span class="metric">42 ms</span><span class="metric">4.2 Mbps</span><span class="metric good">控制中</span></div></div>
+            <div class="session-canvas">
+              <span class="path-toast">路径：Tailnet 直连 · QUIC</span><span class="control-lease">CONTROL LEASE · 09:42</span>
+              <div class="viewer-screen"><div class="remote-bar"><i></i><i></i><i></i></div><div class="remote-layout"><div class="remote-side"></div><div class="remote-main"><i></i><i></i><i></i><i></i></div></div><div class="remote-cursor"></div><div class="remote-menu"><i></i><i></i><i></i></div></div>
+              <div class="session-toolbar"><button>显示器</button><button>画质</button><button>网络</button><button>键盘</button><button>剪贴板</button><button>全屏</button><button class="primary">释放控制</button><button>断开</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-mobile" role="tabpanel" aria-labelledby="t-mobile">
+          <div class="screen-meta"><div><h3>手机控制端</h3><p>默认触控板模式；顶部保持断开与控制状态，键盘、路径和全屏不超过两个层级。</p></div><span class="screen-tag">IOS / ANDROID / WEB</span></div>
+          <div class="phone-wrap">
+            <div class="phone">
+              <div class="phone-head"><button class="back-btn" aria-label="返回">‹</button><div><b>小李的 Windows</b><span>已连接 · 局域网</span></div><span class="phone-badge">控制中</span></div>
+              <div class="phone-content">
+                <div class="phone-video"><div class="phone-cursor"></div></div>
+                <div class="phone-metrics"><span>48 ms</span><span>3.8 Mbps</span><span>1080p</span><span>触控板</span></div>
+                <div class="touchpad"><div class="touchpad-top"><span>单指移动</span><span>双指滚动</span></div><div class="touchpad-center">拖动光标</div><div class="touch-actions"><button>显示键盘</button><button class="primary">释放控制</button></div></div>
+              </div>
+              <div class="phone-bottom"><span>画质</span><span>全屏</span><span>路径</span><span>断开</span></div>
+            </div>
+            <div class="phone-notes">
+              <div class="phone-note"><span>INPUT</span><h4>默认触控板，少误触</h4><p>直接触控作为显式切换项；双指缩放与控制手势冲突时，优先让用户在模式选择中决定。</p></div>
+              <div class="phone-note"><span>KEYBOARD</span><h4>键盘焦点有明确提示</h4><p>顶部显示“键盘正在发送到远端”；收起键盘、切后台或断开时释放所有修饰键。</p></div>
+              <div class="phone-note"><span>SAFETY</span><h4>断开与控制始终在拇指区</h4><p>宿主撤销后立即切到只读并显示原因；重连不会自动恢复控制。</p></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-trust" role="tabpanel" aria-labelledby="t-trust">
+          <div class="screen-meta"><div><h3>可信设备</h3><p>信任是“附加限制”，不是“永久自动接管”。删除信任立即断开相关控制会话。</p></div><span class="screen-tag">IDENTITY</span></div>
+          <div class="app-window">
+            <aside class="app-side"><div class="app-brand"><span class="brand-orb"></span><b>CC Flash</b></div><div class="app-nav"><div><i>↗</i><span>消息发送</span></div><div class="active"><i>▣</i><span>远程设备</span></div><div><i>◎</i><span>服务中心</span></div><div><i>⚙</i><span>CC设置</span></div></div></aside>
+            <div class="app-main">
+              <div class="app-headline"><div><h4>可信设备</h4><p>设备身份、指纹和配对状态</p></div><div class="right"><span class="status-pill">仅允许可信设备：关闭</span></div></div>
+              <div class="app-content">
+                <div class="trust-layout">
+                  <div class="trust-list">
+                    <div class="trust-row"><span class="device-avatar">MB</span><div><b>Hangkun 的 MacBook Pro</b><small>已通过安全码 · 最后连接 18:42</small></div><span class="fingerprint">SHA256 7A:4C:…:19</span><button>查看</button><button>移除</button></div>
+                    <div class="trust-row"><span class="device-avatar">PC</span><div><b>Office Windows</b><small>已通过安全码 · 当前离线</small></div><span class="fingerprint">SHA256 1F:92:…:A0</span><button>查看</button><button>移除</button></div>
+                    <div class="trust-row"><span class="device-avatar">PH</span><div><b>Pixel 10</b><small>等待首次安全码确认</small></div><span class="fingerprint">临时身份</span><button>完成配对</button></div>
+                  </div>
+                  <div class="add-trust"><span class="section-label"><span>添加可信设备</span><span>PUBLIC KEY ONLY</span></span><textarea aria-label="可信设备配对信息">粘贴对方复制的 pairing info。仅包含公钥、设备名和 ID，不包含私钥或密码。</textarea><button class="primary-btn full" style="margin-top:8px">校验并添加</button><p style="margin:9px 0 0;color:#91a399;font-size:12px">添加后建议双方比对指纹；来源不明的信息不添加。</p></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-network" role="tabpanel" aria-labelledby="t-network">
+          <div class="screen-meta"><div><h3>路径诊断</h3><p>展示“当前用哪条路、为何切换、是否中继、下一次尝试什么”，不把 NAT 细节塞进主会话。</p></div><span class="screen-tag">PATH MANAGER</span></div>
+          <div class="app-content" style="padding:0">
+            <div class="network-layout">
+              <div class="network-map">
+                <svg viewBox="0 0 650 460" role="img" aria-labelledby="mapTitle mapDesc"><title id="mapTitle">共享路径诊断图</title><desc id="mapDesc">当前电脑通过 Tailnet 或局域网直连观看设备，P2P 和 TURN 作为候选路径。</desc><rect width="650" height="460" fill="#0b1511"/><g fill="none" stroke="#2e493b"><path d="M110 230H250M400 230H540" stroke-width="2"/><path d="M325 145V105H540M325 315V355H540" stroke-dasharray="7 7"/></g><g font-family="Cubic 11, PingFang SC, sans-serif"><rect x="35" y="185" width="155" height="90" rx="10" fill="#13231c" stroke="#5caa84"/><text x="58" y="218" fill="#e8efe9" font-size="15">这台电脑</text><text x="58" y="242" fill="#8fa299" font-size="12">Host · 显示器 1</text><text x="58" y="260" fill="#9fe3c0" font-size="12">采集/编码正常</text><rect x="250" y="185" width="150" height="90" rx="10" fill="#182218" stroke="#f2b441"/><text x="272" y="218" fill="#ffe0a0" font-size="15">路径管理器</text><text x="272" y="242" fill="#a99570" font-size="12">当前：Tailnet</text><text x="272" y="260" fill="#a99570" font-size="12">42ms · 0% loss</text><rect x="455" y="185" width="160" height="90" rx="10" fill="#13231c" stroke="#5caa84"/><text x="478" y="218" fill="#e8efe9" font-size="15">观看设备</text><text x="478" y="242" fill="#8fa299" font-size="12">MacBook Pro</text><text x="478" y="260" fill="#9fe3c0" font-size="12">控制中</text><rect x="420" y="70" width="220" height="70" rx="10" fill="#111b16" stroke="#304a3c"/><text x="443" y="100" fill="#e8efe9" font-size="14">P2P / QUIC 候选</text><text x="443" y="123" fill="#8fa299" font-size="12">待测 · 上次 38ms</text><rect x="420" y="320" width="220" height="70" rx="10" fill="#1a1a18" stroke="#5d543f"/><text x="443" y="350" fill="#ffe0a0" font-size="14">TURN / QUIC Relay</text><text x="443" y="373" fill="#9e927a" font-size="12">未使用 · 可用</text></g></svg>
+              </div>
+              <div class="network-list">
+                <div class="network-row"><div class="top"><b>Tailnet 私网直连</b><em>当前</em></div><p>42ms · 0% loss · 4.2 Mbps · 已建立 08:14</p></div>
+                <div class="network-row"><div class="top"><b>局域网 192.168.1.8</b><em>可用</em></div><p>当前观看设备不在此 LAN；下次同一网络时优先。</p></div>
+                <div class="network-row warn"><div class="top"><b>P2P / QUIC 打洞</b><em>探测中</em></div><p>候选已交换；失败不会影响当前 Tailnet 会话。</p></div>
+                <div class="network-row"><div class="top"><b>TURN / QUIC Relay</b><em>备用</em></div><p>仅在直连均不可用时启用；传输仍保持端到端加密。</p></div>
+                <button class="secondary-btn full">导出无内容网络诊断</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-panel" id="s-wall" role="tabpanel" aria-labelledby="t-wall">
+          <div class="screen-meta"><div><h3>会话坞 / 设备墙（v2.1）</h3><p>从 CrossDesk DeskHub 借鉴“先预览后接管”，但不进入首发范围。多路视频设总预算，默认只显示封面/低帧率缩略图。</p></div><span class="screen-tag">OPTIONAL / LATER</span></div>
+          <div class="app-content" style="padding:0">
+            <div class="budget-strip"><strong>VIDEO BUDGET 20 Mbps</strong><span>6 台设备 · 4 路可见</span><span class="spacer"></span><span>不可见会话 0 fps</span><button class="secondary-btn">设置</button></div>
+            <div class="wall-grid">
+              <div class="wall-tile"><div class="wall-screen"><span>● 在线</span></div><div class="wall-info"><div><b>Dev Workstation</b><small>在线 · 120ms</small></div><button>查看</button></div></div>
+              <div class="wall-tile"><div class="wall-screen"><span>● 在线</span></div><div class="wall-info"><div><b>Office PC</b><small>在线 · 64ms</small></div><button>接管</button></div></div>
+              <div class="wall-tile"><div class="wall-screen"><span>● 在线</span></div><div class="wall-info"><div><b>Home Laptop</b><small>中继 · 188ms</small></div><button>查看</button></div></div>
+              <div class="wall-tile"><div class="wall-screen" style="opacity:.65"><span>● 离线</span></div><div class="wall-info"><div><b>Build Server</b><small>上次连接 18:24</small></div><button>重连</button></div></div>
+              <div class="wall-tile"><div class="wall-screen"><span>● 在线</span></div><div class="wall-info"><div><b>Test Device</b><small>在线 · 48ms</small></div><button>查看</button></div></div>
+              <div class="wall-tile"><div class="wall-screen" style="opacity:.65"><span>● 暂停</span></div><div class="wall-info"><div><b>Studio Mac</b><small>视频暂停 · 连接保留</small></div><button>恢复</button></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="states">
+      <div class="section-head">
+        <div><div class="section-no">03 / STATE COVERAGE</div><h2>异常不是 toast 一闪而过，而是可恢复状态。</h2></div>
+        <p class="section-summary">每个状态至少包含原因、当前权限和下一步操作。弱网切换时先释放输入；权限拒绝时明确“只读仍可用”。</p>
+      </div>
+      <div class="state-grid">
+        <div class="state-card"><span>CONNECTING</span><h3>正在验证设备</h3><p>显示设备名、安全码和取消按钮；不超过 8 秒进入可解释失败。</p></div>
+        <div class="state-card warn"><span>PATH SWITCH</span><h3>网络变化，控制已暂停</h3><p>画面保持或自动重连；释放输入后需要重新确认控制租约。</p></div>
+        <div class="state-card bad"><span>PERMISSION</span><h3>缺少辅助功能权限</h3><p>可继续观看；提供打开系统设置和重新检测，不显示“连接失败”。</p></div>
+        <div class="state-card"><span>VIEW ONLY</span><h3>主机未批准控制</h3><p>画面正常；按钮变为“再次请求”，不会自动轮询骚扰宿主。</p></div>
+        <div class="state-card warn"><span>HOST OFFLINE</span><h3>共享已暂停</h3><p>保留最近设备，不持续重连；宿主回来后由用户重新发起会话。</p></div>
+        <div class="state-card bad"><span>RELAY LIMIT</span><h3>中继资源不足</h3><p>只结束共享并保留文件/消息；说明可切换私网或稍后重试。</p></div>
+      </div>
+    </section>
+
+    <section id="tokens">
+      <div class="section-head">
+        <div><div class="section-no">04 / VISUAL SYSTEM</div><h2>沿用 CC Flash 信号台，而不是再换一套产品语言。</h2></div>
+        <p class="section-summary">石墨底、薄荷在线、琥珀操作、珊瑚高风险；边界依靠细线和留白，不堆叠阴影。</p>
+      </div>
+      <div class="token-grid">
+        <div class="token"><div class="swatch" style="background:#07100d"></div><b>Field</b><code>#07100D</code><p>页面与全屏会话背景</p></div>
+        <div class="token"><div class="swatch" style="background:#101b17"></div><b>Surface</b><code>#101B17</code><p>主面板与设备卡</p></div>
+        <div class="token"><div class="swatch" style="background:#9fe3c0"></div><b>Online Mint</b><code>#9FE3C0</code><p>在线、可信、安全</p></div>
+        <div class="token"><div class="swatch" style="background:#f2b441"></div><b>Action Amber</b><code>#F2B441</code><p>主操作、控制中、提示</p></div>
+        <div class="token"><div class="swatch" style="background:#ff756c"></div><b>Risk Coral</b><code>#FF756C</code><p>停止、移除信任、危险提示</p></div>
+        <div class="token"><div class="swatch" style="background:#7fb0ff"></div><b>Info Blue</b><code>#7FB0FF</code><p>路径、技术诊断、可恢复</p></div>
+        <div class="token"><div class="swatch" style="background:#293a32"></div><b>Hairline</b><code>#293A32</code><p>应用窗口和控件边界</p></div>
+        <div class="token"><div class="swatch" style="background:#e8efe9"></div><b>Reading</b><code>#E8EFE9</code><p>正文与关键数据</p></div>
+      </div>
+    </section>
+
+    <section id="spec">
+      <div class="section-head">
+        <div><div class="section-no">05 / INTERACTION SPEC</div><h2>交互规则写进 UI，而不是留给实现猜测。</h2></div>
+        <p class="section-summary">以下规则同时适用于桌面 WebView 和浏览器观看端，避免同一功能在不同端出现两套权限与恢复语义。</p>
+      </div>
+      <div class="flow-map">
+        <div class="flow-node"><span>01</span><b>选择来源</b><p>切换来源后立即更新预览、坐标 revision 和分辨率标签。</p></div>
+        <div class="flow-node"><span>02</span><b>生成访问</b><p>链接/二维码优先；短码只放第二选择，并标注安全含义。</p></div>
+        <div class="flow-node"><span>03</span><b>观看接入</b><p>连接成功先进入只读。宿主可看在谁观看，可随时停止观看。</p></div>
+        <div class="flow-node"><span>04</span><b>控制请求</b><p>显示权限范围、持续时间；批准后展示租约倒计时。</p></div>
+        <div class="flow-node"><span>05</span><b>路径变化</b><p>暂停输入、显示路径、恢复画面；不得自动恢复控制。</p></div>
+      </div>
+      <div class="spec-grid" style="margin-top:16px">
+        <div class="spec"><h3>键盘与焦点</h3><ul><li>所有主操作可通过 Tab 到达，焦点环使用琥珀色 3px。</li><li>`Esc` 优先关闭最上层弹层；全屏会话中第一次退出控件，第二次提示释放鼠标。</li><li>`Ctrl/Cmd+Shift+M` 打开会话菜单，不直接发送到远端。</li><li>路径切换、宿主撤销时立即清除键盘焦点对应的远端修饰键状态。</li></ul></div>
+        <div class="spec"><h3>触控与会话</h3><ul><li>关键控件最小 40×40px；手机主操作最小 44×44px。</li><li>默认触控板模式；直接触控需显式切换，并显示如何返回。</li><li>工具条空闲 3 秒隐藏，触摸边缘或按快捷键恢复。</li><li>断开与控制按钮不能随工具条一起永久隐藏，始终保留可达入口。</li></ul></div>
+        <div class="spec"><h3>动效与性能</h3><ul><li>页面动效只用于状态变化，不循环装饰；2 秒呼吸节奏仅保留在现有悬浮球。</li><li>视频画布不因 UI 重排而重新初始化解码器。</li><li>支持 `prefers-reduced-motion`，关闭滚动和淡入动效。</li><li>拖动和输入不触发频繁布局；状态标签使用合成层之外的固定区域。</li></ul></div>
+        <div class="spec"><h3>响应式</h3><ul><li>1440 / 1180 保持左右双栏；768 以下改为单栏。</li><li>393 / 320 隐藏应用侧栏，顶部栏和工具条内部横向滚动，不撑宽页面。</li><li>表格和网络诊断在窄屏内部滚动。</li><li>所有正文与功能标签不小于 12px；移动输入框 16px。</li></ul></div>
+      </div>
+      <div class="callout"><strong>视觉验收关键词</strong><p>清晰、克制、可信、可恢复。状态之间通过颜色与文字同时表达；不使用只有颜色差异的在线/控制状态。</p></div>
+      <div class="callout amber"><strong>功能方案对应关系</strong><p>本 UI 稿与 <a href="./CC-Flash-共享桌面功能设计方案-v2.html">《CC-Flash-共享桌面功能设计方案-v2.html》</a> 同步：同一个设备身份、控制租约、WebRTC/QUIC 路径和 fail-closed 规则。</p></div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-in">
+      <div><b>CC Flash · 桌面共享 UI 设计稿 v2</b>基于 CC Flash v1.3.2 · 2026-12-05</div>
+      <div class="footer-code">DESIGN ONLY · NO BUSINESS CODE MODIFIED<br>responsive: 1440 / 1180 / 768 / 393 / 320</div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const tabs = [...document.querySelectorAll('.screen-nav [role="tab"]')];
+      const panels = [...document.querySelectorAll('.screen-panel')];
+      const activate = (tab) => {
+        tabs.forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
+        panels.forEach((panel) => panel.classList.toggle('active', panel.id === tab.getAttribute('aria-controls')));
+      };
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activate(tab));
+        tab.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          let next = index;
+          if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+          if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+          if (event.key === 'Home') next = 0;
+          if (event.key === 'End') next = tabs.length - 1;
+          tabs[next].focus();
+          activate(tabs[next]);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

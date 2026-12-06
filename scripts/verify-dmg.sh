@@ -16,6 +16,10 @@ app="$mnt/CC Flash.app"
 for f in ".DS_Store" ".background/background.png" ".VolumeIcon.icns" "应用程序打不开怎么办.rtf"; do
   [[ -f "$mnt/$f" && ! -L "$mnt/$f" && -s "$mnt/$f" ]] || { echo "Invalid DMG entry: $f" >&2; exit 1; }
 done
+# 安装窗布局: macOS 15 Finder 不再持久化视图设置, 由 rebuild-dmg.sh 直接写
+# .DS_Store; 空壳(6KB)说明布局丢失, 打开会是默认窗口, 必须拦下。
+dssize=$(stat -f%z "$mnt/.DS_Store" 2>/dev/null || echo 0)
+[[ "$dssize" -gt 8000 ]] || { echo "Invalid DMG: .DS_Store layout missing ($dssize bytes)" >&2; exit 1; }
 # 安装窗资源：卷根和帮助文档都必须有自定义图标位，否则 Finder 会显示通用磁盘/文档图标。
 # 只检查文件存在不够 —— .VolumeIcon.icns 存在但卷根没有 C 位时图标不会生效。
 volflags="$(GetFileInfo -a "$mnt" 2>/dev/null || true)"

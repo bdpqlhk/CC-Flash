@@ -57,6 +57,17 @@ getrandom = "0.2"
 # 裁掉默认特性(form/matched-path/original-uri/tracing 栈均未用到): 二进制瘦身,
 # 仅保留实际用到的 http1/json/query/tokio/ws
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+# 讯飞语音听写(流式)代理: wss 出站必须 TLS —— rustls 纯 Rust 免系统 openssl(Linux CI 友好);
+# 握手签名 HmacSHA1(参数升序 urlencode 拼接) + base64 + ISO8601 UTC 时间
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+# rustls 必须指定加密 provider(ring): tokio-tungstenite 的 rustls-tls-webpki-roots
+# 特性不带 provider, 运行期首次 TLS 握手会 panic(process abort, 整个 App 退出)。
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+hmac = "0.12"
+sha1 = "0.10"   # 实时语音转写大模型版签名: HmacSHA1
+sha2 = "0.10"
+base64 = "0.22"
+httpdate = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "io-util"] }
 tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }
 # 自定义 accept 循环: 连接数上限 + HTTP 请求头读超时（防止未认证空连接 DoS）
@@ -100,5 +111,4 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
-# 真实 WebSocket 升级测试(自定义 HTTP/1.1 accept 循环 + with_upgrades)
-tokio-tungstenite = "0.24"
+# 真实 WebSocket 升级测试(自定义 HTTP/1.1 accept 循环 + with_upgrades), 复用主依赖 tokio-tungstenite

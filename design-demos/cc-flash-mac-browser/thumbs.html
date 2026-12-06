@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CC Flash · 六个方向候选</title>
+<style>
+  :root{
+    --ink:#11130f; --paper:#f2f0e8; --line:rgba(255,255,255,.14);
+    --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --mono:"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b0c0a;color:#f2f0e8;font-family:var(--sans)}
+  .wrap{max-width:1560px;margin:0 auto;padding:34px 28px 50px}
+  .top{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:24px}
+  .kicker{font:11px/1.4 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#8f998b}
+  h1{font-size:30px;line-height:1.1;margin:8px 0 0;font-weight:700;letter-spacing:-.03em}
+  .top p{margin:0;max-width:520px;color:#9da79a;font-size:13px;line-height:1.8;text-align:right}
+  .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+  .cell{background:#141713;border:1px solid rgba(255,255,255,.1);border-radius:14px;overflow:hidden}
+  .cap{display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .cap b{font-size:12px;letter-spacing:.02em}
+  .cap span{font:10px/1 var(--mono);color:#8f998b;letter-spacing:.08em}
+  .thumb{position:relative;aspect-ratio:16/10;overflow:hidden}
+  /* 01 Signal Desk */
+  .s1{background:#0b0e0a;display:flex;color:#eef1e8}
+  .s1 .nav{width:38px;border-right:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;align-items:center;padding:9px 0;gap:9px;background:#0e120d}
+  .s1 .nav i{width:14px;height:14px;border-radius:4px;background:#253025;display:block}
+  .s1 .nav i:first-child{background:#f2b441}
+  .s1 .rail{width:98px;border-right:1px solid rgba(255,255,255,.08);padding:10px 8px;background:#10140e}
+  .s1 .who{display:flex;align-items:center;gap:5px;margin-bottom:8px}
+  .s1 .ava{width:18px;height:18px;border-radius:5px;background:#f2b441;color:#17130a;font:700 8px/18px var(--mono);text-align:center}
+  .s1 .who b{font-size:8px;display:block;line-height:1.1}
+  .s1 .who small{font-size:6.5px;color:#96a18f}
+  .s1 .radar{width:76px;height:76px;border-radius:50%;margin:4px auto 7px;border:1px solid rgba(242,180,65,.28);position:relative;background:repeating-radial-gradient(circle at 50% 50%,transparent 0 12px,rgba(242,180,65,.1) 12px 13px)}
+  .s1 .radar:before{content:"";position:absolute;inset:14px;border-radius:50%;border:1px solid rgba(242,180,65,.18)}
+  .s1 .radar:after{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(242,180,65,.24),transparent 26%);}
+  .s1 .radar span{position:absolute;width:5px;height:5px;border-radius:50%;background:#9fe3c0;box-shadow:0 0 8px #9fe3c0}
+  .s1 .radar span:nth-child(1){left:50%;top:12%}
+  .s1 .radar span:nth-child(2){right:16%;bottom:28%;background:#f2b441;box-shadow:0 0 8px #f2b441}
+  .s1 .radar span:nth-child(3){left:20%;bottom:20%;background:#788476}
+  .s1 .devs{display:flex;flex-direction:column;gap:4px}
+  .s1 .dev{font-size:6.8px;color:#c8d0c2;display:flex;align-items:center;gap:4px;padding:4px 5px;border:1px solid rgba(255,255,255,.07);border-radius:5px;background:#151a12}
+  .s1 .dev i{width:4px;height:4px;border-radius:50%;background:#9fe3c0}
+  .s1 .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .s1 .head{height:34px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;padding:0 10px}
+  .s1 .head b{font-size:9px}
+  .s1 .live{font:6.5px/1 var(--mono);color:#9fe3c0;border:1px solid rgba(159,227,192,.28);padding:4px 6px;border-radius:999px;letter-spacing:.08em}
+  .s1 .chat{flex:1;padding:9px 10px;display:flex;flex-direction:column;gap:7px}
+  .s1 .msg{max-width:82%;padding:6px 8px;border-radius:3px 8px 8px 8px;background:#171d14;border:1px solid rgba(255,255,255,.07);font-size:7.2px;color:#d9ded2;line-height:1.45}
+  .s1 .msg.me{align-self:flex-end;background:#f2b441;color:#17130a;border-color:#f2b441;border-radius:8px 3px 8px 8px;font-weight:600}
+  .s1 .file{border:1px solid rgba(242,180,65,.24);background:#151a12;border-radius:6px;padding:6px;display:flex;gap:6px;align-items:center}
+  .s1 .file b{font-size:7.5px;display:block}.s1 .file small{font-size:6.3px;color:#96a18f}
+  .s1 .fi{width:22px;height:22px;border-radius:4px;background:#f2b441;color:#17130a;font:700 6px/22px var(--mono);text-align:center}
+  .s1 .composer{height:28px;border-top:1px solid rgba(255,255,255,.08);margin:0 10px 8px;display:flex;align-items:center;gap:6px}
+  .s1 .composer span{flex:1;height:17px;border:1px solid rgba(255,255,255,.1);border-radius:5px;font-size:6.5px;color:#74806f;padding:4px 6px;background:#0f130e}
+  .s1 .send{font-size:6.5px;color:#17130a;background:#f2b441;padding:4px 7px;border-radius:4px;font-weight:700}
+
+  /* 02 Blueprint */
+  .s2{background:#eef1ea;color:#111511;padding:13px 14px;display:flex;flex-direction:column}
+  .s2 .topline{display:flex;align-items:flex-start;justify-content:space-between;border-bottom:1px solid #111511;padding-bottom:7px}
+  .s2 .topline b{font-size:11px;letter-spacing:-.02em}.s2 .topline span{font:6.5px/1 var(--mono);letter-spacing:.12em;color:#4f574d;text-align:right}
+  .s2 .body{flex:1;display:flex;gap:12px;padding-top:9px;min-height:0}
+  .s2 .left{width:30%;display:flex;flex-direction:column;gap:6px}
+  .s2 .label{font:6.3px/1 var(--mono);letter-spacing:.1em;color:#6c756a}
+  .s2 .addr{font:700 15px/1 var(--mono);letter-spacing:-.02em;color:#1f4bff}
+  .s2 .net{flex:1;border:1px solid #b9c1b5;position:relative;background:linear-gradient(#e7ebe2,#eef1ea);min-height:74px}
+  .s2 .net:before,.s2 .net:after{content:"";position:absolute;background:#b9c1b5}
+  .s2 .net:before{left:50%;top:10%;bottom:10%;width:1px}
+  .s2 .net:after{top:50%;left:10%;right:10%;height:1px}
+  .s2 .node{position:absolute;font:6px/1 var(--mono);background:#eef1ea;border:1px solid #111511;padding:3px 4px}
+  .s2 .node.c{left:50%;top:50%;transform:translate(-50%,-50%);background:#1f4bff;color:#fff;border-color:#1f4bff}
+  .s2 .n1{left:8%;top:14%}.s2 .n2{right:8%;top:16%}.s2 .n3{left:18%;bottom:14%}.s2 .n4{right:16%;bottom:12%}
+  .s2 .right{flex:1;min-width:0;display:flex;flex-direction:column}
+  .s2 .ledgerhead{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #111511;font:6px/1 var(--mono);color:#5c655a}
+  .s2 .row{display:flex;align-items:center;gap:6px;padding:6px 0;border-bottom:1px solid #cfd6ca;font-size:7px}
+  .s2 .row b{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .s2 .row em{font:6px/1 var(--mono);color:#6c756a;font-style:normal}
+  .s2 .bar{width:34px;height:3px;background:#d8ded3;position:relative}
+  .s2 .bar i{display:block;height:100%;background:#ff5b2e}
+  .s2 .chatnote{position:absolute;right:12px;bottom:10px;width:36%;background:#f8f7f1;border:1px solid #111511;padding:6px 7px;font-size:6.6px;line-height:1.45;box-shadow:3px 3px 0 #111511}
+  .s2 .chatnote b{display:block;font:6px/1 var(--mono);color:#1f4bff;margin-bottom:3px}
+
+  /* 03 Linear-like */
+  .s3{background:radial-gradient(120% 90% at 15% 0%,#1c2433 0,#0c0f15 52%,#090b10 100%);padding:12px 13px;color:#e9edf5;display:flex;flex-direction:column;gap:8px}
+  .s3 .bar{display:flex;align-items:center;justify-content:space-between}
+  .s3 .logo{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#8b7cf6,#4f8af7)}
+  .s3 .pill{font:6px/1 var(--mono);padding:4px 6px;border-radius:999px;border:1px solid rgba(255,255,255,.14);color:#aeb8c8}
+  .s3 .grid2{flex:1;display:grid;grid-template-columns:1.3fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:6px}
+  .s3 .b{border:1px solid rgba(255,255,255,.1);border-radius:7px;background:rgba(255,255,255,.035);padding:7px}
+  .s3 .b.big{grid-row:1/3;background:linear-gradient(160deg,rgba(79,138,247,.18),rgba(139,124,246,.06) 55%,transparent)}
+  .s3 .b h4{font-size:7px;margin:0 0 4px;font-weight:600}.s3 .b p{font-size:6px;color:#8e99aa;margin:0}
+  .s3 .bigv{font:700 19px/1 var(--mono);letter-spacing:-.04em;margin:10px 0 2px;background:linear-gradient(90deg,#fff,#9bb6ff);-webkit-background-clip:text;color:transparent}
+  .s3 .curve{height:38px;margin-top:8px;position:relative}
+  .s3 .curve:before{content:"";position:absolute;inset:0;background:linear-gradient(transparent 55%,rgba(79,138,247,.14));clip-path:polygon(0 80%,12% 62%,24% 68%,36% 40%,48% 52%,60% 25%,72% 34%,84% 14%,100% 22%,100% 100%,0 100%)}
+  .s3 .row{display:flex;align-items:center;justify-content:space-between;font-size:6.4px;color:#c4cedd;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+  .s3 .row em{font:5.8px/1 var(--mono);color:#8e99aa;font-style:normal}
+  .s3 .dot{width:5px;height:5px;border-radius:50%;background:#52d6a0;box-shadow:0 0 7px #52d6a0}
+
+  /* 04 Index */
+  .s4{background:#f7f6f2;color:#151515;padding:13px 14px;display:flex;flex-direction:column}
+  .s4 .top{display:flex;justify-content:space-between;border-bottom:2px solid #151515;padding-bottom:6px}
+  .s4 .top b{font-size:11px}.s4 .top span{font:6px/1 var(--mono);letter-spacing:.12em;color:#666}
+  .s4 .big{font-size:32px;font-weight:800;letter-spacing:-.06em;line-height:.9;margin:8px 0 6px}
+  .s4 .cols{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:0 12px;font-size:6.4px;line-height:1.55;color:#2b2b2b}
+  .s4 .col div{display:flex;justify-content:space-between;border-bottom:1px solid #d8d5cd;padding:3px 0;gap:4px}
+  .s4 .col em{font:5.6px/1 var(--mono);color:#8a877f;font-style:normal}
+  .s4 .tag{display:inline-block;background:#151515;color:#fff;padding:2px 4px;font:5.6px/1 var(--mono);margin-top:5px}
+
+  /* 05 Beam */
+  .s5{background:#0b0d12;color:#fff;position:relative;overflow:hidden}
+  .s5 .bands{position:absolute;inset:-20%;background:
+    linear-gradient(115deg,transparent 0 18%,#ff5a3c 18% 30%,transparent 30% 40%,#f7c948 40% 49%,transparent 49% 63%,#2b6cff 63% 76%,transparent 76%);
+    transform:rotate(-8deg);opacity:.85;filter:saturate(.9)}
+  .s5 .veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,10,14,.15),rgba(8,10,14,.78))}
+  .s5 .content{position:relative;padding:14px;display:flex;flex-direction:column;height:100%}
+  .s5 .k{font:6px/1 var(--mono);letter-spacing:.2em;color:rgba(255,255,255,.7)}
+  .s5 h3{font-size:27px;line-height:.9;letter-spacing:-.04em;margin:6px 0 0;font-weight:800;text-transform:uppercase}
+  .s5 .beam{margin-top:auto;background:rgba(9,11,16,.72);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(8px);padding:8px 9px;border-radius:8px}
+  .s5 .beam .track{height:5px;background:rgba(255,255,255,.16);border-radius:4px;overflow:hidden;margin-top:6px}
+  .s5 .beam .track i{display:block;height:100%;width:76%;background:linear-gradient(90deg,#ff5a3c,#f7c948,#7bf1a8)}
+  .s5 .beam .meta{display:flex;justify-content:space-between;font-size:6.4px;color:#dfe7f5}
+  .s5 .files{display:flex;gap:5px;margin-top:8px}
+  .s5 .fch{flex:1;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);border-radius:5px;padding:5px;font-size:6px}
+
+  /* 06 Street */
+  .s6{background:#f4ead8;color:#17140f;display:flex;overflow:hidden}
+  .s6 .poster{width:39%;background:#e8402a;color:#f4ead8;padding:11px 10px;position:relative;display:flex;flex-direction:column;border-right:3px solid #17140f}
+  .s6 .poster .brand{font:800 17px/1 var(--sans);letter-spacing:-.04em}
+  .s6 .poster .sub{font:700 8px/1.2 var(--sans);margin-top:4px}
+  .s6 .qr{width:38px;height:38px;background:#f4ead8;margin:9px 0 6px;position:relative}
+  .s6 .qr:before{content:"";position:absolute;inset:4px;background:
+    repeating-linear-gradient(90deg,#17140f 0 3px,transparent 3px 6px),repeating-linear-gradient(0deg,#17140f 0 3px,transparent 3px 6px);opacity:.9}
+  .s6 .sign{background:#b7f34a;color:#17140f;border:2px solid #17140f;box-shadow:3px 3px 0 #17140f;padding:5px 6px;font:800 7px/1.2 var(--sans);margin-top:5px;transform:rotate(-1.5deg)}
+  .s6 .sign:nth-child(2){background:#f5c542;transform:rotate(1deg)}
+  .s6 .main{flex:1;padding:10px 10px;display:flex;flex-direction:column;min-width:0}
+  .s6 .notice{display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #17140f;padding-bottom:5px}
+  .s6 .notice b{font-size:10px}.s6 .notice span{font:6px/1 var(--mono);background:#17140f;color:#f4ead8;padding:3px 5px}
+  .s6 .slips{flex:1;display:flex;flex-direction:column;gap:5px;padding-top:7px}
+  .s6 .slip{background:#fffaf0;border:2px solid #17140f;box-shadow:2px 2px 0 #17140f;padding:5px 6px;display:flex;align-items:center;gap:5px;font-size:6.8px}
+  .s6 .slip .ico{width:18px;height:18px;background:#1746d1;color:#fff;font:700 5.5px/18px var(--mono);text-align:center}
+  .s6 .slip b{flex:1}.s6 .slip em{font:5.6px/1 var(--mono);color:#7b7161;font-style:normal}
+  .s6 .bubble{background:#1746d1;color:#fff;border:2px solid #17140f;padding:5px 6px;font-size:6.6px;width:78%;box-shadow:2px 2px 0 #17140f}
+  .s6 .bubble.me{align-self:flex-end;background:#b7f34a;color:#17140f}
+  .s6 .composer{display:flex;gap:4px;margin-top:6px}
+  .s6 .composer span{flex:1;border:2px solid #17140f;background:#fffaf0;font-size:6px;padding:4px 5px;color:#8b8172}
+  .s6 .composer b{background:#e8402a;color:#f4ead8;border:2px solid #17140f;padding:4px 6px;font-size:6px}
+
+  @media (max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.top p{display:none}}
+  @media (max-width:720px){.grid{grid-template-columns:1fr}.top{display:block}h1{font-size:24px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <div class="kicker">CC Flash · Direction Candidates · 2026-11-21</div>
+      <h1>六个候选，三种完全不同的骨架。</h1>
+    </div>
+    <p>01–06 为同内容的不同设计逻辑。01 / 02 / 06 选入完整版；03 / 04 / 05 保留为备选。真实产品内容，无占位文案。</p>
+  </div>
+
+  <div class="grid">
+    <!-- 1 -->
+    <div class="cell">
+      <div class="cap"><b>01 · Signal Desk</b><span>最佳设计师 · 仪器</span></div>
+      <div class="thumb s1" data-thumb="1">
+        <div class="nav"><i></i><i></i><i></i><i></i></div>
+        <div class="rail">
+          <div class="who"><div class="ava">CC</div><div><b>Mac-6412</b><small>这是你 · 可被发现</small></div></div>
+          <div class="radar"><span></span><span></span><span></span></div>
+          <div class="devs">
+            <div class="dev"><i></i>Pixel 8 · 在线</div>
+            <div class="dev"><i style="background:#f2b441"></i>Windows · 忙碌</div>
+          </div>
+        </div>
+        <div class="main">
+          <div class="head"><b>消息发送</b><div class="live">● LIVE</div></div>
+          <div class="chat">
+            <div class="msg">会议纪要已发，辛苦确认一下</div>
+            <div class="msg me">收到，10 分钟后到</div>
+            <div class="file"><div class="fi">PDF</div><div><b>需求评审纪要.pdf</b><small>2.4 MB · 已上传</small></div></div>
+          </div>
+          <div class="composer"><span>说点什么…</span><div class="send">发送</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2 -->
+    <div class="cell">
+      <div class="cap"><b>02 · Transfer Ledger</b><span>最佳设计师 · 瑞士蓝图</span></div>
+      <div class="thumb s2" data-thumb="2">
+        <div class="topline"><b>CC FLASH / LOCAL TRANSFER</b><span>10.161.119.144:1688<br>14 FILES · LIVE</span></div>
+        <div class="body">
+          <div class="left">
+            <div class="label">THIS MACHINE</div><div class="addr">10.161.119.144</div>
+            <div class="label" style="margin-top:4px">NEARBY</div>
+            <div class="net">
+              <div class="node c">YOU</div><div class="node n1">PIXEL</div><div class="node n2">WIN</div><div class="node n3">IPAD</div><div class="node n4">MAC</div>
+            </div>
+          </div>
+          <div class="right">
+            <div class="ledgerhead"><span>FILE / HANDOFF</span><span>SIZE</span><span>STATE</span></div>
+            <div class="row"><b>需求评审纪要.pdf</b><em>2.4 MB</em><span class="bar"><i style="width:100%"></i></span></div>
+            <div class="row"><b>现场照片_01.jpg</b><em>5.1 MB</em><span class="bar"><i style="width:100%"></i></span></div>
+            <div class="row"><b>release-build.zip</b><em>128 MB</em><span class="bar"><i style="width:76%"></i></span></div>
+            <div class="row"><b>会议纪要.md</b><em>12 KB</em><span class="bar"><i style="width:100%;background:#1f4bff"></i></span></div>
+          </div>
+        </div>
+        <div class="chatnote"><b>CHAT / 14:32</b>「原图我放共享文件了。」<br>「收到，10 分钟后到。」</div>
+      </div>
+    </div>
+
+    <!-- 3 -->
+    <div class="cell">
+      <div class="cap"><b>03 · Bento Signal</b><span>现实参照 · Linear（离线）</span></div>
+      <div class="thumb s3" data-thumb="3">
+        <div class="bar"><div class="logo"></div><div class="pill">LIVE · 10.161.119.144</div></div>
+        <div class="grid2">
+          <div class="b big"><h4>Throughput</h4><p>本次会话 · 14 个文件</p><div class="bigv">128<span style="font-size:9px"> MB/s</span></div><div class="curve"></div></div>
+          <div class="b"><h4>Devices</h4><div class="row"><span class="dot"></span>Pixel 8<em>在线</em></div><div class="row"><span class="dot" style="background:#f2b441"></span>Windows<em>忙碌</em></div></div>
+          <div class="b"><h4>Files</h4><div class="row">需求评审纪要.pdf<em>2.4M</em></div><div class="row">现场照片_01.jpg<em>5.1M</em></div></div>
+          <div class="b"><h4>Clipboard</h4><p>「原图我放共享文件了」</p></div>
+          <div class="b"><h4>PIN</h4><div class="bigv" style="font-size:15px">107 072</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4 -->
+    <div class="cell">
+      <div class="cap"><b>04 · Index Wall</b><span>现实参照 · Are.na（离线）</span></div>
+      <div class="thumb s4" data-thumb="4">
+        <div class="top"><b>CC FLASH / SHARED INDEX</b><span>14 FILES · 3 DEVICES</span></div>
+        <div class="big">SHARED<br>FILES.</div>
+        <div class="cols">
+          <div class="col"><div>需求评审纪要.pdf <em>2.4M</em></div><div>现场照片_01.jpg <em>5.1M</em></div><div>release-build.zip <em>128M</em></div><div>会议纪要.md <em>12K</em></div></div>
+          <div class="col"><div>客户名单.xlsx <em>48K</em></div><div>logo-final.svg <em>8K</em></div><div>演示稿.pptx <em>9.2M</em></div><div>录音.m4a <em>3.1M</em></div></div>
+          <div class="col"><div>README.txt <em>2K</em></div><div>设计稿.fig <em>22M</em></div><div>合同.pdf <em>1.1M</em></div><div class="tag">DROP FILE HERE</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5 -->
+    <div class="cell">
+      <div class="cap"><b>05 · Beam</b><span>秒数轮盘 · Web 14 号</span></div>
+      <div class="thumb s5" data-thumb="5">
+        <div class="bands"></div><div class="veil"></div>
+        <div class="content">
+          <div class="k">CC FLASH / ANGLE OF TRANSFER</div>
+          <h3>Files<br>in motion.</h3>
+          <div class="beam">
+            <div class="meta"><span>release-build.zip</span><span>76% · 18.4 MB/s</span></div>
+            <div class="track"><i></i></div>
+            <div class="files"><div class="fch">需求评审纪要.pdf</div><div class="fch">现场照片_01.jpg</div><div class="fch">会议纪要.md</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6 -->
+    <div class="cell">
+      <div class="cap"><b>06 · Street Broadcast</b><span>秒数轮盘 · 东亚 6 号</span></div>
+      <div class="thumb s6" data-thumb="6">
+        <div class="poster">
+          <div class="brand">CC FLASH</div>
+          <div class="sub">同一 Wi-Fi<br>传 file，倾偈。</div>
+          <div class="qr"></div>
+          <div class="sign">10.161.119.144:1688</div>
+          <div class="sign">14 FILES · 在线</div>
+        </div>
+        <div class="main">
+          <div class="notice"><b>消息发送</b><span>● LIVE</span></div>
+          <div class="slips">
+            <div class="slip"><div class="ico">PDF</div><b>需求评审纪要.pdf</b><em>2.4M</em></div>
+            <div class="slip"><div class="ico" style="background:#e8402a">JPG</div><b>现场照片_01.jpg</b><em>5.1M</em></div>
+            <div class="bubble">会议纪要已发，辛苦确认一下</div>
+            <div class="bubble me">收到，10 分钟后到</div>
+          </div>
+          <div class="composer"><span>说点什么…</span><b>发送</b></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

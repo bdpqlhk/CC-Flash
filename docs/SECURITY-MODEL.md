@@ -61,3 +61,10 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 ## 6. 报告
 
 请使用 [GitHub Security Advisories](https://github.com/bdpqlhk/CC-Flash/security/advisories/new)，不要公开开 Issue。报告请附版本/平台/复现/PoC/影响。响应预期见 [SECURITY.md](../SECURITY.md)。
+
+## 语音识别代理（/api/voice/iat）
+
+- 凭证（讯飞 APPID/APIKey/APISecret）只存服务端环境变量或本机凭证文件（权限 600），**绝不进前端分发物**；前端只拿到转写文本。
+- 端点受与其他 `/api/*` 一致的 Origin/PIN 中间件约束；并发闸限 2/来源、帧上限 64KiB、30s 空闲回收、停服 kick 协同——不可被空闲连接占满或灌大帧。
+- 每连接 = 一个讯飞计费会话；配额归服务端账号所有，前端无法绕过服务端直接访问讯飞。
+- 图片二维码识别（jsQR）完全在前端本地解码，图片不经过任何第三方。

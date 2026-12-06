@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CC Flash · 六张方向缩略图</title>
+<style>
+:root{--ink:#1d2420;--paper:#f3f1ea;--muted:#8d9288;--orange:#d96a49;--amber:#f2b441;--graphite:#0e1211;--tomato:#e14a34;--cobalt:#2f5bd3;--mustard:#e7b63a;}
+*{box-sizing:border-box}
+body{margin:0;background:#e9e7df;color:var(--ink);font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.board{width:1500px;margin:0 auto;padding:46px 54px 54px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;border-bottom:1px solid rgba(20,30,25,.18);padding-bottom:18px;margin-bottom:26px}
+.head .eyebrow{font:10px/1 "SF Mono",Menlo,monospace;letter-spacing:.18em;color:#777d72;text-transform:uppercase}
+.head h1{margin:10px 0 0;font-size:42px;letter-spacing:-.05em;font-weight:700}
+.head p{margin:0 0 4px;max-width:330px;font-size:13px;line-height:1.7;color:#666d63}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.thumb{position:relative;height:300px;border:1px solid rgba(20,30,25,.15);overflow:hidden;background:#faf9f5;padding:22px;display:flex;flex-direction:column;justify-content:space-between}
+.thumb .no{position:absolute;top:16px;right:18px;font:10px/1 "SF Mono",Menlo,monospace;letter-spacing:.12em;color:#888e84}
+.thumb h2{margin:0;font-size:25px;letter-spacing:-.045em;font-weight:700}
+.thumb .desc{margin:5px 0 0;font-size:11.5px;line-height:1.55;color:#7d8279;max-width:220px}
+.mini{position:absolute;right:24px;bottom:20px;width:190px;height:232px;border-radius:24px;border:5px solid #111;background:#fff;box-shadow:0 12px 28px rgba(20,20,15,.16);overflow:hidden}
+.mini .bar{height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;font:7px/1 "SF Mono",Menlo,monospace;letter-spacing:.03em;border-bottom:1px solid rgba(0,0,0,.08)}
+.mini .body{padding:12px 12px}
+.mini .kicker{font:7px/1 "SF Mono",Menlo,monospace;letter-spacing:.12em;color:#8d9288;text-transform:uppercase}
+.mini .title{font-size:15px;font-weight:700;margin:5px 0 8px;letter-spacing:-.04em}
+.mini .row{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid rgba(20,30,25,.1);font-size:8px;color:#555}
+.mini .row b{font-weight:600;color:#202620}
+.mini .dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#43b77a;margin-right:4px}
+.thumb.dark{background:var(--graphite);color:#e8e4d9;border-color:#252b27}
+.thumb.dark .desc{color:#8c958a}
+.thumb.dark .no{color:#7d877d}
+.thumb.dark .mini{background:#111614;border-color:#050706;box-shadow:0 14px 32px rgba(0,0,0,.5)}
+.thumb.dark .mini .bar{border-color:#2a312c;color:#aeb8aa}
+.thumb.dark .mini .row{border-color:#2a312c;color:#aeb8aa}
+.thumb.dark .mini .row b,.thumb.dark .mini .title{color:#f2efe4}
+.thumb.dark .kicker{color:#8fa097}
+.orb{position:absolute;right:62px;bottom:58px;width:132px;height:132px;border-radius:50%;border:1px solid rgba(217,106,73,.4);display:grid;place-items:center}
+.orb:before,.orb:after{content:"";position:absolute;border-radius:50%;border:1px solid rgba(217,106,73,.25)}
+.orb:before{inset:22px} .orb:after{inset:44px}
+.orb i{width:9px;height:9px;border-radius:50%;background:var(--orange);box-shadow:0 0 0 5px rgba(217,106,73,.12)}
+.thumb.dark .orb{border-color:rgba(242,180,65,.45)} .thumb.dark .orb i{background:var(--amber);box-shadow:0 0 0 5px rgba(242,180,65,.12)}
+.thumb.paper{background:#f4f1e8} .thumb.paper .mini{background:#fbfaf6;border-color:#1b1c19}
+.thumb.ink{background:#17191a;color:#f2eee2;border-color:#2e3032} .thumb.ink .desc{color:#aaa99f} .thumb.ink .no{color:#99978c} .thumb.ink .mini{background:#202324;border-color:#060707;box-shadow:0 14px 32px rgba(0,0,0,.45)} .thumb.ink .mini .bar{border-color:#343737;color:#bbb8aa} .thumb.ink .mini .row{border-color:#343737;color:#bbb8aa} .thumb.ink .mini .row b,.thumb.ink .mini .title{color:#f2eee2} .thumb.ink .kicker{color:#99978c}
+.bigtype{position:absolute;left:24px;bottom:18px;font:900 150px/.75 "PingFang SC",sans-serif;letter-spacing:-.12em;color:transparent;background:repeating-linear-gradient(0deg,var(--tomato) 0 7px,var(--cobalt) 7px 14px);-webkit-background-clip:text;background-clip:text;opacity:.95}
+.bigtype.ghost{left:30px;bottom:22px;background-image:repeating-linear-gradient(0deg,#f2eee2 0 7px,#e14a34 7px 14px);opacity:.9}
+.thumb[data-thumb="1"] .orb{left:28px;right:auto;bottom:34px;width:104px;height:104px}
+.thumb[data-thumb="1"] .orb:before{inset:18px}.thumb[data-thumb="1"] .orb:after{inset:36px}
+.thumb[data-thumb="4"] .desc{max-width:170px}
+.tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px} .tag{font:9px/1 "SF Mono",Menlo,monospace;letter-spacing:.05em;padding:5px 7px;border:1px solid rgba(20,30,25,.18);border-radius:999px;color:#6c7369}
+.thumb.dark .tag{border-color:#39423a;color:#aeb8aa} .thumb.ink .tag{border-color:#444749;color:#bbb8aa}
+.mascot{width:42px;height:42px;border-radius:12px;object-fit:cover;box-shadow:0 3px 10px rgba(0,0,0,.18)}
+@media (max-width:900px){.board{width:auto;padding:24px}.grid{grid-template-columns:1fr}.head{display:block}}
+</style>
+</head>
+<body>
+<div class="board">
+  <header class="head">
+    <div><div class="eyebrow">CC Flash / App prototype / 2026-11-20</div><h1>六张方向缩略图</h1></div>
+    <p>同一套真实设备、消息与文件。先看六种气质，再挑三张做完整版；现在不急着定颜色。</p>
+  </header>
+  <div class="grid">
+    <section class="thumb" data-thumb="1">
+      <span class="no">01 / BEST · QUIET</span><div><h2>白瓷</h2><p class="desc">像一件放在窗边的白色小家电。轨道、留白、一个柿子橙点。</p></div>
+      <div class="orb"><i></i></div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>●●●</span></div><div class="body"><div class="kicker">NEARBY / 03</div><div class="title">周边设备</div><div class="row"><span><i class="dot"></i>Mac-7804</span><b>这是你</b></div><div class="row"><span><i class="dot"></i>Pixel 8 Pro</span><b>在线</b></div><div class="row"><span><i class="dot" style="background:#c8a15b"></i>Mac-6412</span><b>3 分钟前</b></div></div></div>
+    </section>
+    <section class="thumb dark" data-thumb="2">
+      <span class="no">02 / BEST · INSTRUMENT</span><div><h2>信号台</h2><p class="desc">把 UDP 发现做成一块调台表：琥珀是现在，黑色是背景。</p></div>
+      <div class="orb"><i></i></div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>UDP 53318</span></div><div class="body"><div class="kicker">SIGNAL / LOCKED</div><div class="title">3 台设备</div><div class="row"><span>Pixel 8 Pro</span><b>−42 dBm</b></div><div class="row"><span>Mac-6412</span><b>−58 dBm</b></div><div class="row"><span>Mac-7804</span><b>SELF</b></div></div></div>
+    </section>
+    <section class="thumb" data-thumb="3">
+      <span class="no">03 / REAL REF · THINGS 3</span><div><h2>原生清单</h2><p class="desc">像 Things 3 一样把「发送到设备」做成勾选任务。</p></div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>实时</span></div><div class="body"><div class="kicker">TODAY / 3</div><div class="title">发送</div><div class="row"><span><i class="dot"></i>Pixel 8 Pro</span><b>在线</b></div><div class="row"><span><i class="dot"></i>Mac-6412</span><b>发送中</b></div><div class="row"><span>共享文件</span><b>4</b></div><div class="row"><span>传输历史</span><b>12</b></div></div></div>
+    </section>
+    <section class="thumb dark" data-thumb="4">
+      <span class="no">04 / REAL REF · HALIDE</span><div><h2>专业终端</h2><p class="desc">一个黄色焦点，一条刻度尺，一个快门式发送键。</p></div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>ISO · 100</span></div><div class="body"><div class="kicker">TARGET / LOCKED</div><div class="title" style="font:600 38px/1 'SF Mono',monospace;color:#f2b441">03</div><div class="row"><span>Pixel 8 Pro</span><b>192.168.1.8</b></div><div class="row"><span>SIGNAL</span><b>▮▮▮▮▯</b></div><div class="row"><span>SEND</span><b>●</b></div></div></div>
+    </section>
+    <section class="thumb paper" data-thumb="5">
+      <span class="no">05 / WHEEL · PAPER</span><div><h2>错位纸</h2><p class="desc">原生列表 + 服部一成的条纹巨字。只在一个地方放肆。</p></div>
+      <div class="bigtype">传</div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>Mac-7804</span></div><div class="body"><div class="kicker">NEARBY / 03</div><div class="title">发送</div><div class="row"><span>Pixel 8 Pro</span><b>在线</b></div><div class="row"><span>Mac-6412</span><b>3 分钟前</b></div><div class="row"><span>共享文件</span><b>4</b></div></div></div>
+    </section>
+    <section class="thumb ink" data-thumb="6">
+      <span class="no">06 / WHEEL · INK</span><div><h2>错位墨</h2><p class="desc">同一套错位结构，换成夜间墨面；巨字是米白与番茄红。</p></div>
+      <div class="bigtype ghost">传</div>
+      <div class="mini"><div class="bar"><span>9:41</span><span>Mac-7804</span></div><div class="body"><div class="kicker">NEARBY / 03</div><div class="title">发送</div><div class="row"><span>Pixel 8 Pro</span><b>在线</b></div><div class="row"><span>Mac-6412</span><b>3 分钟前</b></div><div class="row"><span>共享文件</span><b>4</b></div></div></div>
+    </section>
+  </div>
+</div>
+</body>
+</html>

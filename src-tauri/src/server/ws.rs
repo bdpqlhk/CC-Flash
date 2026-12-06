@@ -82,18 +82,22 @@ pub(crate) enum PeerSlotKind {
     /// 断点查询/上传状态/取消: 全局闸(8)之外再按来源限 2,
     /// 否则单设备并发占满全局闸时其他设备的查询全部 429。
     Meta,
+    /// 语音识别代理: 每连接 = 一个讯飞计费会话, 按来源限 2(桌面+1 移动)。
+    Voice,
 }
 pub(crate) fn peer_slots(kind: PeerSlotKind) -> &'static Mutex<HashMap<std::net::IpAddr, usize>> {
     static UP: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static DOWN: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static WS: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static FILES: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
+    static VOICE: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static META: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     match kind {
         PeerSlotKind::Upload => UP.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Download => DOWN.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Ws => WS.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Files => FILES.get_or_init(|| Mutex::new(HashMap::new())),
+        PeerSlotKind::Voice => VOICE.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Meta => META.get_or_init(|| Mutex::new(HashMap::new())),
     }
 }
@@ -169,7 +173,6 @@ pub(crate) fn running_slot() -> &'static Mutex<Option<ServerHandle>> {
     RUNNING.get_or_init(|| Mutex::new(None))
 }
 
-pub(crate) static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 /// 本次服务实际监听在局域网地址(而非仅 127.0.0.1)。与偏好 open_lan() 不同:
 /// 用户拨动开关后要重启服务才生效, 二维码/分享/广播必须看"实际"而不是"意图"。
 pub(crate) static LAN_ACTIVE: AtomicBool = AtomicBool::new(false);

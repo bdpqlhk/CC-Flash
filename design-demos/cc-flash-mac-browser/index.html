@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CC Flash · Mac + Browser Prototypes</title>
+<style>
+  :root{--bg:#0b0d0a;--panel:#12160f;--line:rgba(255,255,255,.1);--text:#eef1e8;--muted:#98a293;--dim:#7e8979;--amber:#f2b441;--mono:"SF Mono",Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(900px 480px at 15% -10%,rgba(242,180,65,.05),transparent 60%),#0b0d0a;color:var(--text);font-family:var(--sans)}
+  .wrap{max-width:1540px;margin:0 auto;padding:38px 34px 60px}
+  .head{display:flex;align-items:flex-end;justify-content:space-between;gap:28px;border-bottom:1px solid var(--line);padding-bottom:22px}
+  .brand{display:flex;align-items:center;gap:11px;margin-bottom:12px}
+  .brand img{width:30px;height:30px;border-radius:8px}
+  .brand b{font-size:13px}.brand span{font:10px/1 var(--mono);letter-spacing:.12em;color:var(--dim);padding-left:12px;border-left:1px solid var(--line)}
+  h1{font-size:clamp(30px,3.2vw,48px);line-height:1.02;letter-spacing:-.045em;margin:0;font-weight:800;text-wrap:balance}
+  .head p{max-width:460px;margin:0;color:var(--muted);font-size:13px;line-height:1.8;text-align:right}
+  .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:24px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+  .shot{aspect-ratio:16/11;background:#080a07;overflow:hidden;border-bottom:1px solid var(--line);position:relative}
+  .shot img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block;transition:transform .4s ease}
+  .card:hover .shot img{transform:scale(1.015)}
+  .shot .tag{position:absolute;left:12px;top:12px;background:rgba(11,13,10,.8);border:1px solid rgba(242,180,65,.35);color:var(--amber);font:9px/1 var(--mono);letter-spacing:.1em;padding:6px 8px;border-radius:6px;backdrop-filter:blur(6px)}
+  .body{padding:16px 16px 15px;display:flex;flex-direction:column;gap:9px;flex:1}
+  .kicker{font:9px/1 var(--mono);letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+  .body h2{font-size:19px;line-height:1.1;margin:0;letter-spacing:-.02em}
+  .body p{margin:0;color:var(--muted);font-size:11.5px;line-height:1.75}
+  .meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+  .meta span{font:8.5px/1 var(--mono);color:#c7d0c0;border:1px solid var(--line);padding:4px 6px;border-radius:4px}
+  .open{margin-top:auto;display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:12px;gap:10px}
+  .open a{color:var(--amber);font-size:11px;font-weight:700;text-decoration:none}
+  .open a:hover{text-decoration:underline;text-underline-offset:3px}
+  .open small{font:8.5px/1 var(--mono);color:var(--dim)}
+  .foot{display:flex;justify-content:space-between;gap:20px;border-top:1px solid var(--line);margin-top:26px;padding-top:16px;color:var(--dim);font:9px/1.7 var(--mono)}
+  .foot a{color:var(--muted);text-decoration:none}.foot a:hover{color:var(--amber)}
+  @media(max-width:1100px){.grid{grid-template-columns:1fr 1fr}.head{display:block}.head p{text-align:left;margin-top:12px}}
+  @media(max-width:680px){.grid{grid-template-columns:1fr}.wrap{padding:24px 18px 40px}.foot{display:block}.foot span{display:block;margin-bottom:6px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <div class="brand"><img src="assets/logo.png" alt=""><b>CC Flash</b><span>MAC + BROWSER / THREE DIRECTIONS</span></div>
+      <h1>三个方向，<br>同一件产品。</h1>
+    </div>
+    <p>01 信号台 / 02 传输账本 / 06 街招广播。每个原型都含 Mac 桌面壳与浏览器两个可切换界面；03 / 04 / 05 作为备选保留在候选总览里。</p>
+  </header>
+  <main class="grid">
+    <article class="card">
+      <div class="shot"><span class="tag">01 / 03 · SIGNAL DESK</span><img src="shots/dir-1-mac.png" alt="01 Signal Desk Mac"></div>
+      <div class="body">
+        <div class="kicker">最佳设计师 / 仪器</div>
+        <h2>Signal Desk</h2>
+        <p>把局域网传输当成一台桌面仪器：石墨黑、琥珀雷达、刻度与指示灯。雷达是唯一发光元素，其他都用亮度和发丝线分层。</p>
+        <div class="meta"><span>三栏：导航 / 设备 / 聊天 / 抽屉</span><span>雷达 + 直发</span><span>Mac + 浏览器</span></div>
+        <div class="open"><a href="dir-1.html">打开原型 →</a><small>1440 × 900</small></div>
+      </div>
+    </article>
+    <article class="card">
+      <div class="shot"><span class="tag">02 / 03 · TRANSFER LEDGER</span><img src="shots/dir-2-mac.png" alt="02 Transfer Ledger Mac"></div>
+      <div class="body">
+        <div class="kicker">最佳设计师 / 瑞士蓝图</div>
+        <h2>Transfer Ledger</h2>
+        <p>把文件交接做成一张技术账本：8px 网格、细线、钴蓝与安全橙，左侧本机地址、中间文件账本、右侧设备拓扑与对话。</p>
+        <div class="meta"><span>账本 + 拓扑</span><span>浏览器索引墙</span><span>Mac + 浏览器</span></div>
+        <div class="open"><a href="dir-2.html">打开原型 →</a><small>1440 × 900</small></div>
+      </div>
+    </article>
+    <article class="card">
+      <div class="shot"><span class="tag">06 / 03 · STREET BROADCAST</span><img src="shots/dir-3-mac.png" alt="06 Street Broadcast Mac"></div>
+      <div class="body">
+        <div class="kicker">秒数轮盘 / 香港街招</div>
+        <h2>Street Broadcast</h2>
+        <p>每台设备是街上一间铺，文件是票据：奶油纸、深红、霓虹绿、硬阴影与层叠招牌；宋体大标题把「传 file」做成街招。</p>
+        <div class="meta"><span>海报栏 + 公告板 + 索引</span><span>招牌/票据</span><span>Mac + 浏览器</span></div>
+        <div class="open"><a href="dir-3.html">打开原型 →</a><small>1440 × 900</small></div>
+      </div>
+    </article>
+  </main>
+  <footer class="foot">
+    <span>CC FLASH / PROTOTYPE DIRECTIONS / 2026-11-21</span>
+    <span><a href="thumbs.html">六张候选总览 →</a>　·　<a href="product-facts.md">产品事实</a>　·　<a href="brand-spec.md">品牌资产</a>　·　<a href="polish-log.md">打磨记录</a></span>
+  </footer>
+</div>
+</body>
+</html>
