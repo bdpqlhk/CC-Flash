@@ -162,10 +162,9 @@ pub(crate) fn discovery_id() -> &'static str {
         fill_random(&mut b);
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
         if let Some(p) = &file {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(p, &id);
+            // 原子写(内部自带 create_dir_all): 半截文件会让重启后读到非 16hex 而重新生成
+            // id, 对端 TOFU 绑定/收藏对不上号, 设备列表出现"同一台设备两个条目"
+            let _ = crate::server::commands::write_secret_atomic(p, id.as_bytes());
         }
         id
     })
@@ -3222,17 +3221,19 @@ pub(crate) async fn log_middleware(
                     return next.run(req).await;
                 }
             }
-            // 无效票据 = 正在猜码: 按来源 IP 限流, 给 48bit 票据再加一层探测成本
-            if query.split('&').any(|kv| kv.starts_with("ticket="))
-                && access_pin()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-                && !ticket_admit(peer)
-            {
+            // 无效/已消费票据(取票失败): 无论 pin 开关都按探测限流并 401 —— 关闭访问
+            // 令牌时「一次性/下载即焚」语义同样成立(此前 pin-off 可无限重放)。
+            // 可复用的 Range 续传已在上方分支放行, 走到这里的一律拒绝。
+            if query.split('&').any(|kv| kv.starts_with("ticket=")) {
+                if !ticket_admit(peer) {
+                    return err(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "分享链接尝试过于频繁，请稍后再试",
+                    );
+                }
                 return err(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "分享链接尝试过于频繁，请稍后再试",
+                    StatusCode::UNAUTHORIZED,
+                    "分享链接已失效或已消费，请重新获取分享链接",
                 );
             }
         }

@@ -59,8 +59,6 @@ async function renderBrandedQr(lib, text, size = 440) {
 // 失联提示图: 构建期内联为 base64, 服务停止后无需再发请求。
 // 用 JPEG(59KB)而非 PNG(133KB): 该图无透明像素, 内联后直接减轻 JS/二进制体积。
 import noSignalImg from "./assets/no-signal.webp";
-// 用户提供的设备入口图标（按原图去白底，保留原像素与配色）
-import deviceWheelIcon from "./assets/device-wheel.png";
 // 可调参数集中管理(轮询/阈值/路径/文案等)
 import {
   API, BLOB_REVOKE_MS, CONTROL_RETRY_MS,
@@ -104,7 +102,8 @@ import { useSeenWatermark } from "./app/useSeenWatermark.js";
 import { useXfyunVoice } from "./app/useXfyunVoice.js";
 import { useChat } from "./app/useChat.js";
 import { useFiles } from "./app/useFiles.js";
-import { isImageFileName, decodeQrFromBlob } from "./app/qrDecode.js";
+import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas } from "./app/qrDecode.js";
+import { recognizeCanvas } from "./app/ocr.js";
 import { defineLayer, createLayerRegistry } from "./app/layers.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
@@ -634,6 +633,11 @@ const {
   isNarrowOf: () => isNarrow,
   fileSheetOpen, plusOpen, moreOpen, mobileFileSelect, fileDot, deviceInlineOpen,
   markChatSeen: (...a) => markChatSeen(...a), scrollChats, autoGrowInput, prefetchPageTickets, diagTick,
+  // 听写进行中切视图/切标签 → 停麦克风(视图路由钩子回调)
+  onLeaveComposer: () => {
+    try { if (voiceListening.value) xfyunVoice.stop(); } catch (e) { diagTick("app:catch", e); }
+    try { if (voiceRec) voiceRec.stop(); } catch (e) { diagTick("app:catch", e); }
+  },
 });
 
 const nickOpen = ref(false);          // 昵称设置弹框
@@ -1821,16 +1825,26 @@ const fileQrData = ref("");   // 命中的二维码内容; "" = 非图片/未命
    双路径自动择路: 安全上下文(HTTPS/localhost)用后摄实时取景流;
    局域网 http 下摄像头 API 不存在(Secure-Context-only), 无感降级为
    「调系统相机拍照 → jsQR 解码」—— 读本地文件不受安全上下文限制,
-   Android/iOS Safari 全可用(capture=environment 直调后摄, 相册选图为附赠能力)。 */
+   Android Chrome 的 capture=environment 直调后摄; iOS Safari 忽略该属性(给拍照/相册
+   选择器, 功能可达但多一步)。相册选图是附赠能力: 截图里的二维码同样可识别。 */
 const qrScanOpen = ref(false);
 let qrScanStream = null;
 let qrScanRaf = 0;
 
+let qrScanOpening = false;   // 重入守卫的同步位: qrScanOpen/qrScanStream 都在 getUserMedia await 之后才置位
 async function openQrScanner() {
-  if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
-    await openLiveQrScanner();
-  } else {
-    pickQrPhoto();
+  // 双击落在 await 窗口内时上述两个变量尚未变化, 必须靠同步 opening 位拦住,
+  // 否则先到的 MediaStream 被覆盖成孤儿(摄像头常亮不灭)
+  if (qrScanOpening || qrScanOpen.value || qrScanStream) return;
+  qrScanOpening = true;
+  try {
+    if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
+      await openLiveQrScanner();
+    } else {
+      pickQrPhoto();
+    }
+  } finally {
+    qrScanOpening = false;
   }
 }
 
@@ -1842,7 +1856,9 @@ async function openLiveQrScanner() {
   } catch (e) {
     diagTick?.("app:qr-scan-open", e);
     const n = e && e.name;
-    if (n === "NotAllowedError") showToast("摄像头权限被拒绝：点浏览器地址栏锁图标 → 站点设置 → 允许摄像头后重试", "error", { ms: 4000 });
+    if (n === "NotAllowedError") showToast(/iPhone|iPad|iOS/i.test(navigator.userAgent)
+      ? "摄像头权限被拒绝：刷新页面重新授权，或 设置 → Safari → 相机 → 允许后重试"
+      : "摄像头权限被拒绝：点浏览器地址栏锁图标 → 站点设置 → 允许摄像头后重试", "error", { ms: 4000 });
     else if (n === "NotFoundError" || n === "OverconstrainedError") showToast("未找到可用摄像头", "error");
     else if (n === "NotReadableError") showToast("摄像头被其他应用占用，关闭后重试", "error");
     else showToast("无法打开摄像头：" + (n || "未知错误"), "error");
@@ -1888,8 +1904,9 @@ function stopQrScanner() {
   qrScanStream = null;
 }
 
-/* 拍照识别降级: 系统相机拍一张(capture=environment)或相册选一张 → decodeQrFromBlob
-   解码 → 填入输入框。取消选择静默返回; 解码失败提示重拍(对准码面/避免反光)。 */
+/* 拍照识别: 系统相机拍一张(capture=environment)或相册选一张 →
+   先二维码(jsQR 多尺度+双极性), 未命中再 OCR(tesseract 中英, 按需加载) → 填入输入框。
+   取消选择静默返回; 两路都失败提示重拍。原图先等比缩到 1600, 识别耗时与像素线性相关。 */
 function pickQrPhoto() {
   const input = document.createElement("input");
   input.type = "file";
@@ -1902,13 +1919,43 @@ function pickQrPhoto() {
     input.remove();
     if (!file) return;   // 用户取消拍照/选图
     try {
-      const text = await decodeQrFromBlob(file);
-      if (!text) { showToast("未识别到二维码，请对准码面重拍（避免反光/模糊）", "error", { ms: 4000 }); return; }
-      chatInput.value = text.slice(0, cfg.value.msgMax);
-      showToast("二维码内容已填入", "success");
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        const u = URL.createObjectURL(file);
+        im.onload = () => { URL.revokeObjectURL(u); resolve(im); };   // 解码完成即回收, 成功路径不再泄漏
+        im.onerror = () => { URL.revokeObjectURL(u); reject(new Error("image load failed")); };
+        im.src = u;
+      });
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight, 1));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const cv = document.createElement("canvas");
+      cv.width = w;
+      cv.height = h;
+      cv.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
+      const qrText = await decodeQrFromCanvas(cv);
+      if (qrText) {
+        chatInput.value = qrText.slice(0, cfg.value.msgMax);
+        showToast("二维码内容已填入", "success");
+        return;
+      }
+      showToast("二维码未识别，正在尝试文字识别(OCR)…", "success", { ms: 4000 });
+      // decodeQrFromCanvas 已把 cv 缩到 ≤900 供 jsQR; OCR 用原 1600 缩放尺寸重画一张,
+      // 精度不被 QR 阶段的缩图拖低(终审 P3)
+      const ocrCv = document.createElement("canvas");
+      ocrCv.width = w;
+      ocrCv.height = h;
+      ocrCv.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
+      const text = await recognizeCanvas(ocrCv);
+      if (text) {
+        chatInput.value = text.slice(0, cfg.value.msgMax);
+        showToast("文字已识别填入", "success");
+      } else {
+        showToast("未识别到二维码或文字，请对准后重拍（避免反光/模糊）", "error", { ms: 4000 });
+      }
     } catch (e) {
       diagTick?.("app:qr-pick", e);
-      showToast("图片读取失败，请重试", "error");
+      showToast("图片读取失败，请重试（HEIC 等格式浏览器可能无法解码，可转 JPEG 后再试）", "error", { ms: 4000 });
     }
   });
   input.click();
@@ -2744,6 +2791,12 @@ function folderPickBlocked() {
     showToast("Android App 暂不支持选择文件夹，请多选文件", "error");
     return true;
   }
+  // Android 手机浏览器(非壳): Chrome for Android 同样不支持 webkitdirectory,
+  // 属性被忽略后变成普通多选 → 目录层级静默丢失(2026-12-07 审查 P2)
+  if (!isDesktop && !mobileShell && /Android/.test(navigator.userAgent)) {
+    showToast("手机浏览器不支持选择文件夹，请多选文件", "error");
+    return true;
+  }
   return false;
 }
 function pickDir() {
@@ -2890,7 +2943,7 @@ async function acquireDrop(data, pin) {
 /* 上传名: 文件夹拖入/选择时为相对路径(如 目录/子目录/文件名), 普通文件为原名 */
 function uploadRelName(file) { return file.webkitRelativePath || file.name; }
 /* ---------- 屏幕常亮/唤醒锁: composable useWakeLock 集中管理 ---------- */
-const { updateWakeLock } = useWakeLock({ uploads, diagTick });
+const { updateWakeLock, disposeKeepAlive } = useWakeLock({ uploads, diagTick });
 /* 时间线卡片上限: 成功/失败/取消都走同一裁剪, 否则"一次选几百个文件且全部
    失败"会一直保留 File 句柄与 XHR, 移动端 WebView 内存持续增长。 */
 function trimUploads() {
@@ -3150,7 +3203,13 @@ watch(thumbNames, (names) => {
   for (const k of Object.keys(thumbSrcs.value)) {
     if (!keep.has(k)) { pruned = pruned || { ...thumbSrcs.value }; delete pruned[k]; }
   }
-  if (pruned) thumbSrcs.value = pruned;
+  if (pruned) {
+    thumbSrcs.value = pruned;
+    // 同步裁掉滚出列表项的重试簿记: 必须遍历旧键集合按 keep 过滤 ——
+    // 遍历 pruned(保留项)是反方向, 无界增长的键一个都清不掉(终审 P2)
+    for (const k of Object.keys(thumbRetryAt)) if (!keep.has(k)) delete thumbRetryAt[k];
+    for (const k of Object.keys(thumbRetryCount)) if (!keep.has(k)) delete thumbRetryCount[k];
+  }
   for (const n of names) loadThumb(n);
 }, { immediate: true });
 watch([pinEnabled, accessPin, pinCode], () => {
@@ -3404,15 +3463,24 @@ const xfyunVoice = useXfyunVoice({
 });
 let xfyunChecked = false;
 let xfyunOk = false;
+// 麦克风权限被拒后的补救路径按平台分流(macOS 文案对 Android/Windows 用户无效)
+function micDeniedHint() {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return "麦克风权限被拒绝：设置 → 应用 → CC Flash → 权限 → 麦克风，允许后重试";
+  if (/Windows/i.test(ua)) return "麦克风权限被拒绝：设置 → 隐私和安全性 → 麦克风，允许后重试";
+  return "麦克风权限被拒绝：系统设置 → 隐私与安全性 → 麦克风，允许后重试";
+}
 async function toggleVoiceInput() {
-  if (!xfyunChecked) { xfyunChecked = true; xfyunOk = await xfyunVoice.available(); }
+  // 仅缓存"已配置": false(服务未就绪/断网)不缓存, 本会话恢复后下次点击重新探测 ——
+  // available() 底层"网络失败不缓存"的语义不应在调用层被打断(2026-12-07 审查 P2)
+  if (!xfyunChecked) { xfyunOk = await xfyunVoice.available(); if (xfyunOk) xfyunChecked = true; }
   if (xfyunOk) {
     if (voiceListening.value) { xfyunVoice.stop(); return; }
     xfyunVoice.start({
       onText: () => autoGrowInput(),
       onFinished: (reason) => {
         if (reason === "error") showToast("语音识别服务出错，请改用键盘输入", "error");
-        else if (reason === "mic_denied") showToast("麦克风权限被拒绝：请在 系统设置→隐私与安全性→麦克风 中允许后重试", "error");
+        else if (reason === "mic_denied") showToast(micDeniedHint(), "error");
         else if (reason === "insecure") showToast("当前页面为非安全上下文(HTTP)，浏览器不提供麦克风；请改用键盘输入或使用桌面/手机 App", "error");
         autoGrowInput();
       },
@@ -4305,7 +4373,7 @@ const { clipSyncEnabled, setClipSyncEnabled, toggleClipSync, sharedClip, clearSh
   diagTick, showToast, apiFetch, apiBase, serviceDown,
   // sessionEpoch 是会自增的裸 let, 必须传 getter, composable 闭包才能读到最新代际
   // sessionEpoch/curNick 定义在本行之后(裸 let / const), 必须传 getter 避免 TDZ
-  sessionEpoch: () => sessionEpoch, curNick: () => curNick, running, isDesktop, isQrPetWindow, tauriInvoke,
+  sessionEpoch: () => sessionEpoch, curNickOf: () => curNick, running, isDesktop, isQrPetWindow, tauriInvoke,
 });
 
 /* ---------- 手动发送: composable useManualSend 集中管理 ---------- */
@@ -4685,6 +4753,8 @@ function openExternal(url, silent = false) {
     return;
   }
   if (!isRealDesktop) {
+    // 微信内置浏览器对 window.open 静默拦截, 当前页跳转是唯一可靠出口
+    if (isWeChat) { location.href = url; return; }
     window.open(url, "_blank", "noopener,noreferrer");
     return;
   }
@@ -5380,6 +5450,7 @@ onMounted(() => {
 onUnmounted(() => {
   setupDisposed = true;
   for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
+  disposeKeepAlive();   // iOS 保活 2px 视频节点与轨道随卸载移除(审查 P3)
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
   // onMounted 注册的右键/收起/滚动/尺寸监听必须成对移除, 否则热重载会叠加
@@ -5837,13 +5908,13 @@ async function refreshStatus() {
                       :title="deviceInlineOpen ? '收起周边设备' : '展开周边设备'"
                       :aria-expanded="deviceInlineOpen ? 'true' : 'false'"
                       @click.stop="toggleDeviceInline">
-                <img class="tx-dev-ico tx-dev-img" :src="deviceWheelIcon" alt="" aria-hidden="true" />
+                <svg class="tx-dev-ico tx-dev-img" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12c0-5 3-9 9-9-1 5-4 9-9 9Z"/><path d="M12 12c5 0 9 3 9 9-5-1-9-4-9-9Z"/><path d="M12 12c0 5-3 9-9 9 1-5 4-9 9-9Z"/><path d="M12 12c-5 0-9-3-9-9 5 1 9 4 9 9Z"/></svg>
                 <span>设备</span>
                 <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
               </button>
               <div v-if="isRealDesktop" class="tx-room-brief">
                 <button v-if="canTargetDevices && deviceRailCollapsed" class="tx-rail-open" title="展开周边设备" @click="toggleDeviceRail">
-                  <img class="tx-dev-ico tx-dev-img" :src="deviceWheelIcon" alt="" aria-hidden="true" />
+                  <svg class="tx-dev-ico tx-dev-img" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12c0-5 3-9 9-9-1 5-4 9-9 9Z"/><path d="M12 12c5 0 9 3 9 9-5-1-9-4-9-9Z"/><path d="M12 12c0 5-3 9-9 9 1-5 4-9 9-9Z"/><path d="M12 12c-5 0-9-3-9-9 5 1 9 4 9 9Z"/></svg>
                   设备
                   <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
                 </button>
@@ -6129,9 +6200,9 @@ async function refreshStatus() {
                           @mousedown.prevent @click.stop="toggleVoiceInput">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
                   </button>
-                  <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="扫码：识别二维码内容" aria-label="扫码"
+                  <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="拍照识别：二维码 / 文字(OCR)" aria-label="拍照识别二维码或文字"
                           @mousedown.prevent @click.stop="openQrScanner">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7.5 8.5h9M12 8.5V16"/></svg>
                   </button>
                 </span>
               </div>

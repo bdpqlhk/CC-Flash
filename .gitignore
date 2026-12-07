@@ -139,6 +139,8 @@ __pycache__/
 *.tmp
 *.temp
 *.gz
+# 例外: OCR 语言包(扫码入口 OCR 按需加载, 全本地离线可用)
+!public/tessdata/*.traineddata.gz
 *.tgz
 *.tar
 *.7z

@@ -54,7 +54,7 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
 
       - name: 前端纯函数单测
-        run: node --test src/*.test.js
+        run: node --test src/*.test.js scripts/*.test.mjs && python3 scripts/test_release_history.py
       - name: 文档一致性校验(版本/下线特性/历史数字)
         run: bash scripts/check-docs.sh
 
@@ -121,8 +121,8 @@ jobs:
             SDKMANAGER=$(command -v sdkmanager || true)
             [ -n "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
             [ -x "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.0.12077973" >/dev/null
-            NDK_ROOT="$SDK_ROOT/ndk/27.0.12077973"
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" >/dev/null
+            NDK_ROOT="$SDK_ROOT/ndk/27.2.12479018"
           fi
           TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"

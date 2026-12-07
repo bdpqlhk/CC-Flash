@@ -7,6 +7,17 @@
 
 ## 最近版本
 
+### 2026-12-07 晚 · v1.3.2.3 重发补丁（全量六遍深查修复批）
+
+- 🛡 **六遍全量深查**（服务端安全 / 前端竞态 / 平台差异 / 发版链路 4 路专项 + 新增代码对抗 + 交叉复核），修复 **P0×2 / P1×3 / P2×12 / P3×16**。
+- **P0×2**：① OCR 资产 URL 拼接把协议双斜杠折叠（OCR 全废，自审抓出）；② 剪贴板同步上行注入键名错位，TypeError 被吞导致方向整体失效且开关提示误导。
+- **P1×3**：① 官网桌面下载文件名三段版本指向新 tag → 404，同步正则泛化 + 文件名断言进 check-docs/deploy-site 双门禁；② release.sh 版本正则硬编码 v1.3.2（发 v1.3.3+ 静默失效）→ 泛化 + 发布日期随版本同步；③ FORCE 重发「删旧 tag→推新 tag」窗口竞态致 CI 门禁假红（v1.3.2.3 重发实测）→ 根治：两脚本调序为「先 tag 后 main」+ check-docs 强制重拉 tags 重试。
+- **P2×12**：语音代理 bounded channel + 讯飞连接 30s 超时（OOM 面）+ 音频帧 try_send 背压分级；扫码重入门禁（摄像头孤儿流）；聊天/文件 401 退避+短路；讯飞可用性缓存口径；OCR worker 失败重建；useToasts 第三参口径归一；Android 手机浏览器文件夹上传拦截；麦克风文案分平台；微信内置浏览器反馈跳转；壳 CSP 补 worker-src/wasm-unsafe-eval；release.sh 找 run 按 workflow 过滤；EXIT trap 恢复文档文件。
+- **P3×16**：release-notes 版本子串错配、index.lock 残留、监控超时误报、FORCE 恢复指引、CI NDK 版本对齐 27.2、scripts 15 个测试用例入 CI、语言包逐包解包、discovery-id 原子写、昵称占位符消毒（含历史条目）、讯飞错误脱敏、凭证读取 spawn_blocking、iOS capture/权限文案分流、HEIC 提示、capabilities 注释口径、blob URL 泄漏、符号链接锁键 canonical。
+- ✅ 门禁：cargo clippy `-D warnings` **0** / cargo test **104** / node --test **101**（含 scripts 15 项首次入 CI）/ check-docs ✓ / 官网文件名断言 ✓；真机待验：iOS 扫码双路、Android 壳返回键、iOS 壳语音。
+
+## 最近版本
+
 ### 2026-12-07 v1.3.2.3（下载体验与交互优化 + 依赖安全修复）
 
 - 🏷 **README 下载区重做**：下载量徽章（Shields.io，置顶）+ 版本/许可证/平台徽章；分平台下载表（dmg×2 / exe / APK 实际文件名）；macOS 一键安装脚本（自动识别芯片架构，经 `releases/latest` 重定向解析最新 tag，不依赖 api.github.com 免限流，发新版本零维护）。

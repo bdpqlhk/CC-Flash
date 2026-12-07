@@ -23,6 +23,7 @@ export function useXfyunVoice({
   let configuredCache = null;   // null=未知(网络失败不缓存, 允许下次点击重试); true/false=确定
   let starting = false;         // CLICK→onopen 窗口期互斥(双击防重)
   let disposed = false;
+  let cleanupRegistered = false;   // onCleanup 只注册一次(见 start 内)
 
   async function available() {
     if (configuredCache !== null) return configuredCache;
@@ -92,6 +93,11 @@ export function useXfyunVoice({
       starting = false;
       // 16k 采样率由 AudioContext 保证(浏览器重采样), PCM 16bit 小端二进制帧上行
       audioCtx = new AudioContext({ sampleRate: 16000 });
+      // WKWebView/部分移动浏览器会以 suspended 状态创建: 不 resume 则 onaudioprocess
+      // 永不产出帧, 表现为"开始听写后一直没有字"(iOS 壳待真机核验项)
+      if (audioCtx.state === "suspended" && audioCtx.resume) {
+        audioCtx.resume().catch(() => {});
+      }
       source = audioCtx.createMediaStreamSource(micStream);
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
       processor.onaudioprocess = (e) => {
@@ -134,7 +140,11 @@ export function useXfyunVoice({
       teardown();
       if (wasActive) onFinished("closed");
     };
-    if (onCleanup) onCleanup(() => teardown());   // 卸载/HMR 时回收麦克风与连接
+    if (onCleanup && !cleanupRegistered) {
+      // 只注册一次: start() 可多次发生, 重复追加会让清理闭包数组无界增长(teardown 幂等, 仅浪费)
+      cleanupRegistered = true;
+      onCleanup(() => teardown());   // 卸载/HMR 时回收麦克风与连接
+    }
   }
 
   function stop() {

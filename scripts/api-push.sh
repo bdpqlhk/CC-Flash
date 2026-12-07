@@ -90,8 +90,8 @@ if [ "$NEW_TREE" != "$LOCAL_TREE" ]; then
   exit 1
 fi
 NEW_COMMIT=$(gh api "repos/$REPO/git/commits" -f message="$MSG" -f tree="$NEW_TREE" -f "parents[]=$BASE" --jq .sha)
-gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$NEW_COMMIT" --jq .object.sha >/dev/null
-echo "✔ main 已通过 API 更新: $NEW_COMMIT"
+# 先移 tag 后推 main(与 release.sh 同序): main 触发的 CI 要在 tags 终态之后 checkout,
+# 否则 check-docs 拉到「旧 tag 已删/新 tag 未推」窗口会判旧版本致门禁假红(2026-12-07 实测)
 
 # 已存在 tag / 已公开 Release 时默认拒绝重写, 避免资产与 tag 代码不一致。
 # 只有明确设置 CCFLASH_ALLOW_TAG_MOVE=1 才允许移动旧 tag（仍会先确认 Release 是草稿）。
@@ -124,5 +124,11 @@ else
   gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$TS" --jq .ref >/dev/null
 fi
 echo "✔ 标签 $TAG 已指向 $NEW_COMMIT, 构建将自动触发"
+# 最后更新 main(失败时 tag/构建已就绪, 仅 main 落后; 443 恢复后 git push origin main 补齐)
+if ! gh api -X PATCH "repos/$REPO/git/refs/heads/main" -f sha="$NEW_COMMIT" --jq .object.sha >/dev/null; then
+  echo "✘ main 更新失败(tag/构建已就绪)。网络恢复后: git push origin main" >&2
+  exit 1
+fi
+echo "✔ main 已通过 API 更新: $NEW_COMMIT"
 rm -f .git-commit-msg.txt
 echo "完成。本地同步前先确认没有未提交改动(有则 git stash): git fetch origin && git reset --hard origin/main && git fetch --tags --force"

@@ -5,7 +5,7 @@ import { computed, nextTick, ref, watch } from "vue";
 export function useViewRouter({
   initialView, modules, isQrPetWindow, mobileShell,
   isNarrowOf, fileSheetOpen, plusOpen, moreOpen, mobileFileSelect, fileDot, deviceInlineOpen,
-  markChatSeen, scrollChats, autoGrowInput, prefetchPageTickets, diagTick,
+  markChatSeen, scrollChats, autoGrowInput, prefetchPageTickets, diagTick, onLeaveComposer,
 }) {
   const view = ref(modules.resolve(initialView));
   const viewTitle = computed(() => modules.title(view.value, modules.title("transfer")));
@@ -17,6 +17,9 @@ export function useViewRouter({
 
   function setView(input) {
     const next = modules.resolve(input);
+    // 离开输入框所在视图(transfer)时停掉进行中的听写: 麦克风不被静默占用、
+    // 转写不会继续写进已隐藏的输入框(2026-12-07 审查 P3)
+    if (view.value === "transfer" && next !== "transfer" && onLeaveComposer) onLeaveComposer();
     view.value = next;
     if (!isQrPetWindow) {
       try { localStorage.setItem("wft-mobile-view", next); } catch (e) { diagTick("app:catch", e); }
@@ -45,6 +48,8 @@ export function useViewRouter({
     if (!mobileTabbed.value) return;
     plusOpen.value = false;
     moreOpen.value = false;
+    // 离开 send 标签(输入框所在)同样停听写(config 分支经 setView 再停一次, 幂等无害)
+    if (tab !== "send" && onLeaveComposer) onLeaveComposer();
     if (tab !== "files") mobileFileSelect.value = false;
     if (tab === "files") fileDot.value = false;
     if (tab === "config") {

@@ -63,7 +63,12 @@ export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) 
       // 非旧版数字后缀的自动昵称保持不变; 旧版顺带按更长的设备名上限重新生成
       if (stored && !/-\d{4}$/.test(stored)) return stored;
       const nativeName = nativeDeviceName();
-      const next = `${autoNickBase(nativeName || uaAndroidModel())}-${randomNickSuffix()}`;
+      // 旧数字后缀确定性映射 A-H(而非随机): 同型号两台设备迁移后不会随机撞到同一字母
+      const legacyNum = (stored.match(/-(\d{4})$/) || [])[1];
+      const suffix = legacyNum
+        ? String.fromCharCode(65 + (Number(legacyNum) % 8))
+        : randomNickSuffix();
+      const next = `${autoNickBase(nativeName || uaAndroidModel())}-${suffix}`;
       localStorage.setItem(LS.nickAuto, next);
       saveTextPref("auto-nick", next);
       return next;

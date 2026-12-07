@@ -20,6 +20,13 @@ if ! grep -q "$LATEST_TAG" "$BUILD/index.html"; then
   echo "✘ 官网构建产物未包含最新发布版本 $LATEST_TAG，拒绝部署(请先同步 docs/site 版本信息)" >&2
   exit 1
 fi
+# 下载文件名断言: 防止「URL 路径同步了、资产文件名没同步」的 404 漏网(2026-12-07 审查 P1)
+APP_VER="${LATEST_TAG#v}"
+DL_PAGE="$BUILD/官网页面.html"
+if [ -f "$DL_PAGE" ] && grep -q "releases/download/" "$DL_PAGE" && ! grep -q "CC-Flash_${APP_VER}_aarch64.dmg" "$DL_PAGE"; then
+  echo "✘ 官网下载文件名未随版本同步(应为 CC-Flash_${APP_VER}_*)，拒绝部署" >&2
+  exit 1
+fi
 
 if [ ! -d "$PAGES_REPO/.git" ]; then
   mkdir -p "$ROOT/.site-pages"

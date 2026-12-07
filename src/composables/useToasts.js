@@ -10,10 +10,15 @@ export function useToasts({ diagTick: diag }) {
   let toastSeq = 0;
   function showToast(msg, type = "success", action = null) {
     const id = ++toastSeq;
-    toasts.value.push({ id, msg, type, action });
+    // 第三参两种口径: 操作对象{fn,label}(渲染可点按钮, 点击执行 fn) 与 时长选项{ms}(仅延长停留)。
+    // 混用曾导致无 fn 的 {ms} 对象渲染成空按钮且点击抛错(2026-12-07 审查 P2) —— 此处归一。
+    const isFnAction = action && typeof action.fn === "function";
+    const ms = action && typeof action.ms === "number"
+      ? action.ms
+      : (isFnAction ? 4000 : TOAST_MS);
+    toasts.value.push({ id, msg, type, action: isFnAction ? action : null });
     if (toasts.value.length > 5) toasts.value.splice(0, toasts.value.length - 5);
-    // 带操作(如"撤销")的提示停留更久, 给用户反应时间
-    setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id); }, action ? 4000 : TOAST_MS);
+    setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id); }, ms);
   }
   function runToastAction(t) {
     try { t.action && t.action.fn(); } catch (e) { diag("app:catch", e); }

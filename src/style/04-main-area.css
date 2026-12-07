@@ -447,8 +447,11 @@
     width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
     display: inline-flex; align-items: center; justify-content: center;
     background: transparent; color: var(--text3); cursor: pointer;
+    position: relative;
     transition: color var(--transition), background var(--transition);
 }
+/* 触屏热区扩到 42px(标准 40px): 视觉 28px 不变, 伪元素只扩命中区不加布局高度 */
+html.is-touch .tx-inline-btn::after { content: ""; position: absolute; inset: -7px; }
 .tx-inline-btn:hover { color: var(--accent-text); background: var(--accent-bg); }
 .tx-inline-btn.on { color: var(--danger); background: var(--danger-bg); animation: tx-mic-pulse 1.2s ease-in-out infinite; }
 @keyframes tx-mic-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }

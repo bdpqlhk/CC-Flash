@@ -67,7 +67,9 @@ fn xfyun_creds() -> Option<(String, String, String)> {
 
 /// 是否已配置语音识别(前端据此选择讯飞 / 回落 Web Speech)。
 pub(crate) async fn voice_status() -> Json<VoiceStatus> {
-    Json(VoiceStatus { configured: xfyun_creds().is_some() })
+    // 同上: 凭证文件读取走 spawn_blocking, 保持"热读取免重启"语义且不占 async worker
+    let configured = tokio::task::spawn_blocking(xfyun_creds).await.unwrap_or(None).is_some();
+    Json(VoiceStatus { configured })
 }
 
 /// 严格百分号编码(RFC3986 unreserved 之外全编码)。
@@ -173,8 +175,11 @@ async fn connect_xfyun(
     String,
 > {
     let url = signed_rtasr_url(&creds.0, &creds.1, &creds.2).unwrap();
-    let (stream, resp) = tokio_tungstenite::connect_async(url)
+    // 连接必须带超时: 讯飞侧慢/挂起时无界等待会让整条语音会话悬挂
+    let connect = tokio_tungstenite::connect_async(url);
+    let (stream, resp) = tokio::time::timeout(std::time::Duration::from_secs(30), connect)
         .await
+        .map_err(|_| "连接讯飞超时(30s)".to_string())?
         .map_err(|e| format!("连接讯飞失败: {e}"))?;
     eprintln!("[voice] 升级响应: {:?}", resp.status());
     let (sink, rstream) = stream.split();
@@ -212,7 +217,9 @@ async fn voice_proxy(
     mut kick: tokio::sync::broadcast::Receiver<()>,
 ) {
     eprintln!("[voice] proxy 开始 ← {peer}");
-    let Some(creds) = xfyun_creds() else {
+    // 凭证文件可能在网络盘/慢速外接盘: 同步盘 IO 经 spawn_blocking, 不占 async worker
+    let creds = tokio::task::spawn_blocking(xfyun_creds).await.unwrap_or(None);
+    let Some(creds) = creds else {
         let _ = client
             .send(AxumMessage::Text(serde_json::json!({"type": "error", "code": "not_configured",
                 "message": "语音识别未配置(XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET)"}).to_string()))
@@ -225,8 +232,10 @@ async fn voice_proxy(
         .await;
 
     // 讯飞下行 → 主循环; 浏览器音频 → 下行任务。空 Vec = 结束标识(发 {"end":true})。
-    let (to_client, mut from_xf) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (to_xf, from_audio) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    // bounded(64) + await 背压: unbounded 在讯飞侧消费停摆时内存无界增长,
+    // release 为 panic=abort → OOM 直接杀死整个服务(2026-12-07 审查 P2)
+    let (to_client, mut from_xf) = tokio::sync::mpsc::channel::<String>(64);
+    let (to_xf, from_audio) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     // Option 包装: 连接建立时 take() 一次性移交下行任务(只建立一次连接)
     let mut from_audio = Some(from_audio);
     let mut xf_connected = false;
@@ -256,24 +265,24 @@ async fn voice_proxy(
                                                 msg = rstream.next() => {
                                                     match msg {
                                                         Some(Ok(TgMessage::Text(text))) => {
-                                                            let _ = to_client.send(text);
+                                                            let _ = to_client.send(text).await;
                                                         }
                                                         Some(Ok(TgMessage::Ping(payload))) => {
                                                             // 讯飞心跳必须回 Pong, 否则网关正常关闭会话
                                                             let _ = sink.send(TgMessage::Pong(payload)).await;
                                                         }
                                                         Some(Ok(TgMessage::Close(_))) => {
-                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "xf_closed"}).to_string());
+                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "xf_closed"}).to_string()).await;
                                                             break;
                                                         }
                                                         Some(Ok(_)) => {}
                                                         Some(Err(e)) => {
                                                             eprintln!("[voice] 讯飞读错误: {e}");
-                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "read_err"}).to_string());
+                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "read_err"}).to_string()).await;
                                                             break;
                                                         }
                                                         None => {
-                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "stream_end"}).to_string());
+                                                            let _ = to_client.send(serde_json::json!({"type": "end", "reason": "stream_end"}).to_string()).await;
                                                             break;
                                                         }
                                                     }
@@ -297,17 +306,31 @@ async fn voice_proxy(
                                     });
                                 }
                                 Err(e) => {
+                                    // 原始错误 Display 可能携带带签名/凭证的完整 URL:
+                                    // 剥掉查询串后仅记服务端日志, 客户端拿固定文案
+                                    let brief = e.to_string();
+                                    let brief = brief.split('?').next().unwrap_or("");
+                                    eprintln!("[voice] 连接讯飞失败: {brief}");
                                     let _ = client.send(AxumMessage::Text(
-                                        serde_json::json!({"type": "error", "code": "xf_connect", "message": e}).to_string())).await;
+                                        serde_json::json!({"type": "error", "code": "xf_connect", "message": "连接讯飞识别服务失败，请稍后重试"}).to_string())).await;
                                     break;
                                 }
                             }
                         }
-                        let _ = to_xf.send(bytes.to_vec());
+                        // 音频数据帧用 try_send: 讯飞 TCP 挂死时通道满会让 await 永久悬挂,
+                        // 卡死整个事件循环(kick/停止都得不到处理) —— 丢帧(识别短暂断续)
+                        // 远好于悬挂, 逐帧打日志会刷屏故静默; 结束标识(空帧)在 stop
+                        // 分支单独 await 发送, 不可丢
+                        let _ = to_xf.try_send(bytes.to_vec());
                     }
                     Ok(AxumMessage::Text(text)) if text == "stop" => {
                         // 浏览器主动收尾: 空帧标记 → 下行任务发 {"end":true}
-                        let _ = to_xf.send(Vec::new());
+                        // 限时 5s: 讯飞挂死+通道积压时不能卡死整个 voice_proxy(与清理路径同口径)
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            to_xf.send(Vec::new()),
+                        )
+                        .await;
                     }
                     Ok(AxumMessage::Close(_)) => break,
                     Ok(_) => {}
@@ -336,7 +359,12 @@ async fn voice_proxy(
         }
     }
     // 收尾(close 在循环外统一调用: axum close 按 by-value 消费 client)
-    let _ = to_xf.send(Vec::new());   // 让下行任务退出(若在)
+    // 清理用 end-marker 限时 5s: 客户端/讯飞全挂死时不阻塞服务停止
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_xf.send(Vec::new()),
+    )
+    .await;   // 让下行任务退出(若在)
     let _ = client.close().await;
 }
 

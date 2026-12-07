@@ -912,7 +912,11 @@ pub(crate) async fn upload(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| share.clone());
     let final_name = match tokio::task::spawn_blocking(move || {
-        let _op = file_dir_lock(&dir_key).blocking_lock();
+        // 键与删除路径同口径(canonical 后的父目录): 共享目录内手动建的符号链接
+        // 会让非 canonical 键命中不同分片, 发布与删除互斥失效(2026-12-07 审查 P3)。
+        // canonicalize 失败(新子目录首发)回落原键: 新目录不可能已有符号链接, 两者等价。
+        let canon_dir = std::fs::canonicalize(&dir_key).unwrap_or_else(|_| dir_key.clone());
+        let _op = file_dir_lock(&canon_dir).blocking_lock();
         let candidate = dedup_rel_name(&share, &dest_name);
         let dest = share.join(&candidate);
         let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
@@ -1285,11 +1289,19 @@ pub(crate) async fn delete_file(
     };
     // Serialize the check and deletion with staging and publication.
     // 分片: 与"同目录"的发布互斥, 不同目录的删除不再全局排队。
-    let del_dir = share
+    let del_dir_raw = share
         .join(&resolved_name)
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| share.clone());
+    // 与上传发布锁同口径(canonical 父目录): 共享根含符号链接组件时,
+    // 非 canonical 键会让发布与删除命中不同分片, 互斥失效(终审 P2)
+    let fallback = del_dir_raw.clone();
+    let del_dir = tokio::task::spawn_blocking(move || {
+        std::fs::canonicalize(&del_dir_raw).unwrap_or(del_dir_raw)
+    })
+    .await
+    .unwrap_or(fallback);
     let op_guard = file_dir_lock(&del_dir).lock().await;
     if is_stage_name(&resolved_name.rsplit('/').next().unwrap_or("").to_ascii_lowercase()) {
         return err(StatusCode::CONFLICT, "上传临时文件不可删除");

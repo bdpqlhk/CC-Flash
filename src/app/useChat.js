@@ -33,6 +33,7 @@ export function useChat({
 } = {}) {
   let loadingChat = false;
   let reloadChatQueued = false;
+  let chatRetryMs = 2000;   // 自愈重试间隔: 指数退避封顶 30s, 成功后复位
 
   /* 清空显示: 仅清本窗口(与 PyQt 镜像清空语义一致); 新消息到达后恢复显示(只显示新消息) */
   function clearChatDisplay() {
@@ -69,7 +70,8 @@ export function useChat({
     const timer = setTimeout(() => ctl.abort(), 10000);
     try {
       const r = await apiFetch(apiBase.value + API.chat + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal });
-      if (!r.ok) throw new Error(`消息加载失败 (${r.status})`);
+      if (!r.ok) { const err = new Error(`消息加载失败 (${r.status})`); err.status = r.status; throw err; }
+      chatRetryMs = 2000;   // 成功即复位
       // 超时必须覆盖响应体读取: 半开 Wi-Fi 下 r.json() 会挂到浏览器底层超时,
       // 期间 loadingChat 恒 true, WS 触发的补拉全部只排队不执行(聊天停更)。
       const d = await r.json();
@@ -144,8 +146,13 @@ export function useChat({
       loadMeta.chatInit = true;
     } catch (e) {
       console.error(e);
+      // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数,
+      // 把本机 IP 推进退避锁定(与其他 needPin 短路口径一致, 2026-12-07 审查 P1)
+      if (e && e.status === 401) { loadingChat = false; return; }
       // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
-      setTimeout(() => { if (wsOpen()) loadChat(); }, 2000);
+      chatRetryMs = Math.min(chatRetryMs * 2, 30000);
+      const wait = chatRetryMs;
+      setTimeout(() => { if (wsOpen()) loadChat(); else chatRetryMs = 2000; }, wait);
     }
     finally { clearTimeout(timer); }
     loadingChat = false;

@@ -735,7 +735,8 @@ pub(crate) async fn chat_post(
     }
     let nickname = (body.nickname.unwrap_or_default().trim().to_string())
         .chars()
-        .filter(|c| *c != '\0')
+        // 与消息体/quote_text 同口径: 剥 NUL 与 U+0001(前端 mdChat 块级占位符), 防昵称携带进渲染管线
+        .filter(|c| *c != '\0' && *c != '\u{1}')
         .take(NICK_MAX_CHARS)
         .collect::<String>();
     let nickname = if nickname.is_empty() {
@@ -772,7 +773,13 @@ pub(crate) async fn chat_post(
         } else {
             chat_log().lock().ok().and_then(|log| {
                 log.iter().find(|m| m.id == id).map(|m| {
-                    (m.nickname.clone(), quote_text(&m.message))
+                    // 历史条目的昵称按同口径再洗一遍: 修复前入库的昵称可能仍带占位符
+                    let nickname: String = m
+                        .nickname
+                        .chars()
+                        .filter(|c| *c != '\0' && *c != '\u{1}')
+                        .collect();
+                    (nickname, quote_text(&m.message))
                 })
             })
         };
@@ -789,7 +796,8 @@ pub(crate) async fn chat_post(
             .unwrap_or_default()
             .trim()
             .chars()
-            .filter(|c| *c != '\0')
+            // 直发引用兜底与 chat_post/quote_text/历史条目同口径: 剥 NUL 与 U+0001
+            .filter(|c| *c != '\0' && *c != '\u{1}')
             .take(NICK_MAX_CHARS)
             .collect::<String>();
         let fallback_msg = quote_text(q.message.as_deref().unwrap_or_default().trim());

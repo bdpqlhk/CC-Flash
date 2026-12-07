@@ -26,6 +26,7 @@ export function useFiles({
   let loadingFiles = false;
   let filesThrottleTimer = null;
   let lastFilesLoadAt = 0;
+  let filesRetryMs = 2000;   // 自愈重试间隔: 指数退避封顶 30s, 成功后复位
   let reloadQueued = false;   // 在途时又收到刷新请求(如删除后) → 本轮结束后补拉一次, 不丢弃
   let reloadQueuedManual = false;
   let knownFileNames = null;   // 上一次文件列表快照; null = 尚未建立基线
@@ -60,7 +61,8 @@ export function useFiles({
     try {
       // 昵称走 URL 参数: 避免 X-Nickname 自定义头触发 CORS 预检, 刷新只需一次往返
       const r = await apiFetch(apiBase.value + API.files + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal });
-      if (!r.ok) throw new Error(`文件列表加载失败 (${r.status})`);
+      if (!r.ok) { const err = new Error(`文件列表加载失败 (${r.status})`); err.status = r.status; throw err; }
+      filesRetryMs = 2000;   // 成功即复位
       const d = await r.json();
       // 会话已切换: 迟到响应丢弃。收尾(清 timer/复位 refreshing/排队补拉)统一交给 finally,
       // 此处提前 return 曾跳过它们, 导致手动刷新转圈永久卡住。
@@ -143,8 +145,12 @@ export function useFiles({
     } catch (e) {
       console.error(e);
       if (manual) showToast("文件列表加载失败，请检查电脑端服务", "error");
-      // WS 在线时列表轮询被停掉，事件触发的失败必须自己补拉。
-      setTimeout(() => { if (wsOpen()) loadFiles(false); }, 2000);
+      // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数(审查 P1)
+      if (e && e.status === 401) return;   // loadingFiles 由 finally 统一复位
+      // WS 在线时列表轮询被停掉，事件触发的失败必须自己补拉。指数退避封顶 30s。
+      filesRetryMs = Math.min(filesRetryMs * 2, 30000);
+      const wait = filesRetryMs;
+      setTimeout(() => { if (wsOpen()) loadFiles(false); else filesRetryMs = 2000; }, wait);
     } finally {
       clearTimeout(timer);
       loadingFiles = false;

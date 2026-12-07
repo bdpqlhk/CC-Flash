@@ -23,6 +23,16 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // 返回键 = 退到桌面而非销毁界面: TauriActivity 默认返回即 finish, 传输中误触
+    // 返回会直接"退出应用"; moveTaskToBack 让前台服务继续保活传输(可从最近任务返回)
+    onBackPressedDispatcher.addCallback(
+      this,
+      object : androidx.activity.OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          moveTaskToBack(true)
+        }
+      }
+    )
     // Android 15+ 默认 edge-to-edge: WebView 会画到状态栏/导航栏下面。
     // Android WebView 的 env(safe-area-inset-*) 并不可靠(常见为 0),
     // 设备面板/聊天头就会压住状态栏。这里把系统栏 + 刘海 insets 直接加到

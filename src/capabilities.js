@@ -9,7 +9,7 @@ export function deriveCapabilities({ isDesktop, isRealDesktop, isQrPetWindow } =
   const desktopShell = isDesktop === true && isQrPetWindow !== true;   // 主窗桌面壳(非悬浮球窗)
   return {
     desktopShell,
-    // 双向剪贴板同步: 仅主窗桌面壳(App 壳双向; 悬浮球窗/浏览器/移动壳不参与)
+    // 双向剪贴板同步: App 壳(桌面主窗+移动壳)双向; 悬浮球窗/浏览器不参与
     clipboardSync: desktopShell,
     // 桌面专属插件(autostart/托盘等 #[cfg(desktop)] 注册项): 真实桌面 OS 才有
     desktopPlugins: isRealDesktop === true,

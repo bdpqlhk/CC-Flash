@@ -92,7 +92,7 @@ restore_on_fail() {
   local rc=$?
   if [ "$COMMITTED" = 0 ]; then
     if [ "$VERSION_CHANGED" = 1 ]; then
-      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" || rc=1
+      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" docs/README.md docs/site/官网页面.html README.md || rc=1
     fi
     rm -f -- "$candidate"
   fi
@@ -105,6 +105,14 @@ for f in "${version_files[@]}"; do
   if [[ -L "${f%/*}" || ! -f "$f" || -L "$f" || "$(git ls-files -v -- "$f")" != "H $f" ]] ||
      ! git diff-files --quiet -- "$f"; then
     echo "✘ $f 必须是已跟踪且没有未暂存修改的普通文件；请先处理该文件"
+    exit 1
+  fi
+done
+# 三个文档文件由 1.5 节整文件改写、失败时 trap 按整文件回滚: 未暂存的既有改动会被
+# checkout-index -f 静默清掉(git 无法找回), 发版前必须先处理干净(终审 P1)
+for f in docs/README.md docs/site/官网页面.html README.md; do
+  if ! git diff-files --quiet -- "$f"; then
+    echo "✘ $f 有未暂存修改, 发版回滚会清掉它; 请先提交或 git stash" >&2
     exit 1
   fi
 done
@@ -157,9 +165,14 @@ echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 # docs/README.md: 头部版本号 → 最新 tag(否则 check-docs.sh 门禁拒绝)
 perl -pi -e "s/最近发布 tag v[0-9.]+/最近发布 tag v${TAG_VERSION}/" docs/README.md
 # 官网页面: 版本展示 + 下载链接 tag 路径 → 最新 tag
-perl -pi -e "s/v1\.3\.2(\.[0-9]+)?/v${TAG_VERSION}/g" docs/site/官网页面.html 2>/dev/null || true
-# 下载链接: CI 产物文件名用 app 版本(三段), 路径用 tag(四段)
+# 正则必须泛化匹配 vX.Y.Z: 硬编码 v1.3.2 在发 v1.3.3+ 时落空且 || true 静默(2026-12-07 审查 P1)
+perl -pi -e "s/v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?/v${TAG_VERSION}/g" docs/site/官网页面.html 2>/dev/null || true
+# 下载链接: URL 路径用 tag(四段) + 桌面资产文件名 = CC-Flash_<tag 去 v>_…(四段, 与
+# release.yml 的 CCFLASH_BUILD_VERSION 命名一致; 此前漏同步文件名 → 官网 404, 审查 P1)
 perl -pi -e "s|releases/download/v[0-9.]+/|releases/download/v${TAG_VERSION}/|g" docs/site/官网页面.html 2>/dev/null || true
+perl -pi -e "s/CC-Flash_[0-9.]+_(aarch64\.dmg|x64\.dmg|x64-setup\.exe)/CC-Flash_${TAG_VERSION}_\$1/g" docs/site/官网页面.html 2>/dev/null || true
+# 发布日期随版本同步
+perl -pi -e "s/[0-9]{4}-[0-9]{2}-[0-9]{2}( 发布)/$(date +%Y-%m-%d)\$1/" docs/site/官网页面.html 2>/dev/null || true
 # README 下载表: 桌面资产名 = CC-Flash_<tag 去 v>_…(与 release.yml 的 CCFLASH_BUILD_VERSION 命名一致),
 # APK = CC-Flash-v<tag>-android-arm64-v8a.apk —— 表格文件名不再需要随版本手改
 perl -pi -e "s/CC-Flash_[0-9.]+_(aarch64\.dmg|x64\.dmg|x64-setup\.exe)/CC-Flash_${TAG_VERSION}_\$1/g" README.md 2>/dev/null || true
@@ -255,7 +268,7 @@ if ! git commit -m "$MSG"; then
   exit 1
 fi
 COMMITTED=1   # 已提交: 后续失败不再回滚版本文件(否则工作区与 HEAD 不一致)
-mv -f -- "$candidate" "$index" || { echo "✘ 提交已创建，无法安装 index；已保留 $candidate"; exit 1; }
+mv -f -- "$candidate" "$index" || { rm -f -- "$candidate"; echo "✘ 提交已创建，无法安装 index（临时锁已清理），请检查 git status"; exit 1; }
 export GIT_INDEX_FILE="$index"
 trap - EXIT
 
@@ -280,9 +293,8 @@ push_retry() {
   return 1
 }
 
-# 推当前分支(而非硬编码 main): 在特性分支发版时不会把 main 误推到远端
-push_retry "$BRANCH" || { echo "✘ $BRANCH 推送失败, 网络恢复后手动执行: git push origin $BRANCH"; exit 1; }
-
+# 推送顺序: 先 tag 后 main —— main 触发的 CI 的 check-docs 会拉远端 tags 判定最新版本,
+# 反序会在 FORCE「删旧 tag→推新 tag」窗口内拉取而判旧版本, 门禁假红(2026-12-07 v1.3.2.3 重发实测)
 if [ "${FORCE_TAG:-0}" = "1" ]; then
   echo "删除远端旧 tag v${TAG_VERSION}，以重新触发构建..."
   git push origin ":refs/tags/v$TAG_VERSION" >/dev/null 2>&1 \
@@ -299,6 +311,7 @@ if [ "${FORCE_TAG:-0}" = "1" ]; then
   fi
   if [ -n "$remote_left" ]; then
     echo "✘ 远端 tag v$TAG_VERSION 仍存在(删除未生效), 中止以免打出错位 tag"
+    echo "  手动恢复(先确认 Release 仍为草稿): git push origin :refs/tags/v$TAG_VERSION && git push origin v$TAG_VERSION"
     exit 1
   fi
 fi
@@ -314,13 +327,19 @@ else
     || { echo "✘ 标签创建失败(可能已存在)。为避免覆盖已发布 Release, 未删除远端标签。网络恢复后手动: git push origin v$TAG_VERSION"; exit 1; }
 fi
 
+# 最后推当前分支(而非硬编码 main): 在特性分支发版时不会把 main 误推到远端;
+# 失败仅 main 落后(tag/Release 构建已就绪), 网络恢复后手动补推即可
+push_retry "$BRANCH" || { echo "✘ $BRANCH 推送失败(仅 main 落后)。网络恢复后手动执行: git push origin $BRANCH"; exit 1; }
+
 # ---------- 5) 验证 Actions 触发 ----------
 echo
 echo "等待 Actions 触发(最多 60 秒)..."
 SHA=$(git rev-parse HEAD)
 RUN_URL=""
 for _ in $(seq 1 12); do
-  RUN_URL=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null || true)
+  # 必须按 workflow 过滤: 同一 head_sha 上 CI 与 Release 两个 run 并存(重发场景实测),
+  # 不过滤会盯错对象并展示错误 URL(2026-12-07 审查 P2)
+  RUN_URL=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" --jq '.workflow_runs[] | select(.name=="Release 构建") | .html_url' 2>/dev/null | head -1)
   [ -n "$RUN_URL" ] && break
   sleep 5
 done
@@ -354,11 +373,11 @@ import sys, re
 changelog = open(sys.argv[1], encoding="utf-8").read()
 ver = sys.argv[2]
 # 匹配 "### 日期 标题（工作树/已发版）" 到下一个 ### 或文件尾
-pat = re.compile(r'(### [^\n]*' + re.escape(ver) + r'[^\n]*\n(?:### (?!\n).*\n)*?)### ', re.S)
+pat = re.compile(r'(### [^\n]*' + re.escape(ver) + r'(?![0-9.])[^\n]*\n(?:### (?!\n).*\n)*?)### ', re.S)
 m = pat.search(changelog)
 if not m:
     # 宽松匹配: 版本号出现在标题行
-    pat2 = re.compile(r'(### [^\n]*' + re.escape(ver) + r'[^\n]*\n.*?)(?=\n### |\Z)', re.S)
+    pat2 = re.compile(r'(### [^\n]*' + re.escape(ver) + r'(?![0-9.])[^\n]*\n.*?)(?=\n### |\Z)', re.S)
     m = pat2.search(changelog)
 if m:
     print(m.group(1).strip())
@@ -383,7 +402,8 @@ echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟, 只监控不发�
   SHA="$(git rev-parse HEAD)"
   RUN_ID=""
   for _ in $(seq 1 8); do
-    RUN_ID=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" --jq '.workflow_runs[0].id // empty' 2>/dev/null || true)
+    # 按 workflow 过滤(理由同第 5 节): 盯错 CI run 会误报"构建成功"
+    RUN_ID=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" --jq '.workflow_runs[] | select(.name=="Release 构建") | .id' 2>/dev/null | head -1)
     [ -n "$RUN_ID" ] && break
     sleep 5
   done
@@ -398,10 +418,12 @@ echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟, 只监控不发�
     [ "$STATUS" = "completed" ] && break
   done
   CONCLUSION=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.conclusion' 2>/dev/null || true)
-  if [ "$CONCLUSION" = "success" ]; then
-    echo "[monitor] CI 构建成功 ✓ (Release 由 workflow publish 作业发布, 状态请看 Release 页)"
+  if [ "$STATUS" != "completed" ]; then
+    echo "[monitor] 40 分钟仍在构建(未完成, 非失败), 请到 Actions 页继续确认: https://github.com/$REPO/actions/runs/$RUN_ID"
+  elif [ "$CONCLUSION" = "success" ]; then
+    echo "[monitor] 构建成功 ✓ (Release 由 workflow publish 作业发布, 状态请看 Release 页)"
   else
-    echo "[monitor] CI 构建失败 ($CONCLUSION), 请查看: https://github.com/$REPO/actions/runs/$RUN_ID"
+    echo "[monitor] 构建失败 ($CONCLUSION), 请查看: https://github.com/$REPO/actions/runs/$RUN_ID"
   fi
 ) &
 MONITOR_PID=$!

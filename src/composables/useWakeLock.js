@@ -72,5 +72,21 @@ export function useWakeLock({ uploads, diagTick }) {
         .finally(() => { wakeLockPending = null; });
     } catch (e) { diagTick("app:catch", e); }
   }
-  return { updateWakeLock, setScreenKeepAlive };
+  /** 卸载/HMR 时全量回收: 2px 保活视频节点移除 + 轨道停止 + 唤醒锁释放 */
+  function disposeKeepAlive() {
+    setScreenKeepAlive(false);
+    if (keepAliveVideo) {
+      try { keepAliveVideo.remove(); } catch (e) { diagTick("app:catch", e); }
+      keepAliveVideo = null;
+    }
+    if (keepAliveStream) {
+      try { keepAliveStream.getTracks().forEach((t) => t.stop()); } catch (e) { diagTick("app:catch", e); }
+      keepAliveStream = null;
+    }
+    if (wakeLock) {
+      try { wakeLock.release().catch(() => {}); } catch (e) { diagTick("app:catch", e); }
+      wakeLock = null;
+    }
+  }
+  return { updateWakeLock, setScreenKeepAlive, disposeKeepAlive };
 }
