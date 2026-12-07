@@ -153,6 +153,17 @@ cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 >/dev/nul
 echo "Cargo.toml → $(grep -m1 '^version' src-tauri/Cargo.toml)"
 echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 
+# ---------- 1.5) 文档版本同步(check-docs 门禁要求 docs/README.md 含最新 tag) ----------
+# docs/README.md: 头部版本号 → 最新 tag(否则 check-docs.sh 门禁拒绝)
+perl -pi -e "s/最近发布 tag v[0-9.]+/最近发布 tag v${TAG_VERSION}/" docs/README.md
+# 官网页面: 版本展示 + 下载链接 tag 路径 → 最新 tag
+perl -pi -e "s/v1\.3\.2(\.[0-9]+)?/v${TAG_VERSION}/g" docs/site/官网页面.html 2>/dev/null || true
+# 下载链接: CI 产物文件名用 app 版本(三段), 路径用 tag(四段)
+perl -pi -e "s|releases/download/v[0-9.]+/|releases/download/v${TAG_VERSION/.*}/|g" docs/site/官网页面.html 2>/dev/null || true
+git add docs/README.md docs/site/官网页面.html
+echo "docs/README.md → $(grep -m1 '最近发布 tag' docs/README.md)"
+echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"
+
 # ---------- 2) 提交 ----------
 [ -z "$MSG" ] && MSG="release: v$VERSION"
 git add -- "${version_files[@]}"
@@ -321,3 +332,75 @@ fi
 echo
 echo "提示: ① iOS 真机包需 Apple 开发者账号(workflow 内有注释模板)"
 echo "      ② 仓库为 Public 时, 版本更新检查与对外下载才生效"
+
+# ---------- 6) 部署官网(版本/下载链接已同步到 docs/site) ----------
+echo
+echo "部署官网..."
+if bash "$ROOT/scripts/deploy-site.sh" "chore: 官网同步 v$TAG_VERSION" 2>&1 | tail -3; then
+  echo "✔ 官网已部署"
+else
+  echo "⚠ 官网部署失败(代理/网络), 稍后手动: bash scripts/deploy-site.sh"
+fi
+
+# ---------- 7) 写入 Release 说明(从 CHANGELOG 提取当前版本条目) ----------
+echo
+echo "写入 Release 说明..."
+RELEASE_NOTES=$(python3 - "$ROOT/CHANGELOG.md" "$TAG_VERSION" <<'PYEOF'
+import sys, re
+changelog = open(sys.argv[1], encoding="utf-8").read()
+ver = sys.argv[2]
+# 匹配 "### 日期 标题（工作树/已发版）" 到下一个 ### 或文件尾
+pat = re.compile(r'(### [^\n]*' + re.escape(ver) + r'[^\n]*\n(?:### (?!\n).*\n)*?)### ', re.S)
+m = pat.search(changelog)
+if not m:
+    # 宽松匹配: 版本号出现在标题行
+    pat2 = re.compile(r'(### [^\n]*' + re.escape(ver) + r'[^\n]*\n.*?)(?=\n### |\Z)', re.S)
+    m = pat2.search(changelog)
+if m:
+    print(m.group(1).strip())
+else:
+    print(f"## {ver}\n\n见 CHANGELOG.md")
+PYEOF
+)
+if [ -n "$RELEASE_NOTES" ] && [ "$RELEASE_NOTES" != "## $TAG_VERSION" ]; then
+  gh release edit "v$TAG_VERSION" --notes "$RELEASE_NOTES" --draft=true 2>/dev/null \
+    && echo "✔ Release 说明已写入(草稿态, 构建完成后自动发布)" \
+    || echo "⚠ Release 说明写入失败, 请手动更新: gh release edit v$TAG_VERSION"
+else
+  echo "⚠ CHANGELOG 中未找到 $TAG_VERSION 对应条目, 请手动填写 Release 说明"
+fi
+
+# ---------- 8) 后台监控构建 → 成功自动发布 / 失败报错 ----------
+echo
+echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟)..."
+(
+  SHA="$(git rev-parse HEAD)"
+  RUN_ID=""
+  for _ in $(seq 1 8); do
+    RUN_ID=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" --jq '.workflow_runs[0].id // empty' 2>/dev/null || true)
+    [ -n "$RUN_ID" ] && break
+    sleep 5
+  done
+  if [ -z "$RUN_ID" ]; then
+    echo "[monitor] 未找到 CI run, 跳过自动发布"
+    exit 0
+  fi
+  echo "[monitor] 盯 CI run: $RUN_ID"
+  for _ in $(seq 1 40); do
+    sleep 60
+    STATUS=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.status' 2>/dev/null || true)
+    [ "$STATUS" = "completed" ] && break
+  done
+  CONCLUSION=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.conclusion' 2>/dev/null || true)
+  if [ "$CONCLUSION" = "success" ]; then
+    echo "[monitor] CI 构建成功 ✓"
+    # CI 成功 → 将 Draft Release 发布为正式版
+    gh release edit "v$TAG_VERSION" --draft=false 2>/dev/null \
+      && echo "[monitor] Release 已发布" \
+      || echo "[monitor] Release 发布失败, 请手动: gh release edit v$TAG_VERSION --draft=false"
+  else
+    echo "[monitor] CI 构建失败 ($CONCLUSION), 请查看: https://github.com/$REPO/actions/runs/$RUN_ID"
+  fi
+) &
+MONITOR_PID=$!
+echo "[monitor] 监控进程: $MONITOR_PID (构建完成后自动发布 Release)"

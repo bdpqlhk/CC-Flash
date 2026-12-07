@@ -1,0 +1,28 @@
+# Release 完整性巡检 —— 发布红线的事后检测层(只读, 不自动修改任何 Release 状态)
+# 为什么需要: release.yml 的 publish 作业是唯一合法发布入口, 但拥有仓库写权限的
+# PAT 仍可绕过 Actions 直接调 Releases API 公开残缺草稿(2026-12-07 v1.3.2.2 实测:
+# android 作业因账户限额未启动, 草稿被外部操作提前公开, 线上 Latest 缺 Android APK)。
+# 本巡检在每个 Release 运行结束后 + 每日各查一次最新"已公开"Release 的资产 allowlist,
+# 不一致只报红告警, 回滚/补传由人工决定。
+name: Release 完整性巡检
+
+on:
+  workflow_run:
+    workflows: ["Release 构建"]
+    types: [completed]
+  schedule:
+    - cron: "41 3 * * *" # 每日兜底: 捕捉无 Release 运行时段的绕过
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 校验最新公开 Release 资产完整性
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/audit-release-assets.py
