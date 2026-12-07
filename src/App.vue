@@ -1817,19 +1817,35 @@ function selectCopyFallback(e) {
 /* 识别图中二维码: 仅桌面端与手机 App; 右键/长按图片菜单打开时后台解码, 命中才出菜单项 */
 const fileQrData = ref("");   // 命中的二维码内容; "" = 非图片/未命中/进行中
 
-/* ---------- 摄像头扫码(手机浏览器): 后摄实时流 + jsQR 解码 → 填入输入框 ---------- */
+/* ---------- 摄像头扫码(手机浏览器): 二维码 → 文本填入输入框 ----------
+   双路径自动择路: 安全上下文(HTTPS/localhost)用后摄实时取景流;
+   局域网 http 下摄像头 API 不存在(Secure-Context-only), 无感降级为
+   「调系统相机拍照 → jsQR 解码」—— 读本地文件不受安全上下文限制,
+   Android/iOS Safari 全可用(capture=environment 直调后摄, 相册选图为附赠能力)。 */
 const qrScanOpen = ref(false);
 let qrScanStream = null;
 let qrScanRaf = 0;
 
 async function openQrScanner() {
+  if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
+    await openLiveQrScanner();
+  } else {
+    pickQrPhoto();
+  }
+}
+
+async function openLiveQrScanner() {
   try {
     qrScanStream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
     });
   } catch (e) {
     diagTick?.("app:qr-scan-open", e);
-    showToast("无法打开摄像头，请检查权限", "error");
+    const n = e && e.name;
+    if (n === "NotAllowedError") showToast("摄像头权限被拒绝：点浏览器地址栏锁图标 → 站点设置 → 允许摄像头后重试", "error", { ms: 4000 });
+    else if (n === "NotFoundError" || n === "OverconstrainedError") showToast("未找到可用摄像头", "error");
+    else if (n === "NotReadableError") showToast("摄像头被其他应用占用，关闭后重试", "error");
+    else showToast("无法打开摄像头：" + (n || "未知错误"), "error");
     return;
   }
   qrScanOpen.value = true;
@@ -1870,6 +1886,32 @@ function stopQrScanner() {
   if (qrScanRaf) { cancelAnimationFrame(qrScanRaf); qrScanRaf = 0; }
   try { qrScanStream && qrScanStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
   qrScanStream = null;
+}
+
+/* 拍照识别降级: 系统相机拍一张(capture=environment)或相册选一张 → decodeQrFromBlob
+   解码 → 填入输入框。取消选择静默返回; 解码失败提示重拍(对准码面/避免反光)。 */
+function pickQrPhoto() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.capture = "environment";
+  input.style.display = "none";
+  document.body.appendChild(input);
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    input.remove();
+    if (!file) return;   // 用户取消拍照/选图
+    try {
+      const text = await decodeQrFromBlob(file);
+      if (!text) { showToast("未识别到二维码，请对准码面重拍（避免反光/模糊）", "error", { ms: 4000 }); return; }
+      chatInput.value = text.slice(0, cfg.value.msgMax);
+      showToast("二维码内容已填入", "success");
+    } catch (e) {
+      diagTick?.("app:qr-pick", e);
+      showToast("图片读取失败，请重试", "error");
+    }
+  });
+  input.click();
 }
 let fileQrToken = 0;          // 菜单快速开关/换文件的竞态令牌: 慢解码不得覆盖新菜单
 async function detectFileQr(name) {
