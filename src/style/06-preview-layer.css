@@ -521,3 +521,36 @@
 /* 纸面亮色下顶栏 URL 盒必须跟着变浅: 沿用深色底会让「运行中」深绿字几乎不可读 */
 [data-mode="light"][data-theme="signal"] .url-box { background: rgba(255,253,247,0.9); }
 [data-theme="signal"] .url-state { font-family: "SF Mono",Menlo,monospace; font-size: 10px; letter-spacing: .06em; }
+
+/* ---------- 摄像头扫码(手机浏览器) ---------- */
+.qr-scan-overlay {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.88);
+}
+.qr-scan-video {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+}
+.qr-scan-frame {
+  position: absolute; top: 50%; left: 50%;
+  width: min(70vw, 280px); height: min(70vw, 280px);
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  border-radius: 12px;
+  pointer-events: none;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+}
+.qr-scan-hint {
+  position: absolute; bottom: 72px; left: 0; right: 0;
+  text-align: center; color: rgba(255,255,255,.8);
+  font-size: 14px; pointer-events: none;
+}
+.qr-scan-close {
+  position: absolute; top: 16px; right: 16px; z-index: 1;
+  width: 36px; height: 36px; border: none; border-radius: 50%;
+  background: rgba(255,255,255,.15); color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+}

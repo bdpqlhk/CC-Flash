@@ -46,7 +46,7 @@
 }
 
 .tx-frow {
-    display: grid; grid-template-columns: 14px var(--frow-thumb) minmax(0, 1fr) auto;
+    display: grid; grid-template-columns: 22px var(--frow-thumb) minmax(0, 1fr) auto;
     gap: 7px; align-items: center; padding: var(--frow-pad) 5px; border-radius: 7px;
 }
 
@@ -54,7 +54,7 @@
 
 .tx-frow.located { outline: 1px solid var(--accent); outline-offset: -1px; }
 
-.tx-check { display: flex; align-items: center; justify-content: center; }
+.tx-check { display: flex; align-items: center; justify-content: center; overflow: hidden; }
 
 .tx-check input { width: 13px; height: 13px; accent-color: var(--accent); }
 
@@ -276,7 +276,7 @@
 
     .tx-check input { width: 16px; height: 16px; }
 
-    .tx-frow { grid-template-columns: 18px var(--frow-thumb) minmax(0, 1fr) auto; }
+    .tx-frow { grid-template-columns: 22px var(--frow-thumb) minmax(0, 1fr) auto; }
 
     .tx-pg button { min-width: 28px; height: 28px; font-size: 13px; }
 }

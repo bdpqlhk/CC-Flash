@@ -1816,6 +1816,61 @@ function selectCopyFallback(e) {
 }
 /* 识别图中二维码: 仅桌面端与手机 App; 右键/长按图片菜单打开时后台解码, 命中才出菜单项 */
 const fileQrData = ref("");   // 命中的二维码内容; "" = 非图片/未命中/进行中
+
+/* ---------- 摄像头扫码(手机浏览器): 后摄实时流 + jsQR 解码 → 填入输入框 ---------- */
+const qrScanOpen = ref(false);
+let qrScanStream = null;
+let qrScanRaf = 0;
+
+async function openQrScanner() {
+  try {
+    qrScanStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+  } catch (e) {
+    diagTick?.("app:qr-scan-open", e);
+    showToast("无法打开摄像头，请检查权限", "error");
+    return;
+  }
+  qrScanOpen.value = true;
+  await nextTick();
+  const video = document.querySelector(".qr-scan-video");
+  if (!video) { stopQrScanner(); return; }
+  video.srcObject = qrScanStream;
+  try { await video.play(); } catch (_) {}
+  // jsQR 惰性加载 + 解码循环(rAF 驱动, 每 ~100ms 解一帧)
+  const { decodeFrame } = await import("./app/qrDecode.js");
+  const canvas = document.createElement("canvas");
+  const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+  const scanLoop = () => {
+    if (!qrScanOpen.value) return;
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx2d.drawImage(video, 0, 0);
+      decodeFrame(ctx2d, canvas.width, canvas.height).then((text) => {
+        if (text && qrScanOpen.value) {
+          qrScanOpen.value = false;
+          stopQrScanner();
+          chatInput.value = text.slice(0, cfg.value.msgMax);
+          showToast("二维码内容已填入", "success");
+          return;
+        }
+        qrScanRaf = requestAnimationFrame(scanLoop);
+      });
+      return;
+    }
+    qrScanRaf = requestAnimationFrame(scanLoop);
+  };
+  qrScanRaf = requestAnimationFrame(scanLoop);
+}
+
+function stopQrScanner() {
+  qrScanOpen.value = false;
+  if (qrScanRaf) { cancelAnimationFrame(qrScanRaf); qrScanRaf = 0; }
+  try { qrScanStream && qrScanStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+  qrScanStream = null;
+}
 let fileQrToken = 0;          // 菜单快速开关/换文件的竞态令牌: 慢解码不得覆盖新菜单
 async function detectFileQr(name) {
   const token = ++fileQrToken;   // 先作废旧令牌: 非图片早返回也不让旧解码挂到新菜单
@@ -2475,6 +2530,12 @@ function confirmDelete(name) {
 function confirmDeleteSelected() {
   if (!selected.value.size || offlineGuard()) return;
   delTargets.value = [...selected.value];
+  showDel.value = true;
+}
+
+function confirmDeleteAll() {
+  if (!allFiles.value.length || offlineGuard()) return;
+  delTargets.value = allFiles.value.map(f => f.name);
   showDel.value = true;
 }
 function closeDel() { showDel.value = false; delTargets.value = []; }
@@ -3334,7 +3395,6 @@ async function toggleVoiceInput() {
   } catch (e) { voiceListening.value = false; showToast("当前环境无法启动语音输入", "error"); }
 }
 /* 扫码入口: 打开本机二维码弹窗, 供其他设备扫描连接 */
-function openScanEntry() { openQr(); }
 let chatOverWarned = false;
 // 会话加载元数据集中收口(2026-12-04 审查 P1-5): 内容签名/首载标记不再挂在
 // 函数属性上, 重置只有 loadMetaReset() 一条路径 —— 新增会话切换路径漏调
@@ -6005,13 +6065,13 @@ async function refreshStatus() {
                           @focus="onInputFocus" @keydown.enter="onChatEnter" @input="onChatInput"></textarea>
                 <!-- 输入框内部最右侧: 语音输入 / 扫码入口（不占输入框外空间） -->
                 <span class="tx-input-tools">
-                  <button type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
+                  <button v-if="isDesktop" type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
                           title="语音输入" aria-label="语音输入" :aria-pressed="voiceListening"
                           @mousedown.prevent @click.stop="toggleVoiceInput">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
                   </button>
-                  <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="扫码：显示本机二维码" aria-label="扫码"
-                          @mousedown.prevent @click.stop="openScanEntry">
+                  <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="扫码：识别二维码内容" aria-label="扫码"
+                          @mousedown.prevent @click.stop="openQrScanner">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
                   </button>
                 </span>
@@ -6141,6 +6201,10 @@ async function refreshStatus() {
               <button v-if="mobileTabbed" class="m-drop" @click="pickFiles(true)"><b>＋ DROP FILES</b><span>上传文件 / 文件夹</span></button>
             </div>
             <div class="tx-files-foot">
+              <button v-if="allFiles.length" class="tx-del tx-del-all" @click="confirmDeleteAll">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                删除所有 ({{ allFiles.length }})
+              </button>
               <button v-if="selectedCount" class="tx-del" @click="confirmDeleteSelected">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                 删除选中 ({{ selectedCount }})
@@ -6977,4 +7041,15 @@ async function refreshStatus() {
       <button v-if="t.action" type="button" class="toast-act" @click="runToastAction(t)">{{ t.action.label }}</button>
     </div>
   </div>
+
+  <!-- 摄像头扫码(手机浏览器): 全屏相机取景 + jsQR 实时解码 → 填入输入框 -->
+  <div v-if="qrScanOpen" class="qr-scan-overlay" @click.self="stopQrScanner">
+    <video ref="qrScanVideo" class="qr-scan-video" autoplay playsinline muted></video>
+    <div class="qr-scan-frame"></div>
+    <p class="qr-scan-hint">对准二维码</p>
+    <button class="qr-scan-close" aria-label="关闭扫码" @click.stop="stopQrScanner">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+
 </template>

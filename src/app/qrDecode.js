@@ -9,6 +9,21 @@ export function isImageFileName(name) {
 }
 
 /** 从图片 Blob 解码二维码; 超大图先等比缩到 maxDim 再解(解码耗时与像素数线性相关) */
+let _jsqr = null;
+/** jsQR 惰性单例: 首次调用时动态加载, 后续复用(摄像头扫码循环频繁调用不走重复 import) */
+async function _loadJsQR() {
+  if (!_jsqr) _jsqr = (await import("jsqr")).default;
+  return _jsqr;
+}
+
+/** 从 canvas 2d context 的当前帧解码二维码(摄像头扫码热路径) */
+export async function decodeFrame(ctx, width, height) {
+  const jsQR = await _loadJsQR();
+  const frame = ctx.getImageData(0, 0, width, height);
+  const code = jsQR(frame.data, frame.width, frame.height);
+  return code && code.data ? code.data : null;
+}
+
 export async function decodeQrFromBlob(blob, maxDim = 1200) {
   if (!blob || typeof document === "undefined") return null;
   const url = URL.createObjectURL(blob);
