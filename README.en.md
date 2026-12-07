@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/bdpqlhk/CC-Flash/actions/workflows/ci.yml/badge.svg)](https://github.com/bdpqlhk/CC-Flash/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?include_prereleases&label=release)](https://github.com/bdpqlhk/CC-Flash/releases)
+[![Downloads](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/total.svg)](https://github.com/bdpqlhk/CC-Flash/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 **CC Flash** is an open-source LAN file transfer tool: start the local service on your computer, then open the address or scan the QR code from a phone, tablet, or another computer. **No login, no cloud, no receiver install required** — speed is whatever your local network can do.

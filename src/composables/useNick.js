@@ -52,9 +52,10 @@ export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) 
     else if (/Safari\//.test(ua) && !/Chrome/.test(ua)) br = " Safari";
     return `${os}${br}`;
   }
-  /* 自动昵称后缀: 单个大写字母 A-Z (旧版是 4 位数字, 首次启动一次性迁移) */
+  /* 自动昵称后缀: 单个大写字母 A-H (旧版是 4 位数字, 首次启动一次性迁移;
+     已分配的旧后缀(含 A-H 之外)保持不变, 只约束新生成的后缀) */
   function randomNickSuffix() {
-    return String.fromCharCode(65 + Math.floor(Math.random() * 26));
+    return String.fromCharCode(65 + Math.floor(Math.random() * 8));
   }
   const autoNick = ref((() => {
     try {

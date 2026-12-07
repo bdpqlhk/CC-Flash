@@ -2,9 +2,10 @@
 
 [English](./README.en.md) | **简体中文**
 
-[![CI](https://github.com/bdpqlhk/CC-Flash/actions/workflows/ci.yml/badge.svg)](https://github.com/bdpqlhk/CC-Flash/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?include_prereleases&label=release)](https://github.com/bdpqlhk/CC-Flash/releases)
+[![下载量](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/total.svg?label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?include_prereleases&label=release)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Android-blue)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
 
 **CC Flash（曹操是快）** 是一个开源的局域网文件互传工具：电脑启动本地服务，手机、平板或其他电脑用浏览器扫码或输入地址即可加入。**不登录、不上云、接收端无需安装**，传输速度取决于你的局域网。
 
@@ -39,17 +40,48 @@
 
 ## 快速开始
 
-### 下载安装
+### 📥 下载
 
-前往 [Releases](https://github.com/bdpqlhk/CC-Flash/releases) 下载最新版本：
+| 平台 | 文件 | 说明 |
+| :--- | :--- | :--- |
+| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.3_aarch64.dmg` | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_1.3.2.3_x64.dmg` | Intel 芯片机型 |
+| **Windows** | `CC-Flash_1.3.2.3_x64-setup.exe` | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.2.3-android-arm64-v8a.apk` | ARM64 设备（Android 7.0+） |
 
-- **macOS**：Apple Silicon 选 `_aarch64.dmg`，Intel 选 `_x64.dmg`，拖入「应用程序」。
-- **Windows**：下载 `_x64-setup.exe`。
-- **Android**：下载 `arm64-v8a` APK，覆盖 Android 7.0+ 主流 64 位机型。
-- **iOS**：用 Safari 打开电脑端地址。
-- **Linux**：参考[构建文档](docs/BUILDING.md)从源码构建。
+前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 
-> 当前 macOS / Windows 安装包未签名：macOS 首次打开请右键 → 打开；Windows 若出现 SmartScreen，请选择「更多信息 → 仍要运行」。
+### 一键安装（macOS）
+
+```bash
+# 自动检测芯片架构并从最新 Release 下载对应 dmg。
+# 不走 api.github.com(未认证仅 60 次/小时/IP, 限流后失败), 而是让 releases/latest
+# 的重定向终点告诉我们最新 tag —— 纯 github.com, 无配额, 发新版本无需改此脚本。
+ARCH=$(uname -m)
+if [ "$ARCH" = "arm64" ]; then
+  PAT="aarch64"
+else
+  PAT="x64"
+fi
+TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' https://github.com/bdpqlhk/CC-Flash/releases/latest \
+  | grep -o 'tag/v[0-9.]*' | head -1 | cut -d/ -f2)
+[ -n "$TAG" ] || { echo "无法解析最新版本号(检查网络后重试)"; exit 1; }
+FILE="CC-Flash_${TAG#v}_${PAT}.dmg"
+curl -L -o "$FILE" "https://github.com/bdpqlhk/CC-Flash/releases/download/$TAG/$FILE" || exit 1
+hdiutil attach "$FILE"
+```
+
+### ⚠️ 首次打开提示
+
+当前构建**未签名、未公证**，首次打开需要手动放行：
+
+- **macOS**：右键点击 App → **打开** → 再次点击「打开」（若仍被拦截：系统设置 → 隐私与安全性 → 「仍要打开」）
+- **Windows**：出现 SmartScreen 提示时，点击 **更多信息 → 仍要运行**
+- **Android**：需在设置中允许「安装未知来源应用」
+
+### 📋 更新日志
+
+完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 三步上手
 

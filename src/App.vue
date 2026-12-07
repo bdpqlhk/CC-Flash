@@ -2538,6 +2538,23 @@ function confirmDeleteAll() {
   delTargets.value = allFiles.value.map(f => f.name);
   showDel.value = true;
 }
+
+/* 底部唯一删除按钮的三态: 未选→删除所有; 部分选中→删除选中; 选中=全部→删除全部。
+   选择可以跨页累积(逐页勾选), 所以"全部"用 every() 判定而非仅看本页全选。 */
+const allSelected = computed(() => {
+  const n = selectedCount.value;
+  return n > 0 && allFiles.value.length > 0 && allFiles.value.every(f => selected.value.has(f.name));
+});
+const deleteBulkLabel = computed(() => {
+  if (!selectedCount.value) return `删除所有 (${allFiles.value.length})`;
+  if (allSelected.value) return `删除全部 (${allFiles.value.length})`;
+  return `删除选中 (${selectedCount.value})`;
+});
+function confirmDeleteBulk() {
+  if (offlineGuard()) return;
+  if (!selectedCount.value || allSelected.value) confirmDeleteAll();
+  else confirmDeleteSelected();
+}
 function closeDel() { showDel.value = false; delTargets.value = []; }
 async function doDelete() {
   const targets = delTargets.value;
@@ -6201,15 +6218,13 @@ async function refreshStatus() {
               <button v-if="mobileTabbed" class="m-drop" @click="pickFiles(true)"><b>＋ DROP FILES</b><span>上传文件 / 文件夹</span></button>
             </div>
             <div class="tx-files-foot">
-              <button v-if="allFiles.length" class="tx-del tx-del-all" @click="confirmDeleteAll">
+              <!-- 底部唯一删除动作: 未选=删除所有 / 部分选中=删除选中 / 选中即全部=删除全部。
+                   不再并列两个删除按钮 —— 全选时"删除所有/删除选中"完全等价, 并列既重复又诱导误触。 -->
+              <button v-if="allFiles.length" class="tx-del" @click="confirmDeleteBulk">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-                删除所有 ({{ allFiles.length }})
+                {{ deleteBulkLabel }}
               </button>
-              <button v-if="selectedCount" class="tx-del" @click="confirmDeleteSelected">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-                删除选中 ({{ selectedCount }})
-              </button>
-              <span v-else-if="filePanelIsSheet() && pageFiles.length" class="tx-files-tip">{{ mobileTabbed ? "点文件打开操作" : "点文件或 ⋯ 操作" }}</span>
+              <span v-if="filePanelIsSheet() && pageFiles.length && !selectedCount" class="tx-files-tip">{{ mobileTabbed ? "点文件打开操作" : "点文件或 ⋯ 操作" }}</span>
               <div class="tx-pg" v-if="totalPages > 1">
                 <button :disabled="currentPage === 1" @click="goPage(currentPage - 1)">‹</button>
                 <template v-for="(it, i) in pageItems" :key="i">
@@ -6895,7 +6910,7 @@ async function refreshStatus() {
       </div>
       <h4>删除文件</h4>
       <p class="app-confirm-msg">{{ delTargets.length > 1
-        ? `确定删除选中的 ${delTargets.length} 个文件吗？此操作不可撤销。`
+        ? `确定删除${delTargets.length >= allFiles.length ? "全部" : "选中的"} ${delTargets.length} 个文件吗？此操作不可撤销。`
         : `确定删除 ${delTargets[0]} 吗？此操作不可撤销。` }}</p>
       <div class="dialog-actions">
         <button class="btn btn-ghost" @click="showDel = false">取消</button>

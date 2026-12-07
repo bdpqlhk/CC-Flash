@@ -159,8 +159,12 @@ perl -pi -e "s/最近发布 tag v[0-9.]+/最近发布 tag v${TAG_VERSION}/" docs
 # 官网页面: 版本展示 + 下载链接 tag 路径 → 最新 tag
 perl -pi -e "s/v1\.3\.2(\.[0-9]+)?/v${TAG_VERSION}/g" docs/site/官网页面.html 2>/dev/null || true
 # 下载链接: CI 产物文件名用 app 版本(三段), 路径用 tag(四段)
-perl -pi -e "s|releases/download/v[0-9.]+/|releases/download/v${TAG_VERSION/.*}/|g" docs/site/官网页面.html 2>/dev/null || true
-git add docs/README.md docs/site/官网页面.html
+perl -pi -e "s|releases/download/v[0-9.]+/|releases/download/v${TAG_VERSION}/|g" docs/site/官网页面.html 2>/dev/null || true
+# README 下载表: 桌面资产名 = CC-Flash_<tag 去 v>_…(与 release.yml 的 CCFLASH_BUILD_VERSION 命名一致),
+# APK = CC-Flash-v<tag>-android-arm64-v8a.apk —— 表格文件名不再需要随版本手改
+perl -pi -e "s/CC-Flash_[0-9.]+_(aarch64\.dmg|x64\.dmg|x64-setup\.exe)/CC-Flash_${TAG_VERSION}_\$1/g" README.md 2>/dev/null || true
+perl -pi -e "s/CC-Flash-v[0-9.]+-android-arm64-v8a\.apk/CC-Flash-v${TAG_VERSION}-android-arm64-v8a.apk/g" README.md 2>/dev/null || true
+git add docs/README.md docs/site/官网页面.html README.md
 echo "docs/README.md → $(grep -m1 '最近发布 tag' docs/README.md)"
 echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"
 
@@ -370,9 +374,11 @@ else
   echo "⚠ CHANGELOG 中未找到 $TAG_VERSION 对应条目, 请手动填写 Release 说明"
 fi
 
-# ---------- 8) 后台监控构建 → 成功自动发布 / 失败报错 ----------
+# ---------- 8) 后台监控构建 → 成功/失败都只报告(发布由 workflow publish 作业执行) ----------
+# 发布红线(见 release.yml 文件头): 草稿→正式唯一入口是 publish 作业。本监控只读,
+# 不再代为发布 —— 此处历史上的 --draft=false 曾绕过双绿门禁(2026-12-07 事故链一环)。
 echo
-echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟)..."
+echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟, 只监控不发布)..."
 (
   SHA="$(git rev-parse HEAD)"
   RUN_ID=""
@@ -393,14 +399,10 @@ echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟)..."
   done
   CONCLUSION=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.conclusion' 2>/dev/null || true)
   if [ "$CONCLUSION" = "success" ]; then
-    echo "[monitor] CI 构建成功 ✓"
-    # CI 成功 → 将 Draft Release 发布为正式版
-    gh release edit "v$TAG_VERSION" --draft=false 2>/dev/null \
-      && echo "[monitor] Release 已发布" \
-      || echo "[monitor] Release 发布失败, 请手动: gh release edit v$TAG_VERSION --draft=false"
+    echo "[monitor] CI 构建成功 ✓ (Release 由 workflow publish 作业发布, 状态请看 Release 页)"
   else
     echo "[monitor] CI 构建失败 ($CONCLUSION), 请查看: https://github.com/$REPO/actions/runs/$RUN_ID"
   fi
 ) &
 MONITOR_PID=$!
-echo "[monitor] 监控进程: $MONITOR_PID (构建完成后自动发布 Release)"
+echo "[monitor] 监控进程: $MONITOR_PID (只监控不发布)"

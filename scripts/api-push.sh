@@ -3,6 +3,7 @@
 # 用法: bash scripts/api-push.sh <标签名>   (在仓库根目录执行; 提交信息取 .git-commit-msg.txt 或最新提交)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ROOT="$(pwd)"   # guard-common.sh 按 $ROOT 定位(与 release.sh 同源); 此前未定义, set -u 下必崩
 # REPO 从 gh 推导: 硬编码在 fork/改名场景会推错仓库
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 TAG="${1:?用法: $0 <标签名>}"

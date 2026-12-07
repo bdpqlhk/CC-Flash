@@ -7,6 +7,16 @@
 
 ## 最近版本
 
+### 2026-12-07 v1.3.2.3（下载体验与交互优化 + 依赖安全修复）
+
+- 🏷 **README 下载区重做**：下载量徽章（Shields.io，置顶）+ 版本/许可证/平台徽章；分平台下载表（dmg×2 / exe / APK 实际文件名）；macOS 一键安装脚本（自动识别芯片架构，经 `releases/latest` 重定向解析最新 tag，不依赖 api.github.com 免限流，发新版本零维护）。
+- 🗑 **共享文件删除交互三态合一**：底部唯一删除动作——未选=「删除所有」/ 部分选中=「删除选中」/ 选中即全部=「删除全部」；消除全选时两枚等价红按钮并列的重复与误触；确认弹窗文案如实区分「全部 / 选中的」。
+- 🔤 **设备昵称后缀**：自动后缀字母池 A-Z → A-H；已分配的旧后缀保持不变。
+- 🩹 **依赖安全**：serde_json 1.0.154 → 1.0.157（RUSTSEC-2026-0649 RawValue 反序列化校验缺失；本项目未使用 RawValue，零实际暴露）。
+- 🔧 **发版基建**：修复官网下载链接 404（release.sh 版本替换截断）与 api-push.sh ROOT 未定义崩溃；release.sh 监控节改为只监控不发布（发布唯一入口 = workflow publish 作业，发布红线）；README 下载表文件名随发版自动同步。
+
+## 最近版本
+
 ### 2026-12-07 v1.3.2.2 重发（UI 修复批 + 发版基建加固）
 
 - 🧩 **UI 修复批**（f8d47d6）：文件列表复选框遮挡修复；文件列表新增「删除所有」按钮；语音入口按端裁剪；摄像头扫码入口修复。
@@ -15,7 +25,7 @@
 
 ## 最近版本
 
-### 2026-12-06 全量深度检查与修复批（工作树，未发版）
+### 2026-12-06 全量深度检查与修复批（已发版 v1.3.2.1）
 
 - 🔍 **六路并行全量深查**（服务端 15 模块全文/App.vue 7,000 行/13+ composables/平台配置/跨层一致性，非仅本次改动），发现并修复：
 - 🩹 **P0×2**：① `resetSessionState` 残留悬空引用 `loadingFiles`（B2 拆分迁移遗漏）→ 移动 App 的停止/重启/重试服务三路径必抛 ReferenceError 且 `mobileControlBusy` 永久卡死——修复：useFiles 导出 `resetFilesInflight()`（互斥标志+节流定时器一并复位），App.vue 改走钩子；onUnmounted 的 `filesThrottleTimer` 悬空同步清除。② 语音结果契约断裂——服务端原样转发讯飞大模型版帧而前端按旧听写格式解析，转写永不回填 → `useXfyunVoice` 重写：按 `data.cn.st.rt`/`msg_type` 解析、type 0 句确定/type 1 中间、committed+interim 组装。
@@ -42,7 +52,7 @@
 - 📦 **依赖**：`hmac 0.12`/`sha2 0.10`/`base64 0.22`/`httpdate 1`（签名链）、`tokio-tungstenite` 升为**主依赖并启用 rustls-tls-webpki-roots**（wss 出站必须 TLS；rustls 纯 Rust 免系统 openssl，Linux CI 友好）。**体积代价**：binary 4,267,952 → 4,683,184 B（+415KB，TLS 栈），DMG 终版 3,230,637 B；换取真实可用的壳内语音输入（WKWebView 不提供 Web Speech，此前桌面壳内语音实际不可用）。
 - ✅ 门禁：cargo check/clippy 0、`cargo test` **103 过/1 忽略**、`node --test` **85/85**、`npm run build` 通过；探针实测——未配置时 `/api/voice/status` 404→前端正确回落（xfyunOk=false、听写启动）、错误提示分档（权限/服务错误/静默收尾）；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、终版 DMG **3,230,637 B**。**待凭证激活**：填入三凭证后真机点语音按钮实测转写链路（讯飞 wss 连通→出字→60s 会话收尾）。
 
-### 2026-12-06 扫码入口与图中二维码识别（工作树，未发版）
+### 2026-12-06 扫码入口与图中二维码识别（已发版 v1.3.2.1）
 
 - 📱 **扫码入口裁剪**：输入框内右侧的扫码入口改为**仅手机浏览器**显示（`!isDesktop && touchOnly`——无壳触屏设备）；桌面壳/手机 App/桌面浏览器不再显示（桌面与手机 App 有更直接的连接方式）。
 - 🎨 **扫码图标更换**：原"二维码方块"图标语义不清（像二维码本身不像"扫码"），换为通用**扫描框**图标（四角框 + 中线）。
@@ -50,7 +60,7 @@
 - 🧷 **端上细节**：识别仅桌面壳与手机 App 触发（浏览器端不下载不解码）；下载走与预览同源的票据/Pin 链路，配对保护文件识别不出时菜单项不出现。
 - ✅ 门禁：`node --test` **85/85**、`npm run build` ✓、`cargo test` **103 过/1 忽略**、clippy 0；探针实测：桌面浏览器扫码入口=0/语音=1，手机浏览器扫码入口=1 且图标=扫描框，jsQR 真解码提取 `https://…` 数据 ✓、坏图返回 null ✓、扩展名门控 ✓；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、终版 DMG **3,014,351 B**（+90KB 为 jsQR 按需 chunk）。
 
-### 2026-12-06 架构优化（工作树，未发版）
+### 2026-12-06 架构优化（已发版 v1.3.2.1）
 
 - 🧱 **类型化契约**：服务端新增 `server/contracts.rs`（`ServiceSnapshot`/`FrontendConfig`/`PollIntervals`/`InfoResponse`/`ControlStatusResponse`/`CommandResult`，serde camelCase 单一序列化口径，`ServicePhase` 三态补上优雅停服可观测语义），`chat.rs`/`pin.rs`/`runtime.rs` 的手写 `json!` 字面量全部改为类型化结构，`service_snapshot()` 成为状态快照唯一来源；前端新增 `src/contracts/runtime.js` 运行时归一化器（坏类型走安全默认值，新字段原样透传）。
 - 🗂 **模块注册表 + 视图路由 + 生命周期**：`src/modules/`（视图 id/旧入口别名/环境可用性单点登记，重复与别名冲突启动期即抛错）、`src/app/useViewRouter.js`（setView 语义单源：切换联动/已读标记/草稿高度）、`src/app/createLifecycle.js`（监听器与定时器统一登记、卸载逆序清理、disposed 安全）。
@@ -63,7 +73,7 @@
 - 🔄 **服务端生命周期聚合（B3 批次一+二，完成）**：批次一把 `runtime.rs` 的 `STOPPING`/`STOP_IN_FLIGHT`/`LAST_PREFERRED_PORT` 三个散 static 收拢为单点 `LifecycleState`（访问走 `stopping()`/`stop_in_flight()` 访问器，diagnostics/transfer 6 处跨模块调用点机械改名）；批次二把原 `ws.rs` 的 `PORT` 收拢为 `service_port()` 访问器（runtime 写 + discovery 5 读 + 服务快照统一口径）——调用面与存储解耦，后续换 `Arc<ServerState>` 注入只动 runtime.rs 内部。`PEER_CONN` 为函数内自持单点、`running_slot` 已是访问器形态，维持原状。
 - ✅ 门禁：`cargo test` **103 过/1 忽略**、clippy 0、`node --test` **85/85**（新增 ws-bus 5 / layers 8 / contracts-sync 4 / seen-watermark 6 / capabilities 5 等）、`npm run build` 通过；三轮自测 p1/p2/p3 **0 失败**、八档 UX **19/19**、产物瘦身三遍到地板（卷图标候选 29,773B > 原版 9,606B 不替换；UDZO 3,502,866 > UDBZ 2,924,434 维持 UDBZ），release 冒烟通过，终版 DMG **2,924,434 B**。
 
-### 2026-12-05 晚（工作树，未发版）
+### 2026-12-05 晚（已发版 v1.3.2）
 
 - 🖼 **安装窗**：窗口 560×420 → **640×480**、图标 104 → **128pt**、背景按新尺寸重出（1280×960 @144DPI，说明文字矢量重绘）；修复 macOS 15 下 Finder 不再持久化 `.DS_Store` 导致安装窗回到默认布局的问题——改为构建期直接写 `.DS_Store`（`scripts/vendor` 内置 MIT 许可的 `ds_store`/`mac_alias`，模板 `dmg-assets/ds-store-template`），`verify-dmg.sh` 增加布局校验。**图标边缘优化（12-06 终版）**：以原 icns 成员为画布分档锐化（256px r1.6/p95、512 r2.2/p85、128 r1.2/p75、64/32 递减、16 不锐化，仅动 RGB、alpha 不动，全套 9 成员、去 512px 冗余 ic14）——期间验证了 `assets/brand/ccflash-logo-1024.png` 母版路线并否决（合成白底口径仅 186 vs 原成员 722，母版本身更软）；关闭 QuickLook 预览。系统渲染器（NSImage）同口径复测 **722.7→905.6**（@256）、**441.0→543.1**（@192），安装窗截图同口径 **561.4→667.8**；4 倍放大轮廓更紧、无光晕。icns 114KB→331KB、DMG ≈2.8MB。
 - 🎛 **桌面消息发送页**：设备入口图标替换为用户提供的绿色风车图（按原图去白底、保留原色，不重绘），按钮放大（30px 高 / 13.5px 字 / 17px 图标）；输入框**内部最右侧**新增语音输入与扫码入口（语音走 Web Speech API、不支持时明确提示；扫码打开本机二维码），文字区内边距避让。三遍自测发现并修复两处语音边界：听写过程中手动编辑输入框不再被识别结果覆盖（自动重定起点）；`no-speech`/`aborted` 静默结束不再误报"识别失败"（仅权限类错误提示），fake-SR 动态测试 12/12。**风车图深度优化（12-06）**：旧版去白底误用 `alpha=1-min(R,G,B)/255`（只对黑色剪影成立），彩色图形 49% 像素沦为半透明导致发糊；改从用户原图 78×88 正规抠底（边界洪泛去白 + 边缘带按内部色反推 alpha 并反预乘），按 17px 实际显示尺寸定制瓣缝宽度（腐蚀 1px），生成 17px 的 4 倍整数 68px 资产；半透明占比 49%→20%，17px 显示模拟瓣缝清晰可辨，真实壳 8 倍放大复核。
