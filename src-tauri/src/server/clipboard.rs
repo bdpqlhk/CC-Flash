@@ -98,29 +98,37 @@ pub fn flush_persistents() {
         let _ = write_secret_atomic(&path, id.to_string().as_bytes());
     }
     if let Some(path) = file_events_file() {
-        let json = {
+        // 快照与取序号必须在同一临界区: 分离时在途调度任务(200ms 合并窗口)可用
+        // 更新的序号把本快照标记为已保存, 停服瞬间最后一条文件事件不落盘(终审 P3,
+        // 与 chat 分支/调度侧同款修复对齐)
+        let snapshot = {
             let q = file_events().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*q).ok()
+            serde_json::to_vec(&*q)
+                .ok()
+                .map(|json| (FILE_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1, json))
         };
-        if let Some(json) = json {
+        if let Some((seq, json)) = snapshot {
             // 与 schedule_file_events_save 共用 file_save_lock + 序号推进:
             // 停服/退出的直写不能被在途调度任务用旧快照覆盖(200ms 合并窗口内)
             let _g = file_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let seq = FILE_SAVE_SEQ.load(Ordering::SeqCst);
             if write_secret_atomic(&path, &json).is_ok() {
                 FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
             }
         }
     }
     if let Some(path) = shared_clip_file() {
-        let json = {
+        // 快照与取号同临界区(fetch_add 专属序号): 用 load 会拿到在途调度任务的
+        // 更大序号把本快照标成"已保存", 且直写旧快照会回滚新内容(终审第 6 遍 P3,
+        // 第 4 遍只改了 file-events 分支, 本分支漏改 —— 与 chat/file-events 对齐)
+        let snapshot = {
             let c = shared_clip().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*c).ok()
+            serde_json::to_vec(&*c)
+                .ok()
+                .map(|json| (clip_save_seq(), json))
         };
-        if let Some(json) = json {
-            // 与 schedule_clip_save 共用 clip_save_lock + 序号推进(同类修复)
+        if let Some((seq, json)) = snapshot {
+            // 与 schedule_clip_save 共用 clip_save_lock + 序号推进
             let _g = clip_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let seq = CLIP_SAVE_SEQ.load(Ordering::SeqCst);
             if write_secret_atomic(&path, &json).is_ok() {
                 CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
             }

@@ -148,15 +148,16 @@ export function useChat({
       console.error(e);
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数,
       // 把本机 IP 推进退避锁定(与其他 needPin 短路口径一致, 2026-12-07 审查 P1)
-      if (e && e.status === 401) { loadingChat = false; return; }
+      if (e && e.status === 401) { loadingChat = false; reloadChatQueued = false; return; }
       // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
       chatRetryMs = Math.min(chatRetryMs * 2, 30000);
       const wait = chatRetryMs;
+      // setTimeout(0) 延后递归: 同步递归会把递归调用刚置位的 loadingChat 被外层收尾覆盖
       setTimeout(() => { if (wsOpen()) loadChat(); else chatRetryMs = 2000; }, wait);
     }
     finally { clearTimeout(timer); }
     loadingChat = false;
-    if (reloadChatQueued) { reloadChatQueued = false; loadChat(); }
+    if (reloadChatQueued) { reloadChatQueued = false; setTimeout(() => loadChat(), 0); }
   }
 
   // 聊天推送事件的注册随写侧走: chat:new/chat:changed 是纯聊天域, 新聊天事件在此 on 一行

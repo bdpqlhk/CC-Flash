@@ -194,7 +194,7 @@ pub(crate) fn dedup_rel_name(dir: &Path, rel: &str) -> String {
             return full;
         }
     }
-    rel.to_string() // 千级变体全占(实际不可达): 回落旧版覆盖行为
+    rel.to_string() // 千级变体全占(实际不可达): 回落后由 publish 的 AlreadyExists 兜底为 409, 绝不覆盖
 }
 
 /// 可安全 inline 预览的扩展名: 排除 html/svg/xml 等能在服务同源执行脚本的类型
@@ -504,7 +504,10 @@ impl Drop for UploadStage {
 /// 删除/中止后自底向上剪掉空目录(至共享根, 最多 8 层): 列表不展示空目录,
 /// 不剪会永久残留且应用内无法清理(B2-7)。只删空目录, 有内容即停, 不碰用户数据。
 pub(crate) fn prune_empty_parents(start: &std::path::Path) {
-    let share = share_dir();
+    // canonical 化后再做边界比较: share 含符号链接组件时, 删除侧传入的 canonical
+    // victim 父目录 starts_with(非 canonical share) 恒 false, 剪枝整体失效(终审 P3)
+    let share_raw = share_dir();
+    let share = std::fs::canonicalize(&share_raw).unwrap_or(share_raw);
     let mut cur = start.to_path_buf();
     for _ in 0..8 {
         if cur == share || !cur.starts_with(&share) {
@@ -1077,6 +1080,31 @@ pub(crate) fn chat_admit(peer: std::net::IpAddr) -> bool {
         *e = (0, now);
     }
     if e.0 >= CHAT_PER_MIN {
+        return false;
+    }
+    e.0 = e.0.saturating_add(1);
+    true
+}
+
+/// OCR 云端识别限流: 每次调用消耗百度免费月额度, 与聊天"额度够用"不同 ——
+/// 10 次/分钟/IP + map 容量上限, 防单设备把全端共享的月配额几分钟烧光(审查 P2)。
+pub(crate) const OCR_PER_MIN: u32 = 10;
+pub(crate) fn ocr_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+    static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
+        OnceLock::new();
+    RATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+pub(crate) fn ocr_admit(peer: std::net::IpAddr) -> bool {
+    let now = std::time::Instant::now();
+    let mut m = ocr_rate().lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() > LOG_RATE_CAP {
+        m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 60);
+    }
+    let e = m.entry(rate_key(peer)).or_insert((0, now));
+    if now.duration_since(e.1).as_secs() >= 60 {
+        *e = (0, now);
+    }
+    if e.0 >= OCR_PER_MIN {
         return false;
     }
     e.0 = e.0.saturating_add(1);

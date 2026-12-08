@@ -103,7 +103,6 @@ import { useXfyunVoice } from "./app/useXfyunVoice.js";
 import { useChat } from "./app/useChat.js";
 import { useFiles } from "./app/useFiles.js";
 import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas } from "./app/qrDecode.js";
-import { recognizeCanvas } from "./app/ocr.js";
 import { defineLayer, createLayerRegistry } from "./app/layers.js";
 // 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
 // 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
@@ -562,7 +561,7 @@ async function toggleAccessPin() {
     if (mobileShell && pinEnabled.value) {
       const yes = await appConfirm({
         title: "关闭访问令牌保护",
-        message: "关闭后同一 Wi-Fi 下的设备无需配对码即可读写本机共享文件与聊天；Android 的本机回环地址也不按应用隔离。确定关闭吗？",
+        message: "关闭后同一局域网内的设备无需配对码即可读写本机共享文件与聊天；Android 的本机回环地址也不按应用隔离。确定关闭吗？",
         confirmText: "关闭保护", danger: true, icon: "shield",
       });
       if (!yes) return;
@@ -1007,7 +1006,7 @@ async function applyShareDir(path) {
   }
   const yes = await appConfirm({
     title: "高风险共享目录",
-    message: `「${path}」是家目录、其上级或磁盘根目录。\n共享后同一 Wi-Fi 内的任何设备都能读取、覆盖、删除其中的全部文件。确定继续吗？`,
+    message: `「${path}」是家目录、其上级或磁盘根目录。\n共享后同一局域网内的任何设备都能读取、覆盖、删除其中的全部文件。确定继续吗？`,
     confirmText: "仍然共享", danger: true,
   });
   if (!yes) return finish({ ok: false, cancelled: true });
@@ -1182,6 +1181,8 @@ const qrFloatEnabled = ref((() => {
    startDragging 是异步原生拖拽(macOS/Linux 发起即返回), 不能当"拖完"信号 ——
    吸附挂在 onMoved 静默 140ms 的防抖上, 拖拽/系统移窗停顿后统一贴边。 */
 const PET_ORB_W = 96, PET_ORB_H = 96, PET_CARD_W = 136, PET_CARD_H = 190;
+/* 拖拽/上传模式专用尺寸: 外环与上下标签需要更大舞台(参照设计稿比例) */
+const PET_DROP_W = 180, PET_DROP_H = 210;
 const PET_DOCK_KEY = "wft-qr-pet-dock";
 const qrPetExpanded = ref(false);   // 几何态: 决定窗口尺寸与半隐/贴边(petApply 执行时读它)
 const qrPetShown = ref(false);      // 展示态: 模板 expanded class —— 与几何态解耦, 过渡零挤压帧
@@ -1458,11 +1459,13 @@ async function _petApply() {
     if (!wa) { petDiag({ fn: "apply-fail", why: "wa" }); return false; }
     if (!petDock) { petDiag({ fn: "apply-fail", why: "dock" }); return false; }
     petWaFallback = !!wa.viaFallback;   // 记忆屏离线中: heal 见它回归后主动归位
-    // 展开扫码卡、复制提示、拖拽/上传提示都用卡片尺寸; 后两者只显示球+标签
-    const expanded = qrPetExpanded.value || petHint.value || petDropVisible();
-    const w = expanded ? PET_CARD_W : PET_ORB_W;
-    const h = expanded ? PET_CARD_H : PET_ORB_H;
-    const pos = petDockPos(petDock.edge, petDock.cross, w, h, wa, !expanded);
+    // 展开扫码卡、复制提示、拖拽/上传提示都用卡片尺寸; 后两者只显示球+标签。
+    // 拖拽/上传模式专用更大尺寸: 外环放大后需要额外舞台(终审 UX 批)
+    const drop = petDropVisible();
+    const expanded = qrPetExpanded.value || petHint.value || drop;
+    const w = drop ? PET_DROP_W : expanded ? PET_CARD_W : PET_ORB_W;
+    const h = drop ? PET_DROP_H : expanded ? PET_CARD_H : PET_ORB_H;
+    const pos = petDockPos(petDock.edge, petDock.cross, w, h, wa, !drop && !expanded);
     // 顺序按状态走, 过渡期间永不露出屏幕外:
     // 展开 = 先就位(完整贴边)再放大(原点固定向屏内生长); 收拢 = 先缩小再滑入半隐
     if (expanded) {
@@ -1880,16 +1883,23 @@ async function openLiveQrScanner() {
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       ctx2d.drawImage(video, 0, 0);
-      decodeFrame(ctx2d, canvas.width, canvas.height).then((text) => {
-        if (text && qrScanOpen.value) {
+      decodeFrame(ctx2d, canvas.width, canvas.height)
+        .then((text) => {
+          if (text && qrScanOpen.value) {
+            qrScanOpen.value = false;
+            stopQrScanner();
+            chatInput.value = text.slice(0, cfg.value.msgMax);
+            showToast("二维码内容已填入", "success");
+            return;
+          }
+          qrScanRaf = requestAnimationFrame(scanLoop);
+        })
+        .catch(() => {
+          // 解码库动态加载失败(弱网/旧 chunk 404): 停止扫码并提示, 而非摄像头常亮黑屏
           qrScanOpen.value = false;
           stopQrScanner();
-          chatInput.value = text.slice(0, cfg.value.msgMax);
-          showToast("二维码内容已填入", "success");
-          return;
-        }
-        qrScanRaf = requestAnimationFrame(scanLoop);
-      });
+          showToast("识别组件加载失败，请关闭后重试", "error");
+        });
       return;
     }
     qrScanRaf = requestAnimationFrame(scanLoop);
@@ -1905,7 +1915,7 @@ function stopQrScanner() {
 }
 
 /* 拍照识别: 系统相机拍一张(capture=environment)或相册选一张 →
-   先二维码(jsQR 多尺度+双极性), 未命中再 OCR(tesseract 中英, 按需加载) → 填入输入框。
+   先二维码(jsQR 多尺度+双极性), 未命中再走云端文字识别(百度通用文字识别, 电脑端配置凭证) → 填入输入框。
    取消选择静默返回; 两路都失败提示重拍。原图先等比缩到 1600, 识别耗时与像素线性相关。 */
 function pickQrPhoto() {
   const input = document.createElement("input");
@@ -1939,20 +1949,34 @@ function pickQrPhoto() {
         showToast("二维码内容已填入", "success");
         return;
       }
-      showToast("二维码未识别，正在尝试文字识别(OCR)…", "success", { ms: 4000 });
-      // decodeQrFromCanvas 已把 cv 缩到 ≤900 供 jsQR; OCR 用原 1600 缩放尺寸重画一张,
-      // 精度不被 QR 阶段的缩图拖低(终审 P3)
-      const ocrCv = document.createElement("canvas");
-      ocrCv.width = w;
-      ocrCv.height = h;
-      ocrCv.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
-      const text = await recognizeCanvas(ocrCv);
-      if (text) {
-        chatInput.value = text.slice(0, cfg.value.msgMax);
-        showToast("文字已识别填入", "success");
-      } else {
-        showToast("未识别到二维码或文字，请对准后重拍（避免反光/模糊）", "error", { ms: 4000 });
+      showToast("正在识别中…", "success", { ms: 4000 });
+      // OCR 走云端百度通用文字识别: 拍照图(jpeg 1600px)→本机服务→百度→文字回传。
+      // 凭证只在电脑端(服务端), 未配置时给出配置指引; 识别失败可能为额度耗尽(429)。
+      const b64source = await new Promise((resolve, reject) => {
+        cv.toBlob((bl) => (bl ? resolve(bl) : reject(new Error("canvas toBlob failed"))), "image/jpeg", 0.9);
+      });
+      const r = await apiFetch(apiBase.value + API.ocrBaidu, {
+        method: "POST",
+        body: b64source,
+        headers: { "content-type": "image/jpeg" },
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        // 503=电脑端未配置云端识别(服务端不用 401: apiFetch 会把 401 当配对失效
+        // 清码弹框): 给手机用户看得懂的指引(服务端原文是给电脑操作者的)
+        const msg = r.status === 503
+          ? "文字识别未开启：请在电脑端配置后使用（二维码识别不受影响）"
+          : (d.error || `云端文字识别失败 (${r.status})`);
+        showToast(msg, "error", { ms: 5000 });
+        return;
       }
+      const d = await r.json();
+      if (!d.text) {
+        showToast("未识别到文字，请对准后重拍（避免反光/模糊）", "error", { ms: 4000 });
+        return;
+      }
+      chatInput.value = d.text.slice(0, cfg.value.msgMax);
+      showToast("文字已识别填入", "success");
     } catch (e) {
       diagTick?.("app:qr-pick", e);
       showToast("图片读取失败，请重试（HEIC 等格式浏览器可能无法解码，可转 JPEG 后再试）", "error", { ms: 4000 });
@@ -3478,8 +3502,9 @@ async function toggleVoiceInput() {
     if (voiceListening.value) { xfyunVoice.stop(); return; }
     xfyunVoice.start({
       onText: () => autoGrowInput(),
-      onFinished: (reason) => {
-        if (reason === "error") showToast("语音识别服务出错，请改用键盘输入", "error");
+      onFinished: (reason, detail) => {
+        if (reason === "error") showToast(detail || "语音识别服务出错，请改用键盘输入", "error", { ms: 5000 });
+        else if (reason === "closed") showToast("语音识别连接中断，请重新点击麦克风", "error", { ms: 4000 });
         else if (reason === "mic_denied") showToast(micDeniedHint(), "error");
         else if (reason === "insecure") showToast("当前页面为非安全上下文(HTTP)，浏览器不提供麦克风；请改用键盘输入或使用桌面/手机 App", "error");
         autoGrowInput();
@@ -4864,7 +4889,7 @@ const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
   sessionEpochOf: () => sessionEpoch,
   allFiles, filesTruncated, remoteFiles, refreshing,
   currentPage, totalPages, selected, loadMeta,
-  uploads, uploadName, lastSelfUploadAtOf: () => lastSelfUploadAt,
+  uploads, uploadName,
   atBottom, jumpCount,
   scrollChats, showToast,
   wsOpen: () => !!(ws && ws.readyState === WebSocket.OPEN),
@@ -5753,7 +5778,7 @@ async function refreshStatus() {
       <div v-if="isRealDesktop" class="topbar">
         <div class="topbar-head">
           <h2>{{ viewTitle }}</h2>
-          <div class="sub">{{ running ? (lanActive ? "同一 Wi-Fi 下的设备扫码或复制地址即可访问" : "仅本机模式 · 其他设备无法访问（到「CC设置」开启局域网）") : "服务未启动 —— 到「服务中心」页启动" }}</div>
+          <div class="sub">{{ running ? (lanActive ? "同一局域网内的设备扫码或复制地址即可访问" : "仅本机模式 · 其他设备无法访问（到「CC设置」开启局域网）") : "服务未启动 —— 到「服务中心」页启动" }}</div>
         </div>
         <div class="topbar-url">
           <div class="url-box">
@@ -5918,7 +5943,7 @@ async function refreshStatus() {
                   设备
                   <b v-if="peers.length" class="tx-dev-count">{{ peers.length }}</b>
                 </button>
-                <span>{{ running ? (lanActive ? "同一 Wi-Fi · 局域网实时互通" : "仅本机模式") : "服务未启动" }}</span>
+                <span>{{ running ? (lanActive ? "同一局域网 · 实时互通" : "仅本机模式") : "服务未启动" }}</span>
               </div>
               <span v-if="!isRealDesktop && !mobileShell" class="tx-room" aria-hidden="true"><img class="tx-room-logo" src="/logo-v20261130.png" alt="" /></span>
               <div v-if="!isRealDesktop" class="tx-room-title">
@@ -5934,7 +5959,7 @@ async function refreshStatus() {
                       <i class="live-dot" aria-hidden="true"></i><span class="chip-label">{{ running ? "实时" : "已停止" }}</span>
                     </span>
                   </div>
-                  <p>{{ running ? (lanActive ? "同一 Wi-Fi · 局域网实时互通" : "仅本机模式") : "服务未启动" }}</p>
+                  <p>{{ running ? (lanActive ? "同一局域网 · 实时互通" : "仅本机模式") : "服务未启动" }}</p>
                 </template>
               </div>
               <button v-if="mobileTabbed" class="m-head-act m-head-dots" title="更多" aria-label="更多"
@@ -6202,7 +6227,7 @@ async function refreshStatus() {
                   </button>
                   <button v-if="scanEntryVisible" type="button" class="tx-inline-btn" title="拍照识别：二维码 / 文字(OCR)" aria-label="拍照识别二维码或文字"
                           @mousedown.prevent @click.stop="openQrScanner">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7.5 8.5h9M12 8.5V16"/></svg>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="6" y="6" width="3.2" height="3.2" fill="currentColor" stroke="none"/><rect x="10.8" y="6" width="3.2" height="3.2" fill="currentColor" stroke="none"/><rect x="6" y="10.8" width="3.2" height="3.2" fill="currentColor" stroke="none"/><path d="M11.5 12h4.5"/><path d="M11.5 15.5h6"/></svg>
                   </button>
                 </span>
               </div>
@@ -6450,7 +6475,7 @@ async function refreshStatus() {
           <div v-if="!openLanEnabled || discoverLanPending" class="setting-row">
             <div class="setting-info">
               <div class="setting-title">局域网访问</div>
-              <div class="setting-desc">{{ discoverLanPending ? "设置已保存，重启服务后同一 Wi-Fi 的设备才能访问。" : "目前仅限本机访问。要与同一 Wi-Fi 的设备共享，请开启局域网访问。" }}</div>
+              <div class="setting-desc">{{ discoverLanPending ? "设置已保存，重启服务后同一局域网的设备才能访问。" : "目前仅限本机访问。要与同一局域网的设备共享，请开启局域网访问。" }}</div>
             </div>
             <button class="btn btn-ghost" :disabled="lanBusy" @click="handleLanDiscoverAction">{{ discoverLanPending ? "重启以生效" : "开启局域网访问" }}</button>
           </div>
@@ -6468,7 +6493,7 @@ async function refreshStatus() {
             <div class="setting-info">
               <div class="setting-title">访问令牌保护</div>
               <div class="setting-desc">
-                开启后同一 Wi-Fi 下的设备需输入配对码才能使用（本机不受影响）
+                开启后同一局域网内的设备需输入配对码才能使用（本机不受影响）
                 <template v-if="pinEnabled"> · 当前令牌 <b>{{ pinCode }}</b></template>
               </div>
             </div>
@@ -6496,7 +6521,7 @@ async function refreshStatus() {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-title">悬浮二维码</div>
-              <div class="setting-desc">开启后在电脑桌面界面常驻展示，可拖动、隐藏或关闭</div>
+              <div class="setting-desc">开启后在电脑桌面常驻展示，可拖动、隐藏或关闭；拖文件到悬浮码即可上传</div>
             </div>
             <button class="switch" :class="{ on: qrFloatEnabled }" role="switch" :aria-checked="qrFloatEnabled"
                     aria-label="悬浮二维码" :title="qrFloatEnabled ? '点击关闭' : '点击开启'" @click="toggleQrFloatEnabled">
@@ -6768,10 +6793,10 @@ async function refreshStatus() {
 
   <!-- 手机 App 首次运行: 是否允许同 Wi-Fi 设备发现本机 -->
   <div v-if="lanAskOpen" class="dialog-overlay" @click.self="dismissLanAsk">
-    <div class="dialog-box lan-ask-box">
+    <div class="dialog-box lan-ask-box" role="dialog" aria-modal="true">
       <div class="lan-ask-ic" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 9.9a10 10 0 0 1 14.2 0"/><path d="M7.8 13a6 6 0 0 1 8.4 0"/><path d="M10.6 16a2.2 2.2 0 0 1 2.8 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg></div>
       <h4>开启局域网访问？</h4>
-      <p class="lan-ask-sub">同一 Wi-Fi 的设备将能发现本机、访问共享文件和收发消息。{{ running ? "确认后会重启服务，中断当前连接。" : "设置将在下次启动服务时生效。" }}{{ pinEnabled || lanAskPin ? "其他设备需输入配对码。" : "未开启令牌保护，其他设备无需配对。" }}</p>
+      <p class="lan-ask-sub">同一局域网的设备将能发现本机、访问共享文件和收发消息。{{ running ? "确认后会重启服务，中断当前连接。" : "设置将在下次启动服务时生效。" }}{{ pinEnabled || lanAskPin ? "其他设备需输入配对码。" : "未开启令牌保护，其他设备无需配对。" }}</p>
       <label v-if="!pinEnabled" class="lan-ask-pin">
         <input type="checkbox" v-model="lanAskPin" />
         <span>同时开启访问令牌保护（公共 Wi-Fi 推荐）</span>
@@ -6804,7 +6829,7 @@ async function refreshStatus() {
 
   <!-- 设备发现故障诊断: 按原因分类给出可执行方案 -->
   <div v-if="diagnosticsOpen" class="dialog-overlay" @click.self="closeDiagnostics">
-    <div class="dialog-box diag-box">
+    <div class="dialog-box diag-box" role="dialog" aria-modal="true">
       <header class="diag-head">
         <div><h4>设备发现故障诊断</h4><p>按原因逐项排查，通常 1 分钟内可以定位。</p></div>
         <button class="diag-x" title="关闭" aria-label="关闭" @click="closeDiagnostics">
@@ -6832,7 +6857,7 @@ async function refreshStatus() {
           <span class="diag-no">2</span>
           <div class="diag-body">
             <b>不在同一 Wi-Fi / 子网 / AP 隔离</b>
-            <p>确认设备连的是同一个 Wi-Fi 且在同一网段（如都是 192.168.1.x）。公司、酒店或访客网络可能禁止设备互访，或把有线/无线分在不同子网；此时扫码打开电脑地址，用电脑中转文件/消息。</p>
+            <p>确认设备与电脑在同一局域网（如都在路由器下）。公司、酒店或访客网络可能禁止设备互访或隔离网段；跨 Wi-Fi/网段时 CC Flash 会自动扫描发现，仍不通时扫码打开电脑地址，用电脑中转文件/消息。</p>
             <button class="diag-act" @click="diagOpenQr">显示二维码</button>
           </div>
         </div>
@@ -6977,7 +7002,7 @@ async function refreshStatus() {
 
   <!-- 直发设备开启访问令牌: 输入对方配对码 -->
   <div v-if="pinDialogDevice" class="dialog-overlay" @click.self="pinDialogDevice = null">
-    <div class="dialog-box pin-box">
+    <div class="dialog-box pin-box" role="dialog" aria-modal="true">
       <div class="dialog-ic" aria-hidden="true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 018 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/><path d="M12 16.8v1.6"/></svg>
       </div>
@@ -6992,7 +7017,7 @@ async function refreshStatus() {
 
   <!-- 二维码弹窗 -->
   <div v-if="qrShow" class="dialog-overlay" @click.self="qrShow = false">
-    <div class="dialog-box">
+    <div class="dialog-box" role="dialog" aria-modal="true">
       <h4>扫描二维码在手机上打开</h4>
       <img v-if="qrData" class="qr-img" :src="qrData" alt="二维码，扫码访问本机" />
       <div v-else class="qr-empty" style="margin:10px auto">{{ running ? (lanActive ? "二维码生成中…" : "仅本机模式：请重启服务") : "服务已停止" }}</div>
@@ -7003,7 +7028,7 @@ async function refreshStatus() {
 
   <!-- 昵称设置(合并页: 从房间头头像进入, 保留原聊天页昵称能力) -->
   <div v-if="nickOpen" class="dialog-overlay" @click.self="nickOpen = false">
-    <div class="dialog-box">
+    <div class="dialog-box" role="dialog" aria-modal="true">
       <h4>设置昵称</h4>
       <p style="font-size:12.5px;color:var(--text2)">昵称会显示在消息与文件卡片旁，自动记住。</p>
       <input class="svc-input" v-model="nickDraft" :placeholder="cfg.defaultNick" :maxlength="cfg.nickMax"
@@ -7051,7 +7076,7 @@ async function refreshStatus() {
 
   <!-- 传输历史: 入口在本机身份卡右侧, 不再占用设备栏底部空间 -->
   <div v-if="historyOpen" class="dialog-overlay history-overlay" :class="{ 'is-mobile': mobileShell }" @click.self="historyOpen = false">
-    <div class="dialog-box history-box">
+    <div class="dialog-box history-box" role="dialog" aria-modal="true">
       <div class="history-head">
         <div>
           <h4>传输历史</h4>
@@ -7096,7 +7121,7 @@ async function refreshStatus() {
   <!-- 配对弹框(网页端): 电脑端开启访问令牌保护后, 401 引导到此输入一次 -->
   <!-- 点遮罩 = 与「稍后再输入」同一 snooze 路径; 码仍生效时下一次请求会再度弹回 -->
   <div v-if="needPin" class="dialog-overlay" @click.self="snoozePin">
-    <div class="dialog-box pin-box">
+    <div class="dialog-box pin-box" role="dialog" aria-modal="true">
       <div class="dialog-ic" aria-hidden="true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 018 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/><path d="M12 16.8v1.6"/></svg>
       </div>
@@ -7122,7 +7147,7 @@ async function refreshStatus() {
 
   <!-- 版本更新弹框(桌面端) -->
   <div v-if="showUpdate && !isQrPetWindow" class="dialog-overlay" @click.self="showUpdate = false">
-    <div class="dialog-box update-box">
+    <div class="dialog-box update-box" role="dialog" aria-modal="true">
       <h4>🚀 发现新版本</h4>
       <div class="upd-rows">
         <div class="upd-row"><span class="upd-label">当前版本</span><span class="ver-chip">v{{ curVersion() }}</span></div>
@@ -7139,7 +7164,7 @@ async function refreshStatus() {
 
   <!-- 开机自启说明弹框(参考 TCode): 开启成功后弹一次, 点「知道了」关闭 -->
   <div v-if="showAutostartTip" class="dialog-overlay" @click.self="showAutostartTip = false">
-    <div class="dialog-box">
+    <div class="dialog-box" role="dialog" aria-modal="true">
       <h4>CC Flash 已开启开机启动</h4>
       <p>登录电脑后，CC Flash 将在后台自动启动（不弹出主窗口）。请从「应用程序」目录中的正式安装版开启 —— 若当前从 DMG 或开发目录运行，登录自启会指向该临时路径而失效。可随时在「CC设置」中关闭。</p>
       <div class="dialog-actions">
@@ -7150,7 +7175,7 @@ async function refreshStatus() {
 
   <!-- 复制失败兜底: 内容可选中, 用户手动复制(分享链接冷路径不再"无路可走") -->
   <div v-if="copyFallbackShow" class="dialog-overlay" @click.self="copyFallbackShow = false">
-    <div class="dialog-box">
+    <div class="dialog-box" role="dialog" aria-modal="true">
       <h4>复制失败</h4>
       <p style="font-size:12.5px;color:var(--text2)">请手动选择下面的内容复制（点「全选」后按 Ctrl/Cmd+C）：</p>
       <textarea class="svc-input" readonly :value="copyFallbackText"

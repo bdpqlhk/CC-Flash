@@ -40,6 +40,7 @@ export function useLogs({
       const box = logsBox.value;
       const stick = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 48;
       const r = await apiFetch(apiBase.value + API.logs);
+      if (!r.ok) return;   // 5xx 时 d.logs 为 undefined, 直接 return 避免日志面板被清空一拍
       const d = await r.json();
       if (seq !== logsSeq) return;
       logs.value = d.logs || [];

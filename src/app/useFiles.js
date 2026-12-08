@@ -15,7 +15,7 @@ export function useFiles({
   currentPage, totalPages, selected,
   loadMeta,                         // 对象 (filesSig 由本模块写)
   // 上传写侧(只读: 自传复核)
-  uploads, uploadName, lastSelfUploadAtOf,   // () => number
+  uploads, uploadName,
   // UI 状态与行为
   atBottom, jumpCount,              // refs (本模块写)
   scrollChats, showToast, wsOpen,   // wsOpen: () => boolean

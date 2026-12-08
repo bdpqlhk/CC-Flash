@@ -626,6 +626,12 @@ pub(crate) fn lifecycle_lock() -> &'static Mutex<()> {
 /// 运行标记: 启动写、干净停服清 —— 进程重启后据此感知"上次未正常退出"。
 /// (原 LAST_EXIT_CLEAN 内存态标志重启即复位, 永远感知不到, 死代码已移除)
 fn running_mark_file() -> std::path::PathBuf {
+    // Android/iOS 壳: HOME 语义无效, 用 lib.rs 注入的平台数据目录 ——
+    // 否则崩溃自检标记写入失败被吞, "上次未正常退出"告警永不触发(终审第 3 遍 P3)
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(d) = crate::server::ws::platform_default_dir() {
+        return std::path::Path::new(d).join(".ccflash-running-mark");
+    }
     #[cfg(target_os = "windows")]
     let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:".into());
     #[cfg(not(target_os = "windows"))]
@@ -665,6 +671,9 @@ pub fn stop() -> bool {
                         // 检查点退出, 设备列表 30s TTL 后清空且下次 start 不再重拉(静默失效)
                         DISCOVERY_CANCEL.store(false, Ordering::SeqCst);
                         stop_in_flight().store(false, Ordering::SeqCst);
+                        // stopping 必须一并复位: 悬挂为 true 会让 start 守卫循环
+                        // 无限自旋、上传全部 503、phase 恒为 stopping(终审第 5 遍 P2)
+                        stopping().store(false, Ordering::SeqCst);
                         return false;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));

@@ -2,10 +2,10 @@
 
 [English](./README.en.md) | **简体中文**
 
-[![下载量](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/total.svg?label=%E4%B8%8B%E8%BD%BD%E9%87%8F)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
-[![Latest Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?include_prereleases&label=release)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Android-blue)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/total?style=flat-square&logo=github)](https://github.com/bdpqlhk/CC-Flash/releases)
+[![Latest Release](https://img.shields.io/github/v/release/bdpqlhk/CC-Flash?style=flat-square&logo=git)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
+[![License](https://img.shields.io/github/license/bdpqlhk/CC-Flash?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Android-blue?style=flat-square)](https://github.com/bdpqlhk/CC-Flash/releases/latest)
 
 **CC Flash（曹操是快）** 是一个开源的局域网文件互传工具：电脑启动本地服务，手机、平板或其他电脑用浏览器扫码或输入地址即可加入。**不登录、不上云、接收端无需安装**，传输速度取决于你的局域网。
 
@@ -17,10 +17,10 @@
 
 - **对话式传输**：文件与消息共用一条时间线，上传即出现文件卡片，支持实时进度、取消、重试、批量文件组、Markdown 消息与未读状态。
 - **文件能力**：拖拽 / 点击 / 粘贴 / 整个文件夹上传；大文件流式直传；同名文件自动顺延不覆盖；下载支持 Range 断点续传；浏览器端文件下载后卡片置灰，分享/复制出来的链接只有纯地址（开启访问令牌时为一次性票据链接）。
-- **附近设备**：同一 Wi-Fi 下自动发现 CC Flash 节点；跨网段时自动扫描本机与历史设备所在网段，默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN/网段）与历史设备所在 /24，无需填写任何网段；收藏设备写入地址簿后换网段也能找到；点设备即可直发，支持多选、手动 `IP:端口` 与 `#短代码` 发送；能听到但连不上的设备标为「无法连接」并禁止误发，故障诊断里有按设备的发现日志。
+- **附近设备**：同一局域网内自动发现 CC Flash 节点；跨网段时自动扫描本机与历史设备所在网段，默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN/网段）与历史设备所在 /24，无需填写任何网段；收藏设备写入地址簿后换网段也能找到；点设备即可直发，支持多选、手动 `IP:端口` 与 `#短代码` 发送；能听到但连不上的设备标为「无法连接」并禁止误发，故障诊断里有按设备的发现日志。
 - **桌面悬浮码**：屏幕边缘常驻二维码圆点，扫码即开；支持多显示器、贴边吸附和服务状态提示。
 - **语音输入**：输入框麦克风按讯飞语音识别（流式）边说边出字，中英混说；服务端持密钥代理，密钥不进前端；未配置时自动回落浏览器自带识别。
-- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；OCR 引擎与语言包全本机提供，离线可用。
+- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；文字 OCR 走**百度智能云通用文字识别**（在电脑端放置凭证文件 `~/.ccflash-baidu-ocr.json` 即启用，凭证只存电脑端、不经前端；未配置时仅识别二维码）。
 - **共享剪贴板**：可选开启系统剪贴板同步，或通过发送面板把文本投递到指定设备。
 - **多端一致**：macOS / Windows / Android App，以及电脑和手机浏览器，共用同一套时间线与交互。
 - **外观统一**：六套低饱和配色 × 亮色 / 暗色 / 跟随系统，浏览器与手机 App 跟随桌面端的配色选择；触屏 16px 输入、40px 热区、320–1280px 视口适配。
@@ -42,12 +42,12 @@
 
 ### 📥 下载
 
-| 平台 | 文件 | 说明 |
-| :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.3_aarch64.dmg` | M1 / M2 / M3 / M4 芯片 |
-| **macOS (Intel)** | `CC-Flash_1.3.2.3_x64.dmg` | Intel 芯片机型 |
-| **Windows** | `CC-Flash_1.3.2.3_x64-setup.exe` | Windows 10 / 11 64 位 |
-| **Android** | `CC-Flash-v1.3.2.3-android-arm64-v8a.apk` | ARM64 设备（Android 7.0+） |
+| 平台 | 文件 | 下载量 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.4_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_1.3.2.4_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
+| **Windows** | `CC-Flash_1.3.2.4_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.2.4-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash-v1.3.2.4-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 

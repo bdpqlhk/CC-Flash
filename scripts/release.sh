@@ -177,6 +177,8 @@ perl -pi -e "s/[0-9]{4}-[0-9]{2}-[0-9]{2}( 发布)/$(date +%Y-%m-%d)\$1/" docs/s
 # APK = CC-Flash-v<tag>-android-arm64-v8a.apk —— 表格文件名不再需要随版本手改
 perl -pi -e "s/CC-Flash_[0-9.]+_(aarch64\.dmg|x64\.dmg|x64-setup\.exe)/CC-Flash_${TAG_VERSION}_\$1/g" README.md 2>/dev/null || true
 perl -pi -e "s/CC-Flash-v[0-9.]+-android-arm64-v8a\.apk/CC-Flash-v${TAG_VERSION}-android-arm64-v8a.apk/g" README.md 2>/dev/null || true
+# README 下载量徽章: per-asset 统计路径随 tag 同步(total 徽章无版本段, 不受影响)
+perl -pi -e "s{github/downloads/bdpqlhk/CC-Flash/v[0-9.]+/}{github/downloads/bdpqlhk/CC-Flash/v${TAG_VERSION}/}g" README.md 2>/dev/null || true
 git add docs/README.md docs/site/官网页面.html README.md
 echo "docs/README.md → $(grep -m1 '最近发布 tag' docs/README.md)"
 echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"

@@ -139,8 +139,6 @@ __pycache__/
 *.tmp
 *.temp
 *.gz
-# 例外: OCR 语言包(扫码入口 OCR 按需加载, 全本地离线可用)
-!public/tessdata/*.traineddata.gz
 *.tgz
 *.tar
 *.7z
@@ -181,3 +179,7 @@ ehthumbs.db
 .site-pages/
 .site-dist/
 docs/assets/diagrams/*.motion.json
+
+# ---- 本地调试构建专用(不提交): 共存 Debug 包的覆盖配置与角标图标 ----
+/tauri.debug.conf.json
+/src-tauri/debug-icons/

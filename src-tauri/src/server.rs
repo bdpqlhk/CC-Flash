@@ -77,6 +77,8 @@ pub(crate) mod chat;
 pub(crate) mod clipboard;
 pub(crate) mod contracts;
 pub(crate) mod voice;
+pub(crate) mod baidu_ocr;
+pub(crate) mod cloud_creds;
 pub(crate) mod commands;
 pub(crate) mod diagnostics;
 pub(crate) mod discovery;
@@ -110,7 +112,7 @@ pub(crate) use ws::*;
 /// 避免大量小请求同时把 axum 的 body 缓冲堆到内存上限。
 fn body_gate() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(DOWNLOAD_PERMITS))
+    S.get_or_init(|| tokio::sync::Semaphore::new(BODY_GATE_GLOBAL))
 }
 /// 单来源 body 许可: 只靠全局 32 个许可时, 一个 IP 开 32 条慢 body 就能
 /// 把所有聊天/剪贴板/分享请求挤成 429。按来源再限 4 条, 并给 handler 30s
@@ -142,6 +144,7 @@ async fn body_gate_mw(req: axum::extract::Request, next: axum::middleware::Next)
             | "/api/share-ticket"
             | "/api/media-session"
             | "/api/hello"
+            | "/api/ocr/baidu"
     ) && req.method() == axum::http::Method::POST;
     if body_route {
         let peer = req
@@ -224,6 +227,12 @@ fn router(share: PathBuf) -> Router {
         .route("/ws", get(ws_handler))
         .route("/api/voice/status", get(voice_status))
         .route("/api/voice/iat", get(voice_ws_handler))
+        .route(
+            "/api/ocr/baidu",
+            post(crate::server::baidu_ocr::recognize)
+                // 图片 body 上限与 handler 兜底一致(base64 后 ≤4MB 是百度约束)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/api/info", get(info))
         .route("/api/control/status", get(ctrl_status))
         .route("/api/control/start", post(ctrl_start))

@@ -110,7 +110,16 @@
 
 .qr-pet.drop .qr-pet-shell { position: relative; z-index: 2; }
 
-.qr-pet-drop-ui { position: absolute; inset: 0; pointer-events: none; }
+.qr-pet-drop-ui {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: pet-drop-in .18s ease-out;
+}
+@keyframes pet-drop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
 
 .qr-pet-drop-top,
 .qr-pet-drop-bottom {
@@ -118,7 +127,7 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 3;
-    max-width: 124px;
+    max-width: 150px;
     overflow: hidden;
     text-overflow: ellipsis;
     padding: 5px 10px;
@@ -129,32 +138,43 @@
     font: 600 9px/1 var(--sans);
     white-space: nowrap;
     box-shadow: 0 4px 14px rgba(0, 0, 0, .14);
+    animation: pet-pill-in .2s ease-out;
+}
+@keyframes pet-pill-in {
+    from { opacity: 0; transform: translateX(-50%) translateY(-5px); }
+    to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
-.qr-pet-drop-top { top: 14px; }
+.qr-pet-drop-top { top: 16px; }
 
-.qr-pet-drop-bottom { bottom: 14px; color: #5b6472; }
+.qr-pet-drop-bottom { bottom: 16px; color: #5b6472; }
 
 .qr-pet-drop-bottom.err { color: #c0263d; border-color: rgba(192, 38, 61, .28); }
 
+/* 外环: 放大到 150(设计参照), 虚线扫一圈的观感; 出场缩放+淡入 */
 .qr-pet-drop-ring {
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 104px;
-    height: 104px;
+    width: 150px;
+    height: 150px;
     transform: translate(-50%, -50%);
     border: 2px dashed rgba(255, 100, 120, .55);
     border-radius: 50%;
     z-index: 1;
+    animation: pet-ring-in .22s ease-out;
+}
+@keyframes pet-ring-in {
+    from { opacity: 0; transform: translate(-50%, -50%) scale(.88); }
+    to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
 .qr-pet-drop-arc {
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 104px;
-    height: 104px;
+    width: 150px;
+    height: 150px;
     transform: translate(-50%, -50%) rotate(-90deg);
     border-radius: 50%;
     background: conic-gradient(#ff6478 var(--pct, 0%), transparent 0);
@@ -180,6 +200,11 @@
     color: #073c29;
     font: 800 18px/1 var(--sans);
     box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+    animation: pet-badge-pop .28s cubic-bezier(.34, 1.56, .64, 1);
+}
+@keyframes pet-badge-pop {
+    from { opacity: 0; transform: translate(-50%, -50%) scale(.55); }
+    to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
 .qr-pet-drop-badge.err { background: #ff6478; color: #fff; }

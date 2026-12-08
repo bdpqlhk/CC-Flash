@@ -340,10 +340,6 @@ pub mod commands {
         if let Some(dir) = server::ui_pref_dir() {
             return Ok(dir.join(format!("pref-{key}")));
         }
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        if let Some(dir) = server::platform_default_dir() {
-            let _ = dir;
-        }
         app.path()
             .app_config_dir()
             .map(|d| d.join(format!("pref-{key}")))
@@ -758,7 +754,15 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
-                    "quit" => { let _ = server::stop(); app.exit(0); },
+                    // 托盘回调在事件循环线程: stop 最多可等 ~5s(优雅关闭+在途上传回收),
+                    // 同步执行会冻结 UI —— 与 toggle 分支同款放工作线程(终审第 2 遍 P3)
+                    "quit" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let _ = server::stop();
+                            app.exit(0);
+                        });
+                    },
                     "show" => show_main_window(app),
                     "copy-address" => { let _ = copy_access_address(app); },
                     "enable-lan" => {

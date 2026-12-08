@@ -20,37 +20,11 @@ use tokio_tungstenite::tungstenite::Message as TgMessage;
 
 const XF_HOST: &str = "office-api-ast-dx.iflyaisol.com";
 const XF_PATH: &str = "/ast/communicate/v1";
-const XFYUN_PREF_FILE: &str = ".ccflash-xfyun.json";
-
-/// 凭证文件路径: 与端口/访问码偏好同目录约定(桌面 = HOME 下点文件;
-/// Android/iOS = 应用专属目录; 测试进程隔离到临时目录, 不读写真实凭证)。
-fn xfyun_pref_file() -> std::path::PathBuf {
-    if cfg!(test) {
-        return std::env::temp_dir().join(format!(".ccflash-xfyun-test-{}", std::process::id()));
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    if let Some(d) = platform_default_dir() {
-        return std::path::Path::new(d).join("xfyun-credentials.json");
-    }
-    #[cfg(target_os = "windows")]
-    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:".into());
-    #[cfg(not(target_os = "windows"))]
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::Path::new(&home).join(XFYUN_PREF_FILE)
-}
-
 /// 文件凭证: {"app_id":"..","api_key":"..","api_secret":".."} —— 桌面 App 由
 /// Finder/Dock 启动不继承 shell 环境变量, 文件是桌面形态的主配置通道。
+/// 读取统一走 cloud_creds(优先 ~/.ccflash-cloud.json, 旧独立文件兜底)。
 fn xfyun_file_creds() -> Option<(String, String, String)> {
-    let raw = std::fs::read_to_string(xfyun_pref_file()).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let get = |k: &str| -> Option<String> {
-        v.get(k)
-            .and_then(|x| x.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    Some((get("app_id")?, get("api_key")?, get("api_secret")?))
+    crate::server::cloud_creds::xfyun()
 }
 
 /// 凭证解析: 环境变量优先(便于 CI/无头验证), 其次凭证文件(桌面 App 主通道)。

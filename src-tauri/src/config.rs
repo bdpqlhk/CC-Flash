@@ -78,7 +78,9 @@ pub const NOISY_GET_PATHS: &[&str] = &[
 pub const CHUNK_HINT: usize = 1024 * 1024;
 /// 断点续传临时文件后缀(隐藏于列表; 服务启动时清理过期残留)。
 /// v1.1.8 起上传为单请求整文件直传、不再产生新断点; 该后缀仅服务 v1.1.5-1.1.7
-/// 旧版遗留 .ccpart 的查询(upload_progress)与清理(7 天 TTL / upload_cancel)
+/// 旧版遗留 .ccpart 的查询(upload_progress)与清理(7 天 TTL / upload_cancel)。
+/// 清理范围说明: 仅覆盖带 16hex 会话指纹段的现行形态; ≤v1.1.7 的裸 `<name>.ccpart`
+/// 旧形态不在自动清理范围(同名 .ccpart.meta 不存在, 无法安全判定), 残留可手动删除。
 pub const UPLOAD_PART_SUFFIX: &str = ".ccpart";
 /// 断点旁路元数据(会话 id)后缀, 与 .ccpart 一同视为内部产物
 pub const UPLOAD_PART_META_SUFFIX: &str = ".ccpart.meta";

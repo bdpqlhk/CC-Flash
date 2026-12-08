@@ -148,7 +148,7 @@ pub(crate) fn redact_diagnostic_message(msg: &str, share: &Path) -> String {
     // 聊天/文件事件正文可能含文件名、消息片段; 诊断包只保留"发生过"的事实。
     // "删除/票据/分享"此前缺失: "删除 x.pdf"、"生成分享票据 x" 会带文件名出包,
     // 与包内 README"不含文件名"的承诺矛盾(审查 B2-5)
-    const SENSITIVE: [&str; 11] = [
+    const SENSITIVE: [&str; 12] = [
         "聊天 ",
         "聊天消息",
         "上传",
@@ -160,6 +160,8 @@ pub(crate) fn redact_diagnostic_message(msg: &str, share: &Path) -> String {
         "删除",
         "票据",
         "分享",
+        // 目录切换日志含历史共享目录完整路径: 导出时的 share 前缀替换覆盖不到旧路径
+        "共享目录已切换为",
     ];
     if SENSITIVE.iter().any(|k| msg.contains(k)) {
         return "<redacted: chat/file event>".into();
@@ -520,7 +522,10 @@ pub(crate) fn import_temp_name(share: &Path) -> PathBuf {
 pub(crate) async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> Result<String, String> {
     let (share, name) = (share.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
-        let _op = file_dir_lock(&share).blocking_lock();
+        // 与上传/删除锁同口径(canonical 父目录): share 含符号链接组件时非 canonical 键
+        // 会命中不同分片, 与 HTTP 上传/删除互斥失效(终审第 2 遍 P3)
+        let canon_share = std::fs::canonicalize(&share).unwrap_or_else(|_| share.clone());
+        let _op = file_dir_lock(&canon_share).blocking_lock();
         let dest = unique_import_name(&share, &name);
         let name = dest.file_name().and_then(|s| s.to_str()).ok_or("非法的文件名")?;
         stage.publish(&dest).map_err(|e| format!("转正失败: {e}"))?;

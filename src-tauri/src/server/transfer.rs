@@ -116,10 +116,15 @@ pub(crate) async fn files(
         // 补上传者昵称: 遍历时不加锁, 这里一次性查映射
         {
             let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-            // 裁剪: 外部删除/改名后条目会永久残留, 无界增长会拖慢每次列表请求
+            // 裁剪: 外部删除/改名后条目会永久残留, 无界增长会拖慢每次列表请求。
+            // 列表截断(>5000)时 out 只是遍历序前缀——此时裁剪会把窗口外文件的
+            // 上传者/发送者映射永久误删(内存表无重建来源), 必须跳过(审查 P3)。
             let names: std::collections::HashSet<&str> =
                 out.iter().map(|f| f.name.as_str()).collect();
-            up.retain(|k, _| names.contains(k.as_str()));
+            let truncated = out.len() >= FILES_LIST_MAX || visited >= FILES_LIST_MAX * 4;
+            if !truncated {
+                up.retain(|k, _| names.contains(k.as_str()));
+            }
             evict_oldest_meta(&mut up, 9_000);
             for f in &mut out {
                 if let Some(e) = up.get(&f.name) {
@@ -298,7 +303,12 @@ pub(crate) async fn download(
                 let Ok(suffix) = e.parse::<u64>() else {
                     return Ok(false);
                 };
-                if suffix == 0 || size == 0 {
+                if suffix == 0 {
+                    // bytes=-0 按 RFC 9110 与「语法无效的 Range 忽略走整体 200」
+                    // 同口径处理, 不再回 416(终审第 3 遍 P3)
+                    return Ok(false);
+                }
+                if size == 0 {
                     return Err(());
                 }
                 start = size.saturating_sub(suffix);

@@ -794,19 +794,53 @@ pub(crate) fn copy_file_blocking(name: String) -> serde_json::Value {
     };
     // macOS: 路径经 ARGV 传参而非拼进 AppleScript 源码 —— 共享目录路径本身可含 \" 组合
     // (macOS 均为合法文件名字符), 字符串转义在 AppleScript 里不可靠, 拼接可导致代码注入
+    // macOS 图片文件: 剪贴板写「位图(TIFF)+文件引用」双风味 —— 只写文件引用时,
+    // 微信/QQ/办公等期望位图的应用粘贴不出图片("聊天图片复制大概率失败"的主因);
+    // 只写位图时 Finder 又粘不出文件。双风味让 Finder 粘文件、应用粘图片, 两端通吃。
+    // sips 负责格式归一(含 heic), 转换失败回退文件引用(原行为)。
     #[cfg(target_os = "macos")]
-    let res = std::process::Command::new("osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "set the clipboard to POSIX file (item 1 of argv)",
-            "-e",
-            "end run",
-            "--",
-            &p,
-        ])
-        .output();
+    let res = {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        let is_image = matches!(
+            ext.as_deref(),
+            Some("png") | Some("jpg") | Some("jpeg") | Some("heic") | Some("webp") | Some("gif")
+                | Some("bmp") | Some("tif") | Some("tiff")
+        );
+        if is_image {
+            // 图片走 NSImage 写剪贴板: 系统自动生成 TIFF/PNG/JPEG/BMP/GIF 等全部
+            // 图像风味, 微信/QQ/办公等所有应用均可粘贴出图片 —— 旧实现只写文件
+            // 引用, 期望位图的应用全部粘贴失败("聊天图片复制大概率失败"主因)。
+            // NSImage 直接读原图(jpg/heic 均可), 无需格式转换与临时文件。
+            let script = "use framework \"AppKit\"\n\
+                use scripting additions\n\
+                on run argv\n\
+                  set img to current application's NSImage's alloc()'s initWithContentsOfFile:(item 1 of argv)\n\
+                  if img is missing value then error \"无法读取图片\"\n\
+                  set pb to current application's NSPasteboard's generalPasteboard()\n\
+                  pb's clearContents()\n\
+                  pb's writeObjects:(current application's NSArray's arrayWithObject:img)\n\
+                end run";
+            std::process::Command::new("osascript")
+                .args(["-e", script, &p])
+                .output()
+        } else {
+            std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "set the clipboard to POSIX file (item 1 of argv)",
+                    "-e",
+                    "end run",
+                    "--",
+                    &p,
+                ])
+                .output()
+        }
+    };
     // Windows: Set-Clipboard 没有 -LiteralPath 参数(只有 -Value, 放进去的是路径文本);
     // 要"资源管理器直接粘贴出文件"必须写 CF_HDROP 文件丢弃列表 → SetFileDropList。
     // STA 是 Clipboard 调用的线程模型要求

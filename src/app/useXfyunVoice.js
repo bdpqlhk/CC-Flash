@@ -24,6 +24,7 @@ export function useXfyunVoice({
   let starting = false;         // CLICK→onopen 窗口期互斥(双击防重)
   let disposed = false;
   let cleanupRegistered = false;   // onCleanup 只注册一次(见 start 内)
+  let stopSent = false;            // 区分「用户主动停止」与「服务端异常关闭」
 
   async function available() {
     if (configuredCache !== null) return configuredCache;
@@ -74,6 +75,7 @@ export function useXfyunVoice({
   async function start({ onText = () => {}, onFinished = () => {} } = {}) {
     if (disposed || starting || xfyunListening.value) return;   // 状态机互斥(双击防重)
     starting = true;
+    stopSent = false;   // 新会话重置: 上一次的主动停止不影响本次的异常关闭判定
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
     } catch (e) {
@@ -113,6 +115,19 @@ export function useXfyunVoice({
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch (_) { return; }
+      // 服务端控制帧: 鉴权/额度/网络失败(连接讯飞失败等) → 明确提示而非静默停止;
+      // 收尾帧 end → 区分主动停止(静默)与服务端异常关闭(提示中断)。
+      if (m.type === "error") {
+        teardown();
+        onFinished("error", m.message || "");
+        return;
+      }
+      if (m.type === "end") {
+        const abnormal = !stopSent;
+        teardown();
+        if (abnormal) onFinished("closed");
+        return;
+      }
       if (m.msg_type === "result") {
         // 大模型版结果: data.cn.st.rt[].ws[].cw[].w 拼当前句; st.type "0"=句确定 "1"=中间
         let seg = "";
@@ -148,7 +163,16 @@ export function useXfyunVoice({
   }
 
   function stop() {
-    if (ws && ws.readyState === WebSocket.OPEN) { ws.send("stop"); return; }
+    stopSent = true;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send("stop");
+      // 兜底超时: 讯飞 TCP 挂死不回 end 帧时, 8s 后强制收尾释放麦克风与连接
+      // (服务端音频帧 try_send 丢弃策略下空闲闸失效, 此兜底不可省)
+      setTimeout(() => {
+        if (stopSent && (ws || micStream || audioCtx)) teardown();
+      }, 8000);
+      return;
+    }
     teardown();   // CONNECTING/失败态直接收尾(修"starting 期点停止"的泄漏与卡死)
   }
 

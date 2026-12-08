@@ -82,6 +82,9 @@ pub(crate) enum PeerSlotKind {
     /// 断点查询/上传状态/取消: 全局闸(8)之外再按来源限 2,
     /// 否则单设备并发占满全局闸时其他设备的查询全部 429。
     Meta,
+    /// 聊天历史读取: 全局闸(32)之外再按来源限 2 —— 单设备并发慢速拉取
+    /// (单次响应可达数 MB)会占满全局闸, 其他设备聊天全部 429(终审第 4 遍 P3)。
+    ChatRead,
     /// 语音识别代理: 每连接 = 一个讯飞计费会话, 按来源限 2(桌面+1 移动)。
     Voice,
 }
@@ -92,6 +95,7 @@ pub(crate) fn peer_slots(kind: PeerSlotKind) -> &'static Mutex<HashMap<std::net:
     static FILES: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static VOICE: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     static META: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
+    static CHAT_READ: OnceLock<Mutex<HashMap<std::net::IpAddr, usize>>> = OnceLock::new();
     match kind {
         PeerSlotKind::Upload => UP.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Download => DOWN.get_or_init(|| Mutex::new(HashMap::new())),
@@ -99,6 +103,7 @@ pub(crate) fn peer_slots(kind: PeerSlotKind) -> &'static Mutex<HashMap<std::net:
         PeerSlotKind::Files => FILES.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Voice => VOICE.get_or_init(|| Mutex::new(HashMap::new())),
         PeerSlotKind::Meta => META.get_or_init(|| Mutex::new(HashMap::new())),
+        PeerSlotKind::ChatRead => CHAT_READ.get_or_init(|| Mutex::new(HashMap::new())),
     }
 }
 pub(crate) fn peer_slot_try_acquire(

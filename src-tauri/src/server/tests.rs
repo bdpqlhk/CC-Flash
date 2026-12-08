@@ -1601,6 +1601,9 @@
 
     #[test]
     fn publication_import_is_atomic_and_leaves_no_temp() {
+        // link_import_file 成功路径广播 files:changed: 持 SERIAL 防止插队并发
+        // 测试的事件队列(同 publication_explicit_delete_leaves_ok_sibling, 终审 P2)
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let fixture = PublicationFixture::new("link");
         let dir = &fixture.0;
         let stage = fixture.stage(b"complete");
@@ -1693,6 +1696,10 @@
 
     #[test]
     fn publication_explicit_delete_leaves_ok_sibling() {
+        // delete_file 成功路径向全局 event_bus 广播 files:changed: 不持 SERIAL 锁
+        // 时会插进并发运行的 notification_events 测试队列, 吃掉其 chat:new 断言
+        // (终审第 6 遍 P2: 并行 cargo test 稳定假红, HEAD 复现与本批改动无关)
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let fixture = PublicationFixture::new("delete");
         let marker = fixture.0.join(".note.ccup");
         std::fs::write(&marker, b"ok").unwrap();

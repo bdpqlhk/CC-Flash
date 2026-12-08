@@ -67,6 +67,9 @@ hmac = "0.12"
 sha1 = "0.10"   # 实时语音转写大模型版签名: HmacSHA1
 sha2 = "0.10"
 base64 = "0.22"
+# 百度 OCR 云端识别代理(通用文字识别): 复用 rustls/webpki-roots 既有栈, 不引系统 openssl;
+# 关默认特性避免 native-tls, 语言包/核心不进前端, 凭证只存服务端本地文件
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 httpdate = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "io-util"] }
 tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }

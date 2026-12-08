@@ -399,7 +399,10 @@ pub(crate) async fn ws_handler(
     };
     let mut rx = event_bus().subscribe();
     let mut kick = ws_kick().subscribe();
-    push_log(format!("WS 连接建立 ← {peer}"));
+    // log_admit 限流: 高频连断 /ws 会刷满 routine 日志区(1800 条), 挤掉业务事件可见性
+    if log_admit(peer) {
+        push_log(format!("WS 连接建立 ← {peer}"));
+    }
     // 入站帧不需要数据: 默认 64MiB 消息上限 + panic=abort 意味着少数连接即可 OOM
     let ws = ws.max_message_size(64 * 1024).max_frame_size(16 * 1024);
     ws.on_upgrade(move |mut socket: axum::extract::ws::WebSocket| async move {
@@ -462,7 +465,9 @@ pub(crate) async fn ws_handler(
         // 循环退出(停服踢出/发送失败/客户端主动关闭)只记一条断开。
         // 该日志必须在循环体之外: 放在体内会让每 15s 心跳 / 每条广播 / 每个 Ping
         // 都记一条"连接断开", 数小时即可刷爆 2000 条日志环并挤掉 pin 锁定等审计事件
-        push_log(format!("WS 连接断开 ← {peer}"));
+        if log_admit(peer) {
+            push_log(format!("WS 连接断开 ← {peer}"));
+        }
     })
 }
 
@@ -517,7 +522,14 @@ pub(crate) fn prefs_migrate_once() {
 }
 
 pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
-    // 平台推导与 ui_pref_dir 同源(单一出处); 每平台分支以 return 提前收敛
+    // 平台推导与 ui_pref_dir 同源(单一出处); 每平台分支以 return 提前收敛。
+    // Android/iOS 壳: 用 lib.rs 启动时注入的平台数据目录 —— 本函数是聊天/文件历史/
+    // 剪贴板/发现身份/TOFU/地址簿等 10 个持久化消费点的单一出处, 缺 mobile 分支
+    // 会让手机壳这些数据全部只驻内存, 重启即清空(终审第 2 遍 P2)。
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(d) = crate::server::ws::platform_default_dir() {
+        return Some(d.to_path_buf());
+    }
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").ok()?;
@@ -627,13 +639,25 @@ pub(crate) struct ChatList<'a> {
     files: Vec<FileEvent>,
 }
 
-pub(crate) async fn chat_get() -> Response {
+pub(crate) async fn chat_get(
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+) -> Response {
+    let peer = super::discovery::normalize_peer(addr.ip());
     let Ok(_permit) = chat_read_permits().try_acquire() else {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             "聊天历史读取并发过多，请稍后重试",
         );
     };
+    // 单来源槽位(限 2): 单设备并发慢速拉取(单次响应可达数 MB)不得占满全局闸,
+    // 挤掉其他设备的聊天读取(终审第 4 遍 P3, 第 5 遍复核补齐丢失的修复)
+    let _peer_slot = super::ws::peer_slot_try_acquire(peer, 2, super::ws::PeerSlotKind::ChatRead);
+    if _peer_slot.is_none() {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "该设备聊天读取并发过多，请稍后重试",
+        );
+    }
     // 锁内只做快照克隆, 序列化(约 200 条 × 数千字)放到锁外: async worker
     // 持 std Mutex 整段 to_vec 会占住运行时线程, 与聊天写入互相拖累
     let (msgs, files) = {
@@ -870,8 +894,7 @@ pub(crate) async fn chat_post(
         let snap: Vec<ChatMsg> = q.iter().cloned().collect();
         // 取号必须与快照在同一把锁内: 否则"先快照后取号"的线程可能拿到
         // 更大的序号，把更旧的快照放到最后落盘(丢最新消息/复活已删消息)。
-        let pending = true;
-        let seq = if pending { chat_save_seq() } else { 0 };
+        let seq = chat_save_seq();
         (msg, snap, seq)
     };
     let save = chat_history_json(&snap);
