@@ -339,6 +339,11 @@ pub(crate) fn export_path_blocked(path: &Path) -> bool {
         "/appdata/roaming/microsoft/windows/start menu/",
         "/appdata/roaming/microsoft/crypto/",
         // 2026-12-02 深查 P2-2: 编辑器/终端/shell 的"登录即执行"配置
+        // 应用自身凭据与数据目录: 云密钥/访问码/共享目录偏好/聊天与剪贴板历史。
+        // webview XSS 若能把它们导出, 局域网任意设备即可拿到密钥与历史(第二轮深检 P2)
+        "/.ccflash-",
+        "/com.ccflash.app/",
+        "\\com.ccflash.app\\",
         "/.vimrc",
         "/.gvimrc",
         "/.exrc",
@@ -374,6 +379,9 @@ pub(crate) fn export_path_blocked(path: &Path) -> bool {
         "/library/application support/google/chrome/",
         "/library/application support/firefox/",
         "/library/application support/safari/",
+        "/library/safari/",
+        "/library/containers/com.apple.safari/",
+        "/library/cookies/",
     ]
     .iter()
     .any(|x| {
@@ -558,6 +566,7 @@ pub(crate) fn pet_import_source_blocked(p: &Path) -> bool {
         // 2026-12-02 深查 P2-3: 密码库 / 凭据库 / 浏览器登录态
         "/.pgpass",
         "\\pgpass.conf",
+        "/pgpass.conf",
         "/bitwarden/",
         "\\bitwarden\\",
         "/.password-store/",
@@ -576,10 +585,17 @@ pub(crate) fn pet_import_source_blocked(p: &Path) -> bool {
         "/.config/git/",
         "/.claude/",
         "/.codex/",
+        // 应用自身凭据/数据(同导出黑名单, 第二轮深检 P2)
+        "/.ccflash-",
+        "/com.ccflash.app/",
+        "\\com.ccflash.app\\",
         "/.config/nvim/",
         "/library/application support/google/chrome/",
         "/library/application support/firefox/",
         "/library/application support/safari/",
+        "/library/safari/",
+        "/library/containers/com.apple.safari/",
+        "/library/cookies/",
         "/library/application support/iterm2/scripts/autolaunch/",
     ]
     .iter()

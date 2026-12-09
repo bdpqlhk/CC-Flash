@@ -245,14 +245,24 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         if want_lan {
             ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
             restore_cached_devices(); // 恢复上次在线设备(离线标记, 宣告后自动上线)
+            // 持久化预热: chat/file-events/剪贴板/上传账本/地址簿首次访问在 handler
+            // 里同步读盘(chat-history 可达数 MB), 慢速/网络 HOME 会卡住 tokio worker。
+            // 启动本身在 blocking 线程, 此处统一触发加载(第二轮深检 P3)
+            {
+                let _ = crate::server::chat::chat_log();
+                let _ = crate::server::chat::file_events();
+                let _ = crate::server::clipboard::shared_clip();
+                let _ = crate::server::discovery::upload_results();
+                let _ = crate::server::discovery::favorites();
+            }
             start_permit_watermark_watch(); // 并发闸水位巡检(仅启动一次)
         }
                             // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
                             // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
-        if preferred.is_some() {
-            // 原子写: 半截端口("16")会让下次启动回放错误端口, 已分享的地址静默失效
-            let _ = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes());
-        }
+        // 无条件落盘(首次运行也算): 首启 1688 被占顺延到 1689 时, 若只记忆"用户选过"
+        // 的端口, 下次启动 1688 已释放会回到 1688, 之前分享给手机的 1689 链接全部
+        // 失效(第二轮深检 P3)。原子写防半截端口。
+        let _ = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes());
         // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
         let _ = std::fs::write(running_mark_file(), port.to_string().as_bytes());
         push_log_ok(format!("服务已启动 端口 {port} 目录 {}", share.display()));
@@ -667,13 +677,15 @@ pub fn stop() -> bool {
                             "停止服务超时：启动清理仍在等待共享目录响应（可能是已断开的网络盘），请稍后重试"
                                 .into(),
                         );
-                        // 超时返回=服务继续跑: 恢复发现线程的停机标志 —— 否则线程已在 ≤1s
-                        // 检查点退出, 设备列表 30s TTL 后清空且下次 start 不再重拉(静默失效)
-                        DISCOVERY_CANCEL.store(false, Ordering::SeqCst);
+                        // 超时返回=服务继续跑。仅清 CANCEL 不够: 发现线程早已在 ≤1s
+                        // 检查点退出且 STARTED 被清 false, 服务会永久失去发现能力
+                        // (第二轮深检 P3)。改为调用 ensure_discovery 幂等重启:
+                        // CANCEL=true 时它会重新 bind 收包/广播线程。
                         stop_in_flight().store(false, Ordering::SeqCst);
                         // stopping 必须一并复位: 悬挂为 true 会让 start 守卫循环
                         // 无限自旋、上传全部 503、phase 恒为 stopping(终审第 5 遍 P2)
                         stopping().store(false, Ordering::SeqCst);
+                        crate::server::discovery::ensure_discovery();
                         return false;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));

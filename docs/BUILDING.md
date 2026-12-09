@@ -47,7 +47,7 @@ bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/
 
 ### 语音识别（讯飞实时转写）配置
 
-语音输入默认回落浏览器自带识别；要启用讯飞「实时语音转写（大模型版）」（效果更好），在**运行 App 的机器**上配置凭证（二选一）：
+语音输入仅桌面 App 提供；要启用讯飞「实时语音转写（大模型版）」，在**运行 App 的机器**上配置凭证（推荐统一文件 `~/.ccflash-cloud.json` 的 `xfyun` 段；或环境变量）：
 
 1. 环境变量：`XFYUN_APP_ID` / `XFYUN_API_KEY` / `XFYUN_API_SECRET`（console.xfyun.cn → 应用 → 实时语音转写大模型版）。
 2. 凭证文件：`~/.ccflash-xfyun.json`（Windows 为 `%USERPROFILE%\.ccflash-xfyun.json`）：
@@ -56,7 +56,8 @@ bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/
 { "app_id": "…", "api_key": "…", "api_secret": "…" }
 ```
 
-建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物；未配置时语音按钮自动回落浏览器识别。
+建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物。
+文字识别（百度通用文字识别）同样配置在统一文件 `baidu_ocr` 段（`{"api_key","secret_key"}`），或环境变量 `BAIDU_OCR_API_KEY`/`BAIDU_OCR_SECRET_KEY`；未配置时扫码仅识别二维码。
 
 Android（需 SDK/NDK；签名由环境变量注入，未设置时产出 unsigned 包）：
 

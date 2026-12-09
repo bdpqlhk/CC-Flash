@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 产物瘦身 Pass 2+3：icon.icns 再压尝试 + DMG 格式对比(UDBZ/UDZO) + 终验 + 安装窗截图核对
+# 产物瘦身 Pass 2+3：icon.icns 再压尝试 + DMG 格式对比(CUR/UDZO) + 终验 + 安装窗截图核对
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -13,16 +13,17 @@ bash scripts/rebuild-dmg.sh "$APP" "$DMG"
 ls -l "$DMG" | awk '{print "DMG(pass2): " $5}'
 bash scripts/verify-dmg.sh "$DMG"
 
-echo "== [Pass3a] 格式对比：UDBZ vs UDZO =="
+echo "== [Pass3a] 格式对比：ULMO(LZMA, 现行) vs UDZO =="
 TMPRW="$OUT/fmt-rw.dmg"; rm -f "$TMPRW" "$OUT/udzo.dmg"
 STAGE="$OUT/fmt-stage"; rm -rf "$STAGE"; mkdir -p "$STAGE"
 hdiutil attach -nobrowse -mountpoint "$OUT/mnt-fmt" "$DMG" >/dev/null
 cp -R "$OUT/mnt-fmt/." "$STAGE/"
 hdiutil detach "$OUT/mnt-fmt" >/dev/null 2>&1 || hdiutil detach "$OUT/mnt-fmt" -force >/dev/null
 hdiutil create -volname "CC Flash" -srcfolder "$STAGE" -ov -format UDZO "$OUT/udzo.dmg" >/dev/null
-UDBZ=$(stat -f%z "$DMG"); UDZO=$(stat -f%z "$OUT/udzo.dmg")
-echo "UDBZ=$UDBZ UDZO=$UDZO"
-if [ "$UDZO" -lt "$UDBZ" ]; then
+hdiutil create -volname "CC Flash" -srcfolder "$STAGE" -ov -format ULMO "$OUT/ulmo.dmg" >/dev/null
+CUR=$(stat -f%z "$DMG"); UDZO=$(stat -f%z "$OUT/udzo.dmg"); ULMO=$(stat -f%z "$OUT/ulmo.dmg")
+echo "CUR=$CUR UDZO=$UDZO"
+if [ "$UDZO" -lt "$CUR" ]; then
   echo "UDZO 更小 → 换用 UDZO（rebuild-dmg.sh 后续对比表更新）"
   bash scripts/verify-dmg.sh "$OUT/udzo.dmg"
   cp "$OUT/udzo.dmg" "$DMG"

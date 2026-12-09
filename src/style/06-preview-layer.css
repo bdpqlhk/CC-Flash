@@ -1,9 +1,6 @@
 /* ---------- 发现页 ---------- */
 
 
-/* 平板/横向: 设备卡片两列 */
-@media (min-width: 560px) and (max-width: 980px) {
-}
 
 
 /* ---------- LocalSend 式点对点发送面板 ---------- */
@@ -292,7 +289,6 @@
 .tx-device.unreachable .tx-device-info small { color: var(--warning); }
 .tx-device.unreachable .tx-device-pick { cursor: not-allowed; }
 .tx-radar-dot.unreachable { border-color: var(--warning); background: var(--panel); box-shadow: 0 0 0 2px var(--warning-bg); }
-.tx-radar-dot.unreachable .tx-radar-ping { animation: none; }
 @keyframes txRadarSpin { to { transform: rotate(360deg); } }
 @keyframes txDotBreathe {
     0%, 100% { opacity: .55; box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 35%, transparent); }
@@ -399,8 +395,6 @@
 
 @media (max-width: 980px) {
     .tx-device { min-height: 42px; }
-}
-@media (max-width: 380px) {
 }
 
 

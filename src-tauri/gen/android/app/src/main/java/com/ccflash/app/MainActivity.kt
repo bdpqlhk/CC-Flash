@@ -143,13 +143,22 @@ class MainActivity : TauriActivity() {
     /** 前端停止本机 HTTP 服务时同步停掉保活服务, 释放 CPU/Wi-Fi/Multicast 锁。 */
     @JavascriptInterface
     fun stopKeepAlive() {
-      try { stopService(Intent(this@MainActivity, LocalServerService::class.java)) } catch (_: Throwable) {}
+      try {
+        // 记录"用户主动停止": onResume 无条件重启保活会让"已停止"状态自相矛盾
+        getSharedPreferences("ccflash", MODE_PRIVATE).edit()
+          .putBoolean("service-stopped-by-user", true).apply()
+        stopService(Intent(this@MainActivity, LocalServerService::class.java))
+      } catch (_: Throwable) {}
     }
 
     /** 前端重新启动 HTTP 服务时恢复保活(Android 13+ 需通知权限, 失败静默降级)。 */
     @JavascriptInterface
     fun startKeepAlive() {
-      try { startLocalService() } catch (_: Throwable) {}
+      try {
+        getSharedPreferences("ccflash", MODE_PRIVATE).edit()
+          .putBoolean("service-stopped-by-user", false).apply()
+        startLocalService()
+      } catch (_: Throwable) {}
     }
 
     @JavascriptInterface
@@ -176,6 +185,8 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    // 用户显式"停止本机服务"后不再自动拉起保活(下次从界面启动时才清除标记)
+    if (getSharedPreferences("ccflash", MODE_PRIVATE).getBoolean("service-stopped-by-user", false)) return
     // Android 15+ dataSync 前台服务 6 小时配额耗尽后 onTimeout 会 stopSelf;
     // 回到仍存活的 Activity 时 onCreate 不会再走, 这里补一次拉起, 否则进程
     // 失去前台服务保护后会被 Doze/省电策略冻结, 传输与发现静默中断。

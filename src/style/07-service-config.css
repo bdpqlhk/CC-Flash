@@ -61,7 +61,7 @@
 [data-mode="light"][data-theme="signal"] .tx-devices-head span { color: var(--accent-text); }
 [data-theme="signal"] .tx-device-info b { font: 500 11px/1.4 "SF Mono","PingFang SC",monospace; }
 [data-theme="signal"] .tx-device-info small { font: 11px/1.45 "SF Mono",Menlo,monospace; color: var(--text3); }
-[data-theme="signal"] .tx-hist-legend, [data-theme="signal"] .tx-devices-sub { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .08em; }
+[data-theme="signal"] .tx-devices-sub { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .08em; }
 
 /* 共享文件：清单面 */
 [data-theme="signal"] .tx-files { background: rgba(10,14,11,0.94); border-left-color: var(--card-border); }

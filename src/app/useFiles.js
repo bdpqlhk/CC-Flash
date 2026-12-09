@@ -10,6 +10,8 @@ export function useFiles({
   apiFetch, apiBase, running, isDesktop,
   deviceNick,                       // () => string
   sessionEpochOf,                   // () => number
+  dirEpochOf,                       // () => number  共享目录代际(切目录作废在途)
+  clearedTsOf,                      // () => number  清空消息水位(远端卡不得跨清空回插)
   // 数据真源(宿主所有, 本模块写入)
   allFiles, filesTruncated, remoteFiles, refreshing,
   currentPage, totalPages, selected,
@@ -34,6 +36,7 @@ export function useFiles({
   async function loadFiles(manual = false) {
     // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
     if (isDesktop && (!running.value || !apiBase.value)) return;
+    const dEpoch = dirEpochOf ? dirEpochOf() : 0;   // 目录代际快照: 切目录后旧响应直接丢弃
     if (loadingFiles) {
       reloadQueued = true;
       // 在途时点"刷新": 立即给转圈反馈, 补拉按 manual 处理(F3-6)
@@ -66,7 +69,7 @@ export function useFiles({
       const d = await r.json();
       // 会话已切换: 迟到响应丢弃。收尾(清 timer/复位 refreshing/排队补拉)统一交给 finally,
       // 此处提前 return 曾跳过它们, 导致手动刷新转圈永久卡住。
-      if (epoch !== sessionEpochOf()) return;
+      if (epoch !== sessionEpochOf() || (dirEpochOf && dirEpochOf() !== dEpoch)) return;
       // 内容没变就不替换 files: 每 5s 轮询都换新数组会让抽屉(乃至整页模板)重渲染,
       // 打断输入框光标的绘制 —— 静默期应零重绘
       const nextFiles = d.files || [];
@@ -97,8 +100,11 @@ export function useFiles({
         if (added.length) {
           // 上传响应可能晚于 WS 广播: 同名自动改名的 final 名这时还没回写本机队列,
           // 1.5s 后按最新队列复核, 避免自己的文件在时间线里再出现一张"远端"卡片
+          const clearedAtSchedule = clearedTsOf ? clearedTsOf() : 0;
           setTimeout(() => {
-            if (epoch !== sessionEpochOf()) return;   // 期间重启本机服务/重连: 旧会话的 added 不得写进新会话
+            if (epoch !== sessionEpochOf() || (dirEpochOf && dirEpochOf() !== dEpoch)) return;   // 期间重启本机服务/重连: 旧会话的 added 不得写进新会话
+            // 调度后用户点了"清空消息": 旧文件不得以新 ts 重新插回(第三轮深检)
+            if (clearedTsOf && clearedTsOf() !== clearedAtSchedule) return;
             const self = new Set(uploads.value.map(u => uploadName(u)).filter(Boolean));
             // 复核时以"当前列表"为准: 1.5s 内文件可能已被删除, 不能再补一张 404 卡片
             const current = new Set(allFiles.value.map(f => f.name));
@@ -153,7 +159,8 @@ export function useFiles({
       setTimeout(() => { if (wsOpen()) loadFiles(false); else filesRetryMs = 2000; }, wait);
     } finally {
       clearTimeout(timer);
-      loadingFiles = false;
+      // 只复位本代际的互斥位: 会话重置后新请求在途时, 旧请求收尾不得击穿并发闸
+      if (epoch === sessionEpochOf() && (!dirEpochOf || dirEpochOf() === dEpoch)) loadingFiles = false;
       // 强制动画至少转一圈: 本地请求毫秒级完成, 否则"看起来没刷新"
       if (manual) {
         const wait = Math.max(0, REFRESH_SPIN_MS - (Date.now() - spinStart));

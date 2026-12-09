@@ -6,7 +6,7 @@
 //! 握手 query 携带 appId/accessKeyId/utc/lang/audio_encode/samplerate + HmacSHA1 签名
 //! (参数升序排列、键值分别 urlencode、"k=v&" 拼接后以 accessKeySecret 做 HmacSHA1 再 base64)。
 //! 音频: 二进制帧直传(16k/16bit/单声道 raw PCM, 建议 40ms/1280B); 结束: 文本 {"end":true};
-//! 结果: {"action":"result","data":{"cn":{"st":{"rt":[{"ws":[{"cw":[{"w":..}]}]}]}}},"data.ls":末帧}。
+//! 结果: {"msg_type":"result","data":{"cn":{"st":{"rt":[{"ws":[{"cw":[{"w":..}]}]}]}}},"data.ls":末帧}。
 //! 心跳: 讯飞会发 Ping —— 必须回 Pong, 否则网关会正常关闭会话(tokio-tungstenite 不自动回)。
 
 use super::*;
@@ -170,6 +170,12 @@ pub(crate) async fn voice_ws_handler(
 ) -> axum::response::Response {
     ensure_crypto_provider();
     let peer = normalize_peer(addr.ip());
+    // 语音入口只存在于 App 壳内(连回环), 局域网远端设备没有任何 UI 入口:
+    // 限制为本地来源, 否则局域网 native 客户端可无 Origin 直连并白嫖讯飞计费会话
+    // (2 个 permit 占满还会饿死合法听写, 第二轮深检 P2)
+    if !super::discovery::is_local_source(peer) {
+        return err(StatusCode::FORBIDDEN, "语音输入仅限本机使用");
+    }
     let Ok(voice_permit) = voice_permits().try_acquire() else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "语音识别连接数已达上限");
     };
@@ -194,16 +200,20 @@ async fn voice_proxy(
     // 凭证文件可能在网络盘/慢速外接盘: 同步盘 IO 经 spawn_blocking, 不占 async worker
     let creds = tokio::task::spawn_blocking(xfyun_creds).await.unwrap_or(None);
     let Some(creds) = creds else {
-        let _ = client
-            .send(AxumMessage::Text(serde_json::json!({"type": "error", "code": "not_configured",
-                "message": "语音识别未配置(XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET)"}).to_string()))
-            .await;
-        let _ = client.close().await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.send(AxumMessage::Text(serde_json::json!({"type": "error", "code": "not_configured",
+                "message": "语音识别未配置(XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET)"}).to_string())),
+        )
+        .await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.close()).await;
         return;
     };
-    let _ = client
-        .send(AxumMessage::Text(serde_json::json!({"type": "ready"}).to_string()))
-        .await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.send(AxumMessage::Text(serde_json::json!({"type": "ready"}).to_string())),
+    )
+    .await;
 
     // 讯飞下行 → 主循环; 浏览器音频 → 下行任务。空 Vec = 结束标识(发 {"end":true})。
     // bounded(64) + await 背压: unbounded 在讯飞侧消费停摆时内存无界增长,
@@ -243,7 +253,7 @@ async fn voice_proxy(
                                                         }
                                                         Some(Ok(TgMessage::Ping(payload))) => {
                                                             // 讯飞心跳必须回 Pong, 否则网关正常关闭会话
-                                                            let _ = sink.send(TgMessage::Pong(payload)).await;
+                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Pong(payload))).await;
                                                         }
                                                         Some(Ok(TgMessage::Close(_))) => {
                                                             let _ = to_client.send(serde_json::json!({"type": "end", "reason": "xf_closed"}).to_string()).await;
@@ -266,10 +276,10 @@ async fn voice_proxy(
                                                         Some(bytes) if bytes.is_empty() => {
                                                             // 结束标识: 发 {"end":true}, 讯飞回最终结果
                                                             let end = serde_json::json!({"end": true}).to_string();
-                                                            let _ = sink.send(TgMessage::Text(end)).await;
+                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Text(end))).await;
                                                         }
                                                         Some(bytes) => {
-                                                            let _ = sink.send(TgMessage::Binary(bytes)).await;
+                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Binary(bytes))).await;
                                                         }
                                                         None => break,
                                                     }
@@ -285,8 +295,12 @@ async fn voice_proxy(
                                     let brief = e.to_string();
                                     let brief = brief.split('?').next().unwrap_or("");
                                     eprintln!("[voice] 连接讯飞失败: {brief}");
-                                    let _ = client.send(AxumMessage::Text(
-                                        serde_json::json!({"type": "error", "code": "xf_connect", "message": "连接讯飞识别服务失败，请稍后重试"}).to_string())).await;
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(5),
+                                        client.send(AxumMessage::Text(
+                                            serde_json::json!({"type": "error", "code": "xf_connect", "message": "连接讯飞识别服务失败，请稍后重试"}).to_string())),
+                                    )
+                                    .await;
                                     break;
                                 }
                             }
@@ -298,7 +312,18 @@ async fn voice_proxy(
                         let _ = to_xf.try_send(bytes.to_vec());
                     }
                     Ok(AxumMessage::Text(text)) if text == "stop" => {
-                        // 浏览器主动收尾: 空帧标记 → 下行任务发 {"end":true}
+                        // 尚未连上讯飞(无下行任务接收空帧): 直接回 end(done) 并结束,
+                        // 否则客户端要等 8s 兜底才释放麦克风(第三轮深检)
+                        if !xf_connected {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                client.send(AxumMessage::Text(
+                                    serde_json::json!({"type": "end", "reason": "done"}).to_string())),
+                            )
+                            .await;
+                            break;
+                        }
+                        // 浏览器主动收尾: 空帧标记 → 下行任务发 {"type":"end"}
                         // 限时 5s: 讯飞挂死+通道积压时不能卡死整个 voice_proxy(与清理路径同口径)
                         let _ = tokio::time::timeout(
                             std::time::Duration::from_secs(5),
@@ -322,11 +347,20 @@ async fn voice_proxy(
             line = from_xf.recv(), if !session_done => {
                 let Some(line) = line else { break; };   // 下行任务结束
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue; };
-                let _ = client.send(AxumMessage::Text(v.to_string())).await;
-                // 讯飞回最终结果(data.ls=true)后会话即完成: 通知前端并停收上行
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.send(AxumMessage::Text(v.to_string()))).await;
+                // 讯飞回最终结果(data.ls=true)后会话即完成: 显式发 end(done) 再停收上行。
+                // 不发的话前端只能靠 ws.onclose 判断, 会把"正常说完"误报为连接中断
+                // (第二轮深检 P2)
                 if v.pointer("/data/ls").and_then(|x| x.as_bool()).unwrap_or(false) {
                     session_done = true;
                     client_closed = true;
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        client.send(AxumMessage::Text(
+                            serde_json::json!({"type": "end", "reason": "done"}).to_string(),
+                        )),
+                    )
+                    .await;
                 }
             }
             else => break,
@@ -339,7 +373,7 @@ async fn voice_proxy(
         to_xf.send(Vec::new()),
     )
     .await;   // 让下行任务退出(若在)
-    let _ = client.close().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.close()).await;
 }
 
 #[cfg(test)]
@@ -352,14 +386,11 @@ mod xfyun_roundtrip {
     #[allow(deprecated)]
     async fn debug_xfyun_roundtrip() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        let Ok(raw) = std::fs::read_to_string(format!("{home}/.ccflash-xfyun.json")) else {
-            eprintln!("未配置凭证文件, 跳过");
+        // 凭证统一走 cloud_creds(与生产同源: 环境变量 → ~/.ccflash-cloud.json → 旧文件)
+        let Some(creds) = crate::server::cloud_creds::xfyun() else {
+            eprintln!("未配置凭证, 跳过");
             return;
         };
-        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let get = |k: &str| v[k].as_str().unwrap().to_string();
-        let creds = (get("app_id"), get("api_key"), get("api_secret"));
         let Ok(wav) = std::fs::read("/tmp/qc-fix/voice-test.wav") else {
             eprintln!("无测试音频, 跳过");
             return;
@@ -375,6 +406,7 @@ mod xfyun_roundtrip {
         sink.send(Message::Binary(pcm[..1280].to_vec())).await.unwrap();
         eprintln!("首块已发, 开始读响应...");
         let mut final_text = String::new();
+        let mut saw_result = false;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
         let mut sent = 1280usize;
         loop {
@@ -384,10 +416,14 @@ mod xfyun_roundtrip {
                     match msg {
                         Some(Ok(Message::Text(t))) => {
                             let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
-                            let action = v.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                            // 兼容两种帧键: 旧文档/网关的 action 与大模型版的 msg_type
+                            let action = v.get("action").and_then(|a| a.as_str())
+                                .or_else(|| v.get("msg_type").and_then(|a| a.as_str()))
+                                .unwrap_or("");
                             match action {
                                 "started" => { eprintln!("会话已开始"); }
                                 "result" => {
+                                    saw_result = true;
                                     let mut seg = String::new();
                                     if let Some(rts) = v.pointer("/data/cn/st/rt").and_then(|x| x.as_array()) {
                                         for rt in rts {
@@ -440,7 +476,10 @@ mod xfyun_roundtrip {
         // 讯飞侧偶发: 反复异常会话会触发并发/风控, 网关直接正常关闭(无错误帧)。
         // 这种环境条件下跳过而非失败 —— 真实用户路径(正常单会话)不受影响(首次运行已验证全链路)。
         if final_text.is_empty() {
-            eprintln!("讯飞侧未返回转写(疑似并发占用/风控), 本测试跳过");
+            // 收到结果帧却解析不出文本 = 帧契约变更(历史上发生过 P0 契约断裂), 必须失败;
+            // 完全没收到结果帧才可能是并发/风控, 跳过
+            assert!(!saw_result, "收到结果帧但未产出文本 —— 帧契约可能已变更");
+            eprintln!("讯飞侧未返回结果帧(疑似并发占用/风控), 本测试跳过");
             return;
         }
     }

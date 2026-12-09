@@ -59,7 +59,7 @@ export async function decodeQrFromBlob(blob, maxDim = 1200) {
   const img = new Image();
   const cleanup = () => URL.revokeObjectURL(url);
   try {
-    const jsQR = (await import("jsqr")).default;
+    const jsQR = await _loadJsQR();
     await new Promise((resolve, reject) => {
       img.onload = () => resolve();
       img.onerror = () => reject(new Error("image load failed"));

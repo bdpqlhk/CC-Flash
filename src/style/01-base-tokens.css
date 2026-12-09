@@ -129,13 +129,6 @@ body {
 /* 全局常驻扫码(侧边栏): 服务运行中任意视图直接可扫, 点击弹大图;
    流光扫描线周期扫过吸引注意(QR 解码对半透明线条不敏感, 不影响识别) */
 
-@keyframes qrSweep {
-  0% { transform: translateY(var(--qr-start)); opacity: 0; }
-  8% { opacity: 1; }
-  55% { transform: translateY(var(--qr-h)); opacity: 1; }
-  66% { transform: translateY(var(--qr-h)); opacity: 0; }
-  100% { transform: translateY(var(--qr-start)); opacity: 0; }
-}
 
 /* 上下往返流光: 2s 一周期(下 1s + 上 1s), 端点在 overflow 外自然隐去。
    变量必须用 .qr-pet-view 上定义的 --qr-pet-* —— 原 --qr-float-* 从未定义,
@@ -166,7 +159,6 @@ body {
     cursor: grab; user-select: none;
 }
 
-.qr-pet.dragging { cursor: grabbing; }
 
 /* 卡片外观只属于展开态; 收拢态根元素全透明, 仅作「靠近」命中缓冲 */
 .qr-pet.expanded {

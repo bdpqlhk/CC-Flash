@@ -22,25 +22,32 @@ pub(crate) struct FileEntry {
 }
 
 /// 递归收集文件(深度上限 8, 跳过上传断点临时文件); name 为相对路径
+/// 返回 true = 因文件数/访问预算提前退出(真正的"截断"); 恰好收满 5000 条
+/// 但目录已遍历完的场景返回 false —— 旧实现用 `len >= MAX` 推断, 正好 5000 个
+/// 文件时会误报"文件过多", 前端还因此停掉列表 diff(第二轮深检 P3)。
 pub(crate) fn collect_files(
     dir: &Path,
     base: &Path,
     depth: usize,
     out: &mut Vec<FileEntry>,
     visited: &mut usize,
-) {
+) -> bool {
     // depth 为当前目录相对层级(根=0), 其内文件路径段数 = depth+1;
     // 用 >= 而非 >: 否则 8 层目录里的文件(9 段)会进列表, 但 safe_rel_path 拒收 9 段,
     // 出现"列得出、下载/删除全 400"的自相矛盾
-    if depth >= UPLOAD_MAX_DEPTH || out.len() >= FILES_LIST_MAX || *visited >= FILES_LIST_MAX * 4 {
-        return;
+    if depth >= UPLOAD_MAX_DEPTH {
+        return false;   // 深度剪枝不是"文件过多"截断
+    }
+    if *visited >= FILES_LIST_MAX * 4 {
+        return true;   // 目录访问预算; 文件数预算在"确认可列"后判断(覆盖目录边界)
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+        return false;
     };
+    let mut truncated = false;
     for e in rd.flatten() {
-        if out.len() >= FILES_LIST_MAX || *visited >= FILES_LIST_MAX * 4 {
-            return; // 文件/目录访问都有预算: 空目录树也不能无限拖垮阻塞线程池
+        if *visited >= FILES_LIST_MAX * 4 {
+            return true; // 目录访问预算耗尽: 空目录树也不能无限拖垮阻塞线程池
         }
         *visited += 1;
         let p = e.path();
@@ -53,7 +60,7 @@ pub(crate) fn collect_files(
         }
         let Ok(md) = e.metadata() else { continue };
         if md.is_dir() {
-            collect_files(&p, base, depth + 1, out, visited);
+            truncated |= collect_files(&p, base, depth + 1, out, visited);
             continue;
         }
         // FIFO/设备节点等非普通文件取不回也删不了，不进列表
@@ -77,6 +84,11 @@ pub(crate) fn collect_files(
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
+        // 预算判断放到"确认可列"之后: 恰好 5000 个可见文件后跟着 .DS_Store/
+        // 空目录等不可列项时, 旧实现会误报截断, 前端因此停掉列表 diff(第三轮深检)
+        if out.len() >= FILES_LIST_MAX {
+            return true;
+        }
         out.push(FileEntry {
             name: rel,
             size: md.len(),
@@ -85,6 +97,7 @@ pub(crate) fn collect_files(
             sender_id: None,
         });
     }
+    truncated
 }
 
 pub(crate) async fn files(
@@ -105,14 +118,19 @@ pub(crate) async fn files(
             "该设备文件列表请求过多，请稍后再试",
         );
     };
-    // 同步递归遍历放进阻塞线程: 大目录时别把 tokio worker 卡住(饿死 WS 心跳等其他任务)
-    let (out, visited) = tokio::task::spawn_blocking(move || {
+    // 同步递归遍历放进阻塞线程: 大目录时别把 tokio worker 卡住(饿死 WS 心跳等其他任务)。
+    // 根目录不可读(外接盘拔出/网络盘断开/权限变化)同样在闭包内检测并返回 Err ——
+    // 在 async 体内直接 read_dir 会卡死 tokio worker(第三轮终局 P2)
+    let collected = tokio::task::spawn_blocking(move || -> Result<_, ()> {
         // 许可必须在遍历任务内部持有: handler 被断连取消时许可不会提前归还,
         // 否则可以靠"请求后立刻断开"绕过全局 2 个遍历限制。
         let _files_permit = files_permit;
+        if std::fs::read_dir(&share).is_err() {
+            return Err(());
+        }
         let mut out: Vec<FileEntry> = Vec::new();
         let mut visited = 0usize;
-        collect_files(&share, &share, 0, &mut out, &mut visited);
+        let collect_truncated = collect_files(&share, &share, 0, &mut out, &mut visited);
         // 补上传者昵称: 遍历时不加锁, 这里一次性查映射
         {
             let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
@@ -121,7 +139,7 @@ pub(crate) async fn files(
             // 上传者/发送者映射永久误删(内存表无重建来源), 必须跳过(审查 P3)。
             let names: std::collections::HashSet<&str> =
                 out.iter().map(|f| f.name.as_str()).collect();
-            let truncated = out.len() >= FILES_LIST_MAX || visited >= FILES_LIST_MAX * 4;
+            let truncated = collect_truncated;
             if !truncated {
                 up.retain(|k, _| names.contains(k.as_str()));
             }
@@ -171,11 +189,13 @@ pub(crate) async fn files(
             }
         }
         out.sort_by(|a, b| b.modified.total_cmp(&a.modified));
-        (out, visited)
+        Ok((out, visited, collect_truncated))
     })
-    .await
-    .unwrap_or_default();
-    let truncated = out.len() >= FILES_LIST_MAX || visited >= FILES_LIST_MAX * 4;
+    .await;
+    let Ok(Ok((out, _visited, truncated))) = collected else {
+        // 闭包内 read_dir 失败或任务 panic: 明确报错而不是回空列表
+        return err(StatusCode::SERVICE_UNAVAILABLE, "共享目录暂时不可读，请检查磁盘或权限");
+    };
     ([
         (header::CACHE_CONTROL, "no-store"),
     ], Json(serde_json::json!({ "files": out, "truncated": truncated }))).into_response()
@@ -951,15 +971,14 @@ pub(crate) async fn upload(
     };
     if log_admit(peer) {
         push_log_ok(format!(
-            "上传完成 {final_name} ({}, {}ms{}{}) ← {peer}",
+            "上传完成 {final_name} ({}，{}ms{}) ← {peer}",
             humans(written),
             started.elapsed().as_millis(),
             if final_name != name {
                 format!("，改名自 {name}")
             } else {
                 String::new()
-            },
-            ""
+            }
         ));
     }
     if !uploader.is_empty() {
@@ -1189,10 +1208,38 @@ pub(crate) async fn upload_status(
         .get(id)
         .cloned();
     match hit {
-        Some(r) => Json(serde_json::json!({
-            "ok": true, "done": true, "name": r.name, "size": r.size
-        }))
-        .into_response(),
+        Some(r) => {
+            // 账本命中 ≠ 文件仍在: 记录后文件被任一端删除/同名重传时, 客户端会误判
+            // "已上传/对方已收到"。stat 校验存在且大小一致, 不符则移除账本按未完成返回
+            // (第二轮深检 P3)
+            // stat 走 spawn_blocking: 共享目录可能是 NFS/SMB/休眠盘, async handler
+            // 内同步 IO 会卡住 tokio worker(第二轮深检 P3)
+            let (check_name, check_size) = (r.name.clone(), r.size);
+            let on_disk = tokio::task::spawn_blocking(move || {
+                safe_join_existing(&share_dir(), &check_name)
+                    .map(|p| {
+                        p.is_file()
+                            && std::fs::metadata(&p)
+                                .map(|m| m.len() == check_size)
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            if on_disk {
+                Json(serde_json::json!({
+                    "ok": true, "done": true, "name": r.name, "size": r.size
+                }))
+                .into_response()
+            } else {
+                upload_results()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(id);
+                Json(serde_json::json!({ "ok": true, "done": false })).into_response()
+            }
+        }
         None => Json(serde_json::json!({ "ok": true, "done": false })).into_response(),
     }
 }

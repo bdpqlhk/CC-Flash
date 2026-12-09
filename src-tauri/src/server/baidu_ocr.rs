@@ -137,9 +137,11 @@ pub(crate) async fn recognize(
     if bytes.is_empty() {
         return err(StatusCode::BAD_REQUEST, "图片为空");
     }
-    // base64 编码后 ≤4MB 是百度约束; 客户端已缩图(jpeg 约 100-500KB), 此处兜底 4MB 原始字节
-    if bytes.len() > 4 * 1024 * 1024 {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "图片过大");
+    // 百度约束是 base64 编码后 ≤4MB(膨胀 4/3) → 原始字节上限约 3MB。
+    // 客户端已缩图(jpeg 约 100-500KB); 3MB 兜底保证不会被上游以参数错误拒绝
+    // (第二轮深检 P3)
+    if bytes.len() > 3 * 1024 * 1024 {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "图片过大(上限 3MB)");
     }
     let token = match access_token().await {
         Ok(t) => t,

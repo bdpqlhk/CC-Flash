@@ -133,13 +133,20 @@ export function useTransferHistory({
   const directSending = ref(false);
   // 卸载(HMR/重挂载)时把 300ms 合并窗口里待写的 Rust 副本立即刷出:
   // 只清定时器会让"清空历史"后重挂载读回旧文件(localStorage 已空, Rust 仍是旧列表)。
-  onUnmounted(() => {
+  const flushHistoryNow = () => {
     if (!transferHistorySaveTimer) return;
     clearTimeout(transferHistorySaveTimer);
     transferHistorySaveTimer = null;
     if (isDesktop) {
       tauriInvoke("save_transfer_history_cmd", { json: JSON.stringify(transferHistory.value) }).catch(() => {});
     }
+  };
+  // 托盘"退出"/关窗走 pagehide, 不触发 Vue 卸载: 300ms 合并窗口里的最后一条
+  // 直发历史必须在此前落盘, 否则重启后丢失(第二轮深检 P3)
+  if (isDesktop) window.addEventListener("pagehide", flushHistoryNow);
+  onUnmounted(() => {
+    if (isDesktop) window.removeEventListener("pagehide", flushHistoryNow);
+    flushHistoryNow();
   });
   return {
     historyOpen, directReceipts, pendingPeerOutcomes, mySenderId,

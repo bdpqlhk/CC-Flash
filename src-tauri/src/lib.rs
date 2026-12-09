@@ -353,7 +353,7 @@ pub mod commands {
     pub fn save_text_pref_cmd(app: tauri::AppHandle, key: String, value: String) -> serde_json::Value {
         // 上限与前端 petDiag 的 slice(0,480) 对齐 —— 旧的 256 会静默拒掉
         // 带 rect/wa 的 snap 诊断(前端 catch 吞掉, 表现为"诊断文件里少了一条")
-        if value.len() > 512 {
+        if value.len() > 2048 {
             return serde_json::json!({ "ok": false, "error": "value 过长" });
         }
         match pref_path(&app, &key) {

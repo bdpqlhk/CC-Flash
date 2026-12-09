@@ -77,7 +77,7 @@ import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, 
 import { checkCancellation, interruptUpload } from "./cancellation.js";
 import { readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
-import { diagTick, diagSnapshot } from "./diag.js";
+import { diagTick } from "./diag.js";
 import { mergeTimeline } from "./timeline.js";
 import { useUpdater } from "./composables/useUpdater.js";
 import { useToasts } from "./composables/useToasts.js";
@@ -102,10 +102,11 @@ import { useSeenWatermark } from "./app/useSeenWatermark.js";
 import { useXfyunVoice } from "./app/useXfyunVoice.js";
 import { useChat } from "./app/useChat.js";
 import { useFiles } from "./app/useFiles.js";
-import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas } from "./app/qrDecode.js";
+import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas, decodeFrame } from "./app/qrDecode.js";
 import { defineLayer, createLayerRegistry } from "./app/layers.js";
-// 模块化 API 取代 window.__TAURI__ 全局暴露(withGlobalTauri=false): XSS 即便发生也拿不到
-// 覆盖全部自定义命令的 invoke 面 —— isDesktop 判定走 __TAURI_INTERNALS__(IPC 内部注入, 不受此开关影响)
+// 使用模块化 API 而非 window.__TAURI__ 全局暴露(withGlobalTauri=false)。注意:
+// __TAURI_INTERNALS__ 仍被注入(iOS/桌面判定依赖它), 且 invoke 实际经由它工作 ——
+// withGlobalTauri 不是安全边界, 命令面的安全依赖各命令内部守卫与前端二次确认。
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -305,6 +306,7 @@ const restartMobileService = () => controlMobile("restart");
 /* 会话级缓存全部重置: 本机服务重启/断线重连后不得把旧会话数据带进新连接 */
 let sessionEpoch = 0;   // 每次会话重置/断线重连自增: 旧请求的迟到响应直接丢弃
 const uploadPinPaused = ref(false);   // 401 后暂停上传队列, 配对成功后恢复
+const dirEpoch = ref(0);              // 共享目录代际: 只作废文件列表在途请求, 不牵连直发 pin
 function resetSessionState() {
   sessionEpoch++;
   uploadPinPaused.value = false;
@@ -335,7 +337,6 @@ function resetSessionState() {
   chatMsgs.value = [];
   sharedClip.value = { text: "", updatedAt: 0, from: "" };
   chatHtmlCache.clear();   // 切换电脑/服务后消息 id 可能从头计数, 不能复用旧 HTML 缓存
-  chatCount.value = 0;
   seenChatId.value = 0;
   jumpCount.value = 0;
   loadMetaReset();
@@ -634,7 +635,9 @@ const {
   markChatSeen: (...a) => markChatSeen(...a), scrollChats, autoGrowInput, prefetchPageTickets, diagTick,
   // 听写进行中切视图/切标签 → 停麦克风(视图路由钩子回调)
   onLeaveComposer: () => {
-    try { if (voiceListening.value) xfyunVoice.stop(); } catch (e) { diagTick("app:catch", e); }
+    // 无条件调用(stop 幂等): starting/授权弹窗期 voiceListening 仍为 false,
+    // 只在 true 时才停会漏掉"等授权期间切页"(第二轮深检 P2)
+    try { xfyunVoice.stop(); } catch (e) { diagTick("app:catch", e); }
     try { if (voiceRec) voiceRec.stop(); } catch (e) { diagTick("app:catch", e); }
   },
 });
@@ -686,8 +689,7 @@ function toggleMultiSelect() {
   multiSelectMode.value = true;
 }
 /* ---------- 传输历史/直发回执: composable useTransferHistory 集中管理 ---------- */
-const { historyOpen, directReceipts, pendingPeerOutcomes, mySenderId, transferHistory, saveTransferHistory,
-  historyQuery, historyPeer, filteredHistory, openPeerHistory, clearTransferHistory, recordTransfer,
+const { historyOpen, directReceipts, pendingPeerOutcomes, mySenderId, transferHistory, historyQuery, historyPeer, filteredHistory, openPeerHistory, clearTransferHistory, recordTransfer,
   directReceiptSeq, directSending } = useTransferHistory({ diagTick, tauriInvoke, isDesktop, appConfirm, showToast, clampChars });
 const canTargetDevices = computed(() => (isDesktop || PREVIEW_MOBILE) && !isQrPetWindow);
 const DEVICE_RAIL_KEY = "wft-device-rail-collapsed";
@@ -841,7 +843,7 @@ function toggleSidebar() {
 }
 
 /* ---------- 外观主题: composable useTheme 集中管理 ---------- */
-const { THEMES, theme, currentThemeName, THEME_MODES, themeMode, themeModeName, applyThemeMode, setTheme, setThemeMode, applyTheme, applyServerUiTheme } = useTheme({
+const { THEMES, theme, currentThemeName, THEME_MODES, themeMode, themeModeName, setTheme, setThemeMode, applyServerUiTheme } = useTheme({
   diagTick, saveTextPref, isRealDesktop, isQrPetWindow, mobileShell, PREVIEW_MOBILE, _previewQ,
   nickInputOf: () => nickInput,   // nickInput 定义在下方, getter 注入避免 TDZ
 });
@@ -899,6 +901,9 @@ async function refreshControl() {
       const raw = isRealDesktop
         ? await invokeWithTimeout("control_status_cmd", {}, 5000)
         : await (await apiFetch(apiBase.value + API.info)).json();
+      // 单飞占位/读取失败快照(带 error)不是权威状态: 直接丢弃等下一轮,
+      // 否则会把 running=false/port=0 写进界面并关闭 WS(第二轮深检 P2)
+      if (raw && raw.error) return;
       const d = normalizeControlStatus(raw);
       running.value = d.running;
       port.value = d.port;
@@ -994,12 +999,28 @@ async function applyShareDir(path) {
     // IPC 异常/超时: 服务已按上面的流程停止, 必须走 finish() 恢复, 不能停在停止态。
     return finish({ ok: false, error: "设置失败：" + (e?.message || e) });
   }
+  // 切目录成功后的统一重置(普通/高风险两分支共用): 新目录文件全部是"新的",
+  // 必须重置基线/清远端卡与失效的本机完成卡, 并作废旧目录在途响应, 否则整目录
+  // 会被刷成时间线新消息或列表被旧数据写回(第三轮深检 P2)
+  const dirSwitchedReset = () => {
+    resetFileBaseline();
+    remoteFiles.value = [];
+    // 旧目录的完成卡按同名指向新目录可能存在的另一份文件: 只保留在途卡
+    uploads.value = uploads.value.filter((u) => u.status === "uploading" || u.status === "waiting");
+    // 不用 sessionEpoch: 它会连带作废向其他设备直发/回执核对的 pin
+    dirEpoch.value++;
+    resetFilesInflight();
+  };
   if (!d.dangerous) {
     if (!d.ok) return finish(d);
     clearShareTicketCache();   // 服务端已清空旧目录票据
+    dirSwitchedReset();
     if (wasRunning) {
       const restarted = await _restartForDirSwitch();
-      if (restarted) showToast("共享目录已切换，服务已重启");
+      if (restarted) {
+        showToast("共享目录已切换，服务已重启");
+        loadFiles(true);   // 重启成功后再拉新目录(此前 running=false 时调用为空操作)
+      }
       return { ok: true, restarted: restarted };
     }
     return d;
@@ -1018,9 +1039,13 @@ async function applyShareDir(path) {
   }
   if (!d2.ok) return finish(d2);
   clearShareTicketCache();
+  dirSwitchedReset();
   if (wasRunning) {
     const restarted = await _restartForDirSwitch();
-    if (restarted) showToast("共享目录已切换，服务已重启");
+    if (restarted) {
+      showToast("共享目录已切换，服务已重启");
+      loadFiles(true);
+    }
     return { ok: true, restarted: restarted };
   }
   return d2;
@@ -1220,6 +1245,10 @@ let petPollTimer = null;
 let petHealTimer = null;    // 显示器拓扑变化(睡眠/改分辨率/拔屏)后窗口落屏外的自愈巡检
 let petHoverTimer = null;   // 靠近后须停留 1.5s 才展开(路过不弹, 意图明确才出码)
 let petCloseTimer = null;   // 离开后 250ms 宽限再收起(指针在边界抖动不闪断)
+let petDropLeaveTimer = null;   // 拖拽 leave 宽限 400ms: 窗口缩放会重发 enter/leave, 防尺寸来回跳闪
+function petCancelDropLeave() {
+  if (petDropLeaveTimer) { clearTimeout(petDropLeaveTimer); petDropLeaveTimer = null; }
+}
 const petClamp = (v, a, b) => Math.min(Math.max(v, a), b);
 /* Windows 混合 DPI: tao 把 LogicalPosition/LogicalSize 按**窗口当前所在屏**的缩放
    换算成物理像素。Pet 的目标屏(记忆屏/扩展屏)与窗口当前屏缩放不同时, 落位会算错并
@@ -1468,7 +1497,12 @@ async function _petApply() {
     const pos = petDockPos(petDock.edge, petDock.cross, w, h, wa, !drop && !expanded);
     // 顺序按状态走, 过渡期间永不露出屏幕外:
     // 展开 = 先就位(完整贴边)再放大(原点固定向屏内生长); 收拢 = 先缩小再滑入半隐
-    if (expanded) {
+    if (drop) {
+      // 拖拽态: 先扩大再移动 —— 拖拽目标检测依赖窗口矩形, 先移窗会让指针瞬间脱离
+      // 窗口触发 leave→enter 循环(悬浮码闪烁主因); 原位扩大后指针始终在窗口内。
+      await win.setSize(petSizeArg(w, h, wa.sf));
+      await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
+    } else if (expanded) {
       await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
       await win.setSize(petSizeArg(w, h, wa.sf));
     } else {
@@ -1834,7 +1868,8 @@ const qrScanOpen = ref(false);
 let qrScanStream = null;
 let qrScanRaf = 0;
 
-let qrScanOpening = false;   // 重入守卫的同步位: qrScanOpen/qrScanStream 都在 getUserMedia await 之后才置位
+let qrScanOpening = false;
+let qrScanGen = 0;   // getUserMedia await 期间被隐藏/关闭时作废本次扫码   // 重入守卫的同步位: qrScanOpen/qrScanStream 都在 getUserMedia await 之后才置位
 async function openQrScanner() {
   // 双击落在 await 窗口内时上述两个变量尚未变化, 必须靠同步 opening 位拦住,
   // 否则先到的 MediaStream 被覆盖成孤儿(摄像头常亮不灭)
@@ -1852,6 +1887,7 @@ async function openQrScanner() {
 }
 
 async function openLiveQrScanner() {
+  const opening = ++qrScanGen;
   try {
     qrScanStream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -1867,14 +1903,21 @@ async function openLiveQrScanner() {
     else showToast("无法打开摄像头：" + (n || "未知错误"), "error");
     return;
   }
+  // await 期间页面隐藏或用户关闭(unlock 由 visibility 处理器作废代际): 立即释放摄像头
+  if (document.visibilityState !== "visible" || opening !== qrScanGen) {
+    try { qrScanStream && qrScanStream.getTracks().forEach((t) => t.stop()); } catch (_) { /* 尽力 */ }
+    qrScanStream = null;
+    return;
+  }
   qrScanOpen.value = true;
   await nextTick();
   const video = document.querySelector(".qr-scan-video");
   if (!video) { stopQrScanner(); return; }
   video.srcObject = qrScanStream;
   try { await video.play(); } catch (_) {}
-  // jsQR 惰性加载 + 解码循环(rAF 驱动, 每 ~100ms 解一帧)
-  const { decodeFrame } = await import("./app/qrDecode.js");
+  // 解码循环(rAF 驱动, 每 ~100ms 解一帧); decodeFrame 已静态导入(与 qrDecode 的
+  // 静态导出统一, 消除 vite 动态/静态重复 import 告警; jsQR 自身仍按需加载)
+
   const canvas = document.createElement("canvas");
   const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
   const scanLoop = () => {
@@ -1908,6 +1951,7 @@ async function openLiveQrScanner() {
 }
 
 function stopQrScanner() {
+  qrScanGen++;   // 作废在途 getUserMedia(其 await 返回后复查并关轨道)
   qrScanOpen.value = false;
   if (qrScanRaf) { cancelAnimationFrame(qrScanRaf); qrScanRaf = 0; }
   try { qrScanStream && qrScanStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
@@ -1951,15 +1995,31 @@ function pickQrPhoto() {
       }
       showToast("正在识别中…", "success", { ms: 4000 });
       // OCR 走云端百度通用文字识别: 拍照图(jpeg 1600px)→本机服务→百度→文字回传。
-      // 凭证只在电脑端(服务端), 未配置时给出配置指引; 识别失败可能为额度耗尽(429)。
+      // decodeQrFromCanvas 会就地缩小传入 canvas(1600→1200→900), 直接拿 cv 上传
+      // 会让小字识别率下降 —— OCR 用原尺寸重绘一张(第二轮深检 P3)
+      const ocrCv = document.createElement("canvas");
+      ocrCv.width = w;
+      ocrCv.height = h;
+      ocrCv.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
       const b64source = await new Promise((resolve, reject) => {
-        cv.toBlob((bl) => (bl ? resolve(bl) : reject(new Error("canvas toBlob failed"))), "image/jpeg", 0.9);
+        ocrCv.toBlob((bl) => (bl ? resolve(bl) : reject(new Error("canvas toBlob failed"))), "image/jpeg", 0.9);
       });
-      const r = await apiFetch(apiBase.value + API.ocrBaidu, {
-        method: "POST",
-        body: b64source,
-        headers: { "content-type": "image/jpeg" },
-      });
+      let r;
+      try {
+        r = await apiFetch(apiBase.value + API.ocrBaidu, {
+          method: "POST",
+          body: b64source,
+          headers: { "content-type": "image/jpeg" },
+        });
+      } catch (e) {
+        // apiFetch 对 401(配对)/429(限流或百额度耗尽)直接 throw: 必须在此拦截,
+        // 否则外层 catch 会把它们误报成"图片读取失败(HEIC)"(第二轮深检 P2)
+        const st = e && e.status;
+        if (st === 429) showToast("文字识别请求过于频繁或免费额度已用完，请稍后再试", "error", { ms: 5000 });
+        else if (st === 401) showToast("文字识别需要配对码：请在聊天窗口完成配对后重试", "error", { ms: 5000 });
+        else showToast("云端文字识别失败，请稍后再试", "error", { ms: 5000 });
+        return;
+      }
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
         // 503=电脑端未配置云端识别(服务端不用 401: apiFetch 会把 401 当配对失效
@@ -1990,6 +2050,13 @@ async function detectFileQr(name) {
   fileQrData.value = "";
   if (!isDesktop || !isImageFileName(name)) return;
   if (serviceDown()) return;
+  // 大文件不尝试: decodeQrFromBlob 会把整份内容拉进内存解码, 被改名的 GB 级
+  // "图片"会 OOM/卡死; 20MB 对可解码位图已绰绰有余(第二轮深检 P3)
+  const meta = allFiles.value.find((f) => f.name === name)
+    || fileEvents.value.find((e) => e.name === name);
+  // 列表截断/时间线卡片不在当前列表时 meta 可能缺失: 无法确认大小就放弃,
+  // 否则 GB 级改名图片会被整包 fetch+解码(第二轮深检 P2)
+  if (!meta || meta.size > 20 * 1024 * 1024) return;
   try {
     const r = await apiFetch(downloadUrl(name));
     if (!r.ok || token !== fileQrToken) return;
@@ -2141,7 +2208,6 @@ function toggleAll() {
   page.forEach(n => allOn ? s.delete(n) : s.add(n));
   selected.value = s;
 }
-function clearSel() { selected.value = new Set(); }
 
 
 /* ---------- 分享: 全平台统一复制纯链接 ---------- */
@@ -2837,10 +2903,16 @@ function filterUploadDepth(list) {
   }
   return arr;
 }
+const UPLOAD_BATCH_MAX = 2000;
 function handleIncomingFiles(list, pin) {
   if (!checkDestination(pin)) return;
   const arr = filterUploadDepth(list);
   if (!arr.length) return;
+  if (arr.length > UPLOAD_BATCH_MAX) {
+    // 与拖拽收集器同口径: 数万等待行会让每个进度回调 O(n) 扫描并拖死 WebView
+    showToast(`单批最多 ${UPLOAD_BATCH_MAX} 个文件，请分批上传`, "error");
+    return;
+  }
   if (pin.targets.length) {
     const targets = pin.targets;
     (async () => {
@@ -3598,7 +3670,6 @@ watch(chatInput, autoGrowInput);
 // 布局变化后下一帧重算, 避免输入框突然变成半屏高。
 watch(deviceInlineOpen, () => nextTick(autoGrowInput));
 const nickInput = ref("");
-const chatCount = ref(0);
 const chatBox = ref(null);
 
 /* ---------- 附近设备(最小实现: 复用 HTTP, 不引入 UDP) ---------- */
@@ -3817,7 +3888,7 @@ function peerBase(p) {
 // 浏览器/手机浏览器跨设备投递时, 对方可能开了访问令牌: 按 endpoint 记住对方配对码,
 // 请求带 X-Access-Pin; 401 时提示用户填写。
 /* ---------- 对方配对码: composable usePeerPins 集中管理 ---------- */
-const { peerPins, pinDialogDevice, pinDialogValue, promptPeerPin, savePeerPinDialog, peerKey, savePeerPin, pinChecking, verifyPeerPin, peerPinOf } = usePeerPins({ diagTick, showToast, verifyDestination, peerBase });
+const { pinDialogDevice, pinDialogValue, promptPeerPin, savePeerPinDialog, savePeerPin, pinChecking, peerPinOf } = usePeerPins({ diagTick, showToast, verifyDestination, peerBase });
 function currentPlatform() {
   if (isIOSFamily) return "iOS";
   if (/Android/.test(navigator.userAgent)) return "Android";
@@ -3944,6 +4015,7 @@ async function directSendText(p, text, opts = {}) {
     else if (e?.message === "peer-pin-locked") showToast("配对码错误次数过多，已被对方临时限流，请稍后再试", "error");
     else if (e?.message === "peer-rate-limited") showToast("对方请求过于频繁，请稍后再试", "error");
     else if (e?.message === "peer-forbidden") showToast("浏览器端跨设备发送需对方开启访问令牌；可使用桌面/手机 App", "error");
+    else if (e?.newerPeer) showToast(e.message || "对方版本较新，请先升级本端后重试", "error");
     else if (e?.serverError) showToast(`发送失败：${e.serverError}`, "error");
     else if (/^HTTP \d+$/.test(String(e?.message || ""))) showToast(`发送失败：${e.message}`, "error");
     else if (e?.name === "TypeError") {
@@ -4292,8 +4364,6 @@ function peerStatusText(p) {
   if (!ts) return "离线";
   return `最后活跃 ${fmtTime(ts)}`;
 }
-const selfRoleLabel = computed(() =>
-  mobileShell ? "手机本机节点" : (isDesktop ? "电脑" : "浏览器页面"));
 /* 用"实际监听状态"而不是偏好开关判断: 打开开关但没重启服务时 lanActive 仍为 false,
    反过来关闭后没重启时它仍为 true。只看 openLanEnabled 会把两种状态都说反。 */
 const discoverLanHint = computed(() => {
@@ -4392,8 +4462,7 @@ function dismissLanAsk() {
 watch([openLanEnabled, running, serverAddr], maybeAskLan);
 
 /* ---------- 共享剪贴板: composable useClipboardSync 集中管理 ---------- */
-const { clipSyncEnabled, setClipSyncEnabled, toggleClipSync, sharedClip, clearSharedClipSlot, sharedClipLoading, sharedClipSaving,
-  loadSharedClip, publishSharedClip, publishPastedText, readLocalClipboardText,
+const { clipSyncEnabled, toggleClipSync, sharedClip, loadSharedClip, publishSharedClip, publishPastedText, readLocalClipboardText,
   stopClipboardSync, initClipboardSync, restartClipboardSync, applyRemoteClipboard, onVisibilityResume } = useClipboardSync({
   diagTick, showToast, apiFetch, apiBase, serviceDown,
   // sessionEpoch 是会自增的裸 let, 必须传 getter, composable 闭包才能读到最新代际
@@ -4482,7 +4551,7 @@ watch([unread, view, viewTitle], () => {
   document.title = unread.value > 0 ? `(${fmtUnread(unread.value)}) ${base}` : base;
 }, { immediate: true });
 /* ---------- 设备昵称/头像: composable useNick 集中管理 ---------- */
-const { avatarFor, cleanDeviceModel, uaAndroidModel, nativeDeviceName, autoNickBase, randomNickSuffix, autoNick } = useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick });
+const { avatarFor, autoNick } = useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick });
 try {
   nickInput.value = localStorage.getItem(LS.nick) || autoNick.value;
   if (!localStorage.getItem(LS.nickAuto)) localStorage.setItem(LS.nickAuto, autoNick.value);
@@ -4495,7 +4564,7 @@ function saveNick() {
   saveTextPref("nick", n);
 }
 /* ---------- 聊天 Markdown 渲染: composable useMarkdown 集中管理 ---------- */
-const { escHtml, mdInline, mdChat, renderQuote, chatHtml, chatHtmlCache } = useMarkdown();
+const { chatHtml, chatHtmlCache } = useMarkdown();
 /* 聊天内链接点击: 注册在组件生命周期内(挂载/卸载成对), 避免热重载时重复监听 */
 function onDocChatClick(e) {
   const link = e.target.closest(".chat-link");
@@ -4869,7 +4938,7 @@ const wsBus = createWsBus({ onError: (e, type) => diagTick("app:ws-bus", `${type
 const {
   loadChat, clearChatDisplay, resetChatInflight,
 } = useChat({
-  chatMsgs, chatCount, clearedTs,
+  chatMsgs, clearedTs,
   apiFetch, apiBase, running, isDesktop, isQrPetWindow,
   deviceNick,
   sessionEpochOf: () => sessionEpoch,
@@ -4887,6 +4956,8 @@ const {
 const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
   apiFetch, apiBase, running, isDesktop, deviceNick,
   sessionEpochOf: () => sessionEpoch,
+  dirEpochOf: () => dirEpoch.value,
+  clearedTsOf: () => clearedTs.value,
   allFiles, filesTruncated, remoteFiles, refreshing,
   currentPage, totalPages, selected, loadMeta,
   uploads, uploadName,
@@ -4902,7 +4973,7 @@ wsBus.on("ws:open", () => {
   loadChat();     // 连接即全量同步一次, 补上断线窗口期
   loadFiles();
   // 与 sync:needed 分支对齐: 断线期间对端改过剪贴板时, 重连拉到新值要立即写本机,
-  // 不能只更新 sharedClip 等下一次 clipboard:changed 或 4.5s 兜底
+  // 不能只更新 sharedClip 等下一次 clipboard:changed 或 1.5s 兜底
   loadSharedClip().then(() => applyRemoteClipboard());
   sendDiscoveryProbe();   // 重连后补一次主动探测, 覆盖断线期间新上线的设备
 });
@@ -4934,7 +5005,9 @@ wsBus.on("files:changed", (ev) => {
   if (ev.action === "uploaded") {
     markPetNotify();
     // 别人上传且抽屉/面板关着时，在文件夹按钮上点绿点；自己的上传不点
-    if (!filePanelVisible() && Date.now() - lastSelfUploadAt > 3000) fileDot.value = true;
+    // 自身上传在途(含刚完成前的窗口)不算"新文件": 仅按 uploads 状态判断, 不看时长
+    const selfBusy = uploads.value.some((u) => u.status === "uploading" || u.status === "waiting");
+    if (!filePanelVisible() && !selfBusy && Date.now() - lastSelfUploadAt > 3000) fileDot.value = true;
   }
   loadFiles();
 });
@@ -5046,6 +5119,7 @@ onMounted(() => {
           if (p.type === "enter" || p.type === "over") {
             if (petUploading.value) return;
             if (Array.isArray(p.paths) && p.paths.length) petDropCount.value = p.paths.length;
+            petCancelDropLeave();   // 回到窗口内: 取消待收起的宽限
             if (!petDropActive.value) {
               petDropActive.value = true;
               petUploadError.value = "";
@@ -5057,11 +5131,19 @@ onMounted(() => {
             return;
           }
           if (p.type === "leave") {
-            petDropActive.value = false;
-            if (!petDropVisible()) petApply().catch(() => {});
+            // 宽限收起: 拖拽时窗口尺寸/位置变化(进入 drop 模式会放大 + 移动)会让系统
+            // 重发 enter/leave; 立即收起会陷入 96↔180 尺寸来回切换 = 悬浮码闪烁。
+            petCancelDropLeave();
+            petDropLeaveTimer = setTimeout(() => {
+              petDropLeaveTimer = null;
+              if (petUploading.value) return;   // 上传中保持展示
+              petDropActive.value = false;
+              if (!petDropVisible()) petApply().catch(() => {});
+            }, 400);
             return;
           }
           if (p.type !== "drop") return;
+          petCancelDropLeave();
           petDropActive.value = false;
           if (!p.paths || !p.paths.length || petUploading.value) {
             if (!petDropVisible()) petApply().catch(() => {});
@@ -5323,6 +5405,17 @@ onMounted(() => {
       stopClipboardSync();
     });
   }
+  // 页面隐藏(收进托盘/切后台/切标签): 停掉麦克风听写与摄像头扫码。
+  // 二者没有自己的可见性闸: 音频帧会持续刷新 voice_proxy 空闲计时(讯飞会话与
+  // 计费不结束)、摄像头持续采集(隐私/耗电, 第二轮深检 P2)
+  const onPrivacyHidden = () => {
+    if (document.visibilityState === "visible") return;
+    try { xfyunVoice.stop(); } catch (e) { diagTick("app:catch", e); }
+    try { if (voiceRec) voiceRec.stop(); } catch (e) { diagTick("app:catch", e); }
+    try { if (qrScanOpen.value || qrScanOpening) stopQrScanner(); } catch (e) { diagTick("app:catch", e); }
+  };
+  document.addEventListener("visibilitychange", onPrivacyHidden);
+  onMountedCleanup(() => document.removeEventListener("visibilitychange", onPrivacyHidden));
   // PWA 新版本就绪(SW installed 且有旧 controller): 给一次可点的刷新提示
   if (!isQrPetWindow) {
     const onSwUpdate = () => showToast("界面已更新，刷新后生效", "success", {
@@ -5361,6 +5454,18 @@ onMounted(() => {
         } catch (e) { diagTick("app:catch", e); }
         initMobileLocal();
       })();
+    } else {
+      // 桌面壳: WKWebView localStorage 同样可能不落盘 —— 用户显式设置过的
+      // 剪贴板同步开关以 Rust pref 为准, 否则重启后静默恢复默认关(第二轮深检 P2)
+      (async () => {
+        try {
+          const rc = await tauriInvoke("load_text_pref_cmd", { key: "clip-sync" });
+          if (rc?.ok && (rc.value === "0" || rc.value === "1")) {
+            clipSyncEnabled.value = rc.value === "1";
+            if (clipSyncEnabled.value) initClipboardSync();
+          }
+        } catch (e) { diagTick("app:catch", e); }
+      })();
     }
     // 悬浮码开关跨窗同步: Pet ✕ 关闭 / 主窗 CC设置切换 / 恢复入口, 三处改同一状态
     // 经 qr-float://changed 广播(emit 含自发自收, 同值回写幂等无副作用)
@@ -5379,7 +5484,19 @@ onMounted(() => {
           try { localStorage.setItem("wft-qr-float-enabled", r.value); } catch (err) {}
         }
       } catch (e) { diagTick("app:catch", e); }
-      if (isQrPetWindow) { petPrefsReady = true; syncPetVisibility(); }
+      if (isQrPetWindow) {
+        petPrefsReady = true;
+        // pref 与 localStorage 不一致时, 值变化发生在 petPrefsReady=false 期间,
+        // watcher 被门控吞掉 → 必须按最终值补执行一次启停(第二轮深检 P3):
+        // 否则 Rust=0 时球隐藏但仍轮询 IPC; Rust=1 时球可见却无 WS/状态轮询。
+        // 各函数自身幂等(petStartTimers 有 petPollTimer 守卫, startPolling 先 stop)。
+        if (qrFloatEnabled.value) {
+          petStartTimers(); startPolling(); refreshStatus(); connectWs();
+        } else {
+          petStopTimers(); stopPolling(); closeWs(false);
+        }
+        syncPetVisibility();
+      }
     })();
     // 昵称/自动昵称与 sender-id 同样是"WKWebView localStorage 可能不落盘"的配置:
     // localStorage 为空时回读 Rust pref, 避免重启后身份变回匿名。
@@ -5391,10 +5508,31 @@ onMounted(() => {
             nickInput.value = clampNick(r.value);
           }
           const a = await tauriInvoke("load_text_pref_cmd", { key: "auto-nick" });
-          if (a?.ok && typeof a.value === "string" && a.value && !localStorage.getItem(LS.nickAuto)) {
+          // 不用 localStorage 门控: useNick 启动时已生成本次随机后缀并写了两处,
+          // 条件判断恒为假(第二轮深检 P3)。pref 是历史权威值, 存在即采用。
+          if (a?.ok && typeof a.value === "string" && a.value) {
             autoNick.value = a.value;
             if (!localStorage.getItem(LS.nick) && !nickInput.value.trim()) nickInput.value = a.value;
+          } else if (autoNick.value) {
+            // 首次运行(pref 尚不存在): 把本次生成的自动昵称落盘, 下次不再随机
+            saveTextPref("auto-nick", autoNick.value);
           }
+          // 主题/明暗同款回读: WKWebView localStorage 不落盘时, 桌面用户的选择
+          // 不应被静态默认值重置。Rust pref 是显式选择的权威(setTheme 同时写两者),
+          // 存在即覆盖(第二轮深检 P3)。
+          const [rt, rm] = [
+            await tauriInvoke("load_text_pref_cmd", { key: "ui-theme" }),
+            await tauriInvoke("load_text_pref_cmd", { key: "ui-mode" }),
+          ];
+          // 校验后再应用: 旧皮肤 id/被改坏的 pref 会让 dataset.theme 无匹配并写回脏值
+          const validTheme = rt?.ok && typeof rt.value === "string" && THEMES.some((t) => t.id === rt.value);
+          if (validTheme) setTheme(rt.value);
+          const modeOk = rm?.ok && typeof rm.value === "string" && ["light", "dark", "system"].includes(rm.value);
+          if (modeOk) setThemeMode(rm.value);
+          // 回读结束后才把最终值写回 pref: 先写后读会把用户已存主题覆盖成静态默认
+          // (WKWebView localStorage 丢失场景, 第二轮深检 P2)
+          saveTextPref("ui-theme", theme.value);
+          saveTextPref("ui-mode", themeMode.value);
         } catch (e) { diagTick("app:catch", e); }
       })();
     }
@@ -5450,9 +5588,6 @@ onMounted(() => {
     }
     refreshControl();
     refreshAutostart();
-    // 桌面端把当前配色/明暗写入 pref, 供 /api/info 下发给浏览器/移动壳跟随
-    saveTextPref("ui-theme", theme.value);
-    saveTextPref("ui-mode", themeMode.value);
     // 首次进入提示共享文件入口(仅桌面端, 不自动收起)
     setTimeout(maybeShowFileHint, 1500);
     // 启动静默检查更新: 延迟触发(等 appVersion 下发到位) + 24h 频控, 失败/无更新均无感;
@@ -5476,6 +5611,11 @@ onUnmounted(() => {
   setupDisposed = true;
   for (const fn of mountedCleanups.splice(0)) { try { fn(); } catch (e) { diagTick("app:catch", e); } }
   disposeKeepAlive();   // iOS 保活 2px 视频节点与轨道随卸载移除(审查 P3)
+  // 卸载(HMR/关窗)时停麦克风与摄像头: 清理函数晚注册或组件销毁不触发 watcher 时,
+  // 采集会一直跑(第二轮深检 P2)
+  try { xfyunVoice.stop(); } catch (e) { diagTick("app:catch", e); }
+  try { if (voiceRec) voiceRec.stop(); } catch (e) { diagTick("app:catch", e); }
+  try { if (qrScanOpen.value || qrScanOpening) stopQrScanner(); } catch (e) { diagTick("app:catch", e); }
   document.removeEventListener("paste", onPaste);
   document.removeEventListener("click", onDocChatClick);
   // onMounted 注册的右键/收起/滚动/尺寸监听必须成对移除, 否则热重载会叠加
@@ -5490,6 +5630,7 @@ onUnmounted(() => {
   clearTimeout(petSnapTimer);
   clearTimeout(petHoverTimer);
   clearTimeout(petCloseTimer);
+  clearTimeout(petDropLeaveTimer);
   petStopTimers();
   clearInterval(wsWatchdogTimer);
   document.body.style.overflow = "";
@@ -5505,13 +5646,13 @@ onUnmounted(() => {
 });
 
 /* ---------- 服务中心日志/导出: composable useLogs 集中管理 ---------- */
-const { logsBox, logQuery, filteredLogs, visibleLogs, refreshLogs, escLog, logHtml, lvlName, clearLogs, showDiagCounts,
+const { logsBox, logQuery, filteredLogs, visibleLogs, refreshLogs, escLog, logHtml, lvlName, clearLogs,
   exportingDiag, exportingLogs, exportDiagnostics, exportLogs } = useLogs({
   diagTick, showToast, apiFetch, apiBase, tauriInvoke, isDesktop, isRealDesktop, logs, view, fmtSize,
 });
 
 /* ---------- 版本更新(桌面端): composable useUpdater 集中管理(P1-2) ---------- */
-const { showUpdate, updateInfo, checkingUpdate, checkUpdate, goDownload, markChecked, lastCheckedAt, curVersion } = useUpdater({
+const { showUpdate, updateInfo, checkingUpdate, checkUpdate, goDownload, lastCheckedAt, curVersion } = useUpdater({
   appVersion,
   showToast,
   openExternal,
@@ -5596,6 +5737,7 @@ async function refreshStatus() {
       }
       d = await resp.json();
     }
+    if (d && d.error) return;   // 单飞占位/读取失败快照不是权威状态(与 refreshControl 同守卫)
     d = normalizeControlStatus(d);
     lastForbiddenMsg = "";
     if (epoch !== sessionEpoch || probe !== bootGeneration || mobileStopped.value) return;
@@ -5615,6 +5757,12 @@ async function refreshStatus() {
       loadFiles();
       loadChat();
       connectWs();   // 解锁瞬间补拉断档数据, 与 submitPin 成功路径一致
+    }
+    // 401 暂停的上传队列在配对约束解除后必须恢复: 电脑端关令牌/本端补码成功都会
+    // 走到这里, 否则"等待中"的上传永久停住且无提示(第二轮深检 P2)
+    if (uploadPinPaused.value && !pinEnabled.value) {
+      uploadPinPaused.value = false;
+      pumpUploadQueue();
     }
     statusFail = 0;
     const wasOffline = offline.value;
@@ -5691,8 +5839,7 @@ async function refreshStatus() {
       selected.value = new Set();
       chatMsgs.value = [];
       chatHtmlCache.clear();   // 失联期间服务可能已重启, 恢复后 id 可能从头计数
-      chatCount.value = 0;
-      seenChatId.value = 0;
+          seenChatId.value = 0;
       // 清空数组的同时必须让"内容签名"失效(统一走 loadMetaReset): 否则恢复后
       // 服务端内容与断网前一致, loadFiles/loadChat 会因签名相同跳过赋值,
       // 界面永久停在空列表
@@ -6220,7 +6367,7 @@ async function refreshStatus() {
                           @focus="onInputFocus" @keydown.enter="onChatEnter" @input="onChatInput"></textarea>
                 <!-- 输入框内部最右侧: 语音输入 / 扫码入口（不占输入框外空间） -->
                 <span class="tx-input-tools">
-                  <button v-if="isDesktop" type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
+                  <button v-if="isDesktop && !mobileShell" type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
                           title="语音输入" aria-label="语音输入" :aria-pressed="voiceListening"
                           @mousedown.prevent @click.stop="toggleVoiceInput">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
@@ -6279,7 +6426,7 @@ async function refreshStatus() {
             </div>
             <!-- 服务端单次最多返回 5000 条: 超出时既有文件会被截断，不能静默 -->
             <div v-if="filesTruncated" class="tx-files-trunc" role="status">
-              文件过多，仅显示最近 5000 个；请清理旧文件或缩小共享目录后再刷新。
+              文件过多，最多显示 5000 个（按目录遍历顺序，新文件可能未列出）；请清理旧文件或缩小共享目录后再刷新。
             </div>
             <div class="tx-files-tools">
               <div class="tx-sort">
@@ -6448,8 +6595,6 @@ async function refreshStatus() {
                     @click="exportLogs">{{ exportingLogs ? "导出中…" : "导出日志" }}</button>
             <button class="btn btn-ghost" style="height:28px" title="清空服务日志显示（不影响服务运行）"
                     @click="clearLogs">清空日志</button>
-            <button class="btn btn-ghost" style="height:28px" title="前端静默失败打点计数（localStorage wft-diag=1 开启记录）"
-                    @click="showDiagCounts">诊断计数</button>
           </div>
           <div class="svc-box" style="flex:1;display:flex;flex-direction:column;margin-bottom:0;min-height:0">
             <div class="logs" ref="logsBox" style="flex:1;height:auto">
@@ -7008,7 +7153,7 @@ async function refreshStatus() {
       </div>
       <h4>需要对方配对码</h4>
       <p class="pin-sub">「{{ pinDialogDevice.nickname || "设备" }}」开启了访问令牌</p>
-      <input class="svc-input pin-input" v-model="pinDialogValue" maxlength="12" placeholder="配对码"
+      <input autofocus class="svc-input pin-input" v-model="pinDialogValue" maxlength="12" placeholder="配对码"
              autocomplete="off" inputmode="numeric" @keydown.enter.prevent="savePeerPinDialog" />
       <button class="btn btn-primary pin-btn" :disabled="pinChecking" @click="savePeerPinDialog">{{ pinChecking ? "验证中…" : "保 存" }}</button>
       <button class="pin-cancel" @click="pinDialogDevice = null">取消</button>

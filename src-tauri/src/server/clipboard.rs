@@ -161,10 +161,18 @@ pub fn flush_persistents() {
             let _ = write_secret_atomic(&path, &json);
         }
     }
-    if let Some(path) = favorites_file() {
+    // 地址簿: 走统一 flush(与 favorites_save 的 300ms 合并线程互斥), 防旧快照覆盖
+    if favorites_file().is_some() {
+        crate::server::discovery::favorites_flush_now();
+    }
+    // 设备昵称/端口缓存(300ms 合并窗口): 退出前补写, 否则重启后恢复列表示
+    // 旧昵称/旧端口(第二轮深检 P3)
+    if let Some(path) = crate::server::discovery::device_nickname_file() {
         let json = {
-            let f = favorites().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*f).ok()
+            let m = crate::server::discovery::device_nicknames()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*m).ok()
         };
         if let Some(json) = json {
             let _ = write_secret_atomic(&path, &json);
@@ -206,6 +214,12 @@ pub(crate) async fn clipboard_post(
         );
     }
     // 与聊天一样剥 NUL/U+0001 并截断: 内容来自客户端, 不能信任其长度/控制字符
+    let raw_len = body.text.as_deref().map(|t| t.chars().count()).unwrap_or(0);
+    let stripped = body
+        .text
+        .as_deref()
+        .map(|t| t.chars().filter(|c| *c == '\0' || *c == '\u{1}').count())
+        .unwrap_or(0);
     let text = body
         .text
         .unwrap_or_default()
@@ -213,6 +227,9 @@ pub(crate) async fn clipboard_post(
         .filter(|c| *c != '\0' && *c != '\u{1}')
         .take(CLIP_MAX_CHARS)
         .collect::<String>();
+    // 截断判定用"过滤控制字符后的长度"(take 恒截到上限, 不能反推):
+    // 20005 字含 5 个 NUL 时实际无需截断, 不应报 truncated(第三轮 P3)
+    let truncated = raw_len - stripped > CLIP_MAX_CHARS;
     if text.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "剪贴板内容不能为空");
     }
@@ -246,7 +263,7 @@ pub(crate) async fn clipboard_post(
         peer
     ));
     broadcast_event("clipboard:changed");
-    Json(serde_json::json!({ "ok": true, "updatedAt": updated })).into_response()
+    Json(serde_json::json!({ "ok": true, "updatedAt": updated, "truncated": truncated })).into_response()
 }
 
 pub(crate) async fn clipboard_delete(

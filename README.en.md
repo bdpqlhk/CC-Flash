@@ -20,7 +20,7 @@ Tech stack: **Tauri 2 + Rust (axum) + Vue 3 + Vite**.
 - **Nearby devices** — automatically discover other CC Flash nodes on the same LAN; across subnets it scans the local and previously-seen networks, and it automatically scans the local /16 (covering different VLANs on the same LAN) and previously-seen /24s — no CIDR configuration needed. Favorited devices join an address book that keeps probing after a network change. Tap to send directly, multi-select, or use manual `IP:port` / `#shortcode` sending. Devices that can be heard but not reached are marked "unreachable" and blocked from sending; the diagnostics dialog shows a per-device discovery log.
 - **Desktop floating QR** — an edge-docked QR dot for instant browser access, with multi-monitor support, edge snapping, and service-state hints.
 - **Shared clipboard** — optionally sync the system clipboard, or send text to a specific device from the Send panel.
-- **Voice input**: Tap the mic in the input box for iFlytek streaming speech-to-text (live transcription, Chinese/English mixed). Keys stay server-side; falls back to built-in recognition when not configured.
+- **Voice input**: Tap the mic in the input box for iFlytek streaming speech-to-text (live transcription, Chinese/English mixed). Keys stay server-side; is desktop-app only; falls back to built-in recognition where available when not configured.
 - **In-image QR recognition**: Right-click / long-press an image file to auto-detect QR codes and copy the content; phone browsers also get a scan entry in the input box.
 - **Consistent everywhere** — macOS / Windows / Android apps plus desktop and mobile browsers, all sharing the same timeline and interaction model.
 - **Unified look** — six low-saturation themes × light / dark / follow-system; browsers and the mobile app follow the desktop's theme. 16px inputs and 40px touch targets, tuned for 320–1280px viewports.
@@ -97,7 +97,7 @@ CC Flash is designed for **trusted LANs** (home or a trusted office). The deskto
 
 - Share links use **one-time tickets**: one file only, valid for 10 minutes, burned on first download.
 - Without an access token, **public sources are rejected by default**; never expose the service address to the internet.
-- System clipboard auto-sync is **off by default**; when enabled, all text (including tokens and verification codes) is synced. Leave it off on public networks.
+- System clipboard auto-sync is **off by default on desktop** (on by default in the mobile app and browsers); when enabled, all text (including tokens and verification codes) is synced. Leave it off on public networks.
 - VPNs and overlay networks such as Tailscale are treated as LAN. Stop the service or enable the token on untrusted networks.
 - On Windows, allow “Private network” when the firewall prompt appears; nearby-device discovery also needs UDP `53318-53321`.
 

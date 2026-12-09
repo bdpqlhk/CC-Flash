@@ -348,8 +348,12 @@ pub(crate) fn schedule_device_nickname_save() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         PENDING.store(false, Ordering::SeqCst);
         let Some(path) = device_nickname_file() else { return };
-        let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
-        let _ = write_secret_atomic(&path, serde_json::to_vec(&*m).unwrap_or_default().as_slice());
+        // 锁内只序列化, fsync 在锁外: 慢盘上持锁写盘会阻塞 UDP 收包线程的昵称登记
+        let json = {
+            let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_vec(&*m).unwrap_or_default()
+        };
+        let _ = write_secret_atomic(&path, json.as_slice());
     });
 }
 
@@ -637,6 +641,40 @@ pub(crate) fn favorites() -> &'static Mutex<Vec<FavoriteAddr>> {
 pub(crate) fn is_lan_peer_str(ip: &str) -> bool {
     ip.split_once('%').map(|(h, _)| h).unwrap_or(ip).parse::<std::net::IpAddr>().is_ok_and(is_lan_peer)
 }
+/// 地址簿落盘: 300ms 合并 + 最新快照 + 保存锁。
+/// 旧实现每次调用都 spawn 一个写线程: 连续收藏 N 次会 N 个线程并发 rename,
+/// 旧快照可能最后落盘覆盖新状态; 与 flush_persistents 也无互斥(第二轮深检 P3)。
+fn fav_write_lock() -> &'static Mutex<()> {
+    static L: OnceLock<Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(()))
+}
+/// 序号: flush 与 300ms 调度线程并发时, 旧快照不得覆盖新状态(第三轮深检 P3)。
+fn fav_seq() -> &'static std::sync::atomic::AtomicU64 {
+    static S: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    S.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+}
+fn fav_saved() -> &'static std::sync::atomic::AtomicU64 {
+    static S: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    S.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+}
+/// 待写快照(序号, JSON)。序号用于 flush 与调度线程的顺序仲裁。
+type FavPending = Option<(u64, Vec<u8>)>;
+fn fav_pending() -> &'static Mutex<FavPending> {
+    static P: OnceLock<Mutex<FavPending>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(None))
+}
+fn fav_write_locked(path: &Path, seq: u64, json: &[u8]) {
+    let _g = fav_write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if fav_saved().load(std::sync::atomic::Ordering::SeqCst) >= seq {
+        return;   // 已有更新快照落盘, 旧快照直接丢弃
+    }
+    if let Err(e) = write_secret_atomic(path, json) {
+        // 持久化失败必须回报: 否则收藏在重启后静默丢失(第三轮终局 P3)
+        push_log_warn(format!("地址簿写盘失败, 重启后需重新添加: {e}"));
+        return;
+    }
+    fav_saved().store(seq, std::sync::atomic::Ordering::SeqCst);
+}
 pub(crate) fn favorites_save() {
     let json = {
         let f = favorites().lock().unwrap_or_else(|e| e.into_inner());
@@ -645,12 +683,36 @@ pub(crate) fn favorites_save() {
             Err(_) => return,
         }
     };
+    let seq = fav_seq().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *fav_pending().lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, json));
+    static SCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SCHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;   // 已有调度: 本次只更新待写快照
+    }
     std::thread::spawn(move || {
-        let Some(path) = favorites_file() else { return };
-        if let Err(e) = write_secret_atomic(&path, &json) {
-            push_log_warn(format!("地址簿写盘失败, 重启后需重新添加: {e}"));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // take 与 SCHED 复位必须在同一临界区内, 否则并发 favorites_save 的新快照
+        // 可能只留在内存无人调度(lost-wakeup, 第二轮终局 P3)
+        let last = {
+            let mut g = fav_pending().lock().unwrap_or_else(|e| e.into_inner());
+            SCHED.store(false, std::sync::atomic::Ordering::SeqCst);
+            g.take()
+        };
+        let (Some((seq, json)), Some(path)) = (last, favorites_file()) else { return };
+        fav_write_locked(&path, seq, &json);
     });
+}
+/// flush 专用: 同步写出当前快照(与调度线程共享写锁+序号, 新快照优先)
+pub(crate) fn favorites_flush_now() {
+    let json = {
+        let f = favorites().lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_vec(&*f).ok()
+    };
+    let seq = fav_seq().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *fav_pending().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let (Some(json), Some(path)) = (json, favorites_file()) {
+        fav_write_locked(&path, seq, &json);
+    }
 }
 /// 地址簿里的目标(原始 ip, 可带 %zone), 作为单播探测/心跳/网段推断的额外来源。
 pub(crate) fn favorite_ips() -> Vec<String> {
@@ -1158,6 +1220,15 @@ pub(crate) fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::Socket
         return IngestResult::default();
     };
     let mut map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+    // 真实宣告优先于"上次设备"占位: 先移除同 IP 的 cache-<ip> 占位, 否则下方
+    // 同 IP 异 id 的防驱逐规则会把它当成仿冒者, 重启后设备永远停在"离线占位"
+    // (第二轮深检 P3)
+    // 同 IP 或同昵称+平台(cache 占位按 IP 存, 设备换 IP 后旧占位会永久残留):
+    // 真实宣告到来即清掉对应占位, 避免列表出现"旧 IP 离线 + 新 IP 在线"两条
+    map.retain(|id, d| {
+        !(id.starts_with("cache-")
+            && (d.ip == ann.ip || (d.nickname == ann.nickname && d.platform == ann.platform)))
+    });
     let previous = map.get(&ann.id).cloned();
     let binding = peer_bindings()
         .lock()
@@ -1297,7 +1368,9 @@ pub(crate) const PEER_ONLINE_GRACE_SECS: f64 = 12.0;
 pub(crate) fn device_snapshot(now: f64) -> Vec<DeviceInfo> {
     let mut list: Vec<DeviceInfo> = {
         let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
-        peers.retain(|_, d| now - d.last_seen < DEVICE_TTL_SECS);
+        // cache-* = 重启恢复的"上次设备"离线占位, last_seen 故意是 1h 前:
+        // 不能按 30s TTL 裁剪(否则占位在首个快照即被清, 恢复功能形同虚设)
+        peers.retain(|id, d| id.starts_with("cache-") || now - d.last_seen < DEVICE_TTL_SECS);
         peers.values().cloned().collect()
     };
     list.sort_by(|a, b| b.last_seen.total_cmp(&a.last_seen));
@@ -1753,19 +1826,20 @@ pub(crate) fn send_unicast_probes() {
 
 /// 发现报文不走的接口: VPN/隧道/虚拟网卡; bridge 热点保留。
 pub(crate) fn discovery_iface_skipped(name: &str) -> bool {
+    // 与 ws.rs lan_ip 的隧道/虚拟网卡口径保持一致(第二轮深检 P2/P3): 漏掉 WireGuard/
+    // ZeroTier/vEthernet(WSL)/VirtualBox/VMware/virbr 等会把宣告发进隧道, 并把
+    // 该私网(如 192.168.56.0/16、192.168.122.0/16)纳入全量 UDP 扫描
     let name = name.to_ascii_lowercase();
-    name.starts_with("utun")
-        || name.starts_with("tun")
-        || name.starts_with("tap")
-        || name.starts_with("ppp")
-        || name.starts_with("ipsec")
-        || name.starts_with("awdl")
-        || name.starts_with("llw")
-        || name.starts_with("docker")
-        || name.starts_with("vboxnet")
-        || name.starts_with("vmnet")
-        || name.starts_with("tailscale")
-        || name.contains("vpn")
+    const PREFIXES: &[&str] = &[
+        "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "docker", "vboxnet",
+        "vmnet", "virbr", "tailscale", "wg", "vethernet", "veth", "zerotier", "zt",
+        "wireguard", "ham", "br-", "cni", "flannel", "kube", "feth", "orbstack",
+        "colima", "lima", "multipass",
+    ];
+    const KEYWORDS: &[&str] = &[
+        "virtualbox", "vmware", "hyper-v", "wsl", "virtual adapter", "vpn",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p)) || KEYWORDS.iter().any(|k| name.contains(k))
 }
 
 /// 从每个真实网卡各发一份: 绑定到该网卡地址并显式设置 IP_MULTICAST_IF。
@@ -2123,7 +2197,9 @@ pub(crate) fn ensure_discovery() {
         return;
     }
     if DISCOVERY_CANCEL.swap(false, Ordering::SeqCst) {
-        // 上轮线程已退出: STARTED 已被 stop 清零, 这里重新拉起收包/广播线程
+        // 上轮线程已退出: STARTED 已被 stop 清零 —— 重建前必须置位, 否则诊断页
+        // 报"未启动"且下次 ensure_discovery 再绑一套线程(第二轮终局 P3)
+        DISCOVERY_STARTED.store(true, Ordering::SeqCst);
     } else if DISCOVERY_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }

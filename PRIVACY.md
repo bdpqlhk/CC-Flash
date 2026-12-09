@@ -30,7 +30,7 @@
 
 ## 4. 剪贴板
 
-“系统剪贴板自动同步”**默认关闭**。开启后，应用会把系统剪贴板文本写进本机服务的共享槽，并把共享槽变化写回本机剪贴板；浏览器端只在聊天输入框粘贴时回传。所有文本（含令牌/验证码）都会同步，请自行判断是否开启。
+“系统剪贴板自动同步”：**桌面端默认关闭**（CC设置 开启）；**手机 App 与浏览器默认开启**（在聊天输入框粘贴即回传；手机 App 另会把对端改动写入系统剪贴板，浏览器不会自动写系统剪贴板，可在输入栏点「粘贴」取用）。应用会把系统剪贴板文本写进本机服务的共享槽，并把共享槽变化写回本机剪贴板。所有文本（含令牌/验证码）都会同步，公共网络请勿使用。
 
 ## 5. 保留与删除
 
@@ -53,4 +53,4 @@ CC Flash 不是面向儿童的服务，也不要求年龄信息。请勿通过�
 
 ---
 
-**English summary:** CC Flash is a local-first LAN tool. The project operates no cloud service, collects no telemetry, and requires no account. Files, chat, clipboard, tokens, logs and diagnostics remain on your devices unless you explicitly export/share them. The app talks to your LAN and, for update checks, to `api.github.com`. Clipboard sync is opt-in and off by default. LAN HTTP is plaintext unless you add your own transport security; use the optional access token on untrusted networks. See `SECURITY.md` and `docs/SECURITY-MODEL.md`.
+**English summary:** CC Flash is a local-first LAN tool. The project operates no cloud service, collects no telemetry, and requires no account. Files, chat, clipboard, tokens, logs and diagnostics remain on your devices unless you explicitly export/share them. The app talks to your LAN and, for update checks, to `api.github.com`. Clipboard sync is off by default on desktop; on by default in the mobile app and browsers. LAN HTTP is plaintext unless you add your own transport security; use the optional access token on untrusted networks. See `SECURITY.md` and `docs/SECURITY-MODEL.md`.

@@ -115,7 +115,13 @@ export function useManualSend({
   function appendManualFiles(list, pin) {
     if (!checkDestination(pin)) return;
     const files = filterUploadDepth(list);
-    if (files.length) manualFiles.value = manualFiles.value.concat(files);
+    if (!files.length) return;
+    // 与 composer 同口径的 2000 上限(发送面板此前完全无界, 第三轮终局 P3)
+    if (manualFiles.value.length + files.length > 2000) {
+      showToast("单批最多 2000 个文件，请分批发送", "error");
+      return;
+    }
+    manualFiles.value = manualFiles.value.concat(files);
   }
   function removeManualFile(i) { manualFiles.value.splice(i, 1); }
   async function submitManualSend() {

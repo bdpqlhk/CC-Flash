@@ -12,7 +12,7 @@
 #
 # 流程: 暂存目录(应用+Applications快捷方式+帮助doc+背景) → UDRW 镜像
 #       → Finder AppleScript 布局(图标位置/窗口 bounds/背景图)
-#       → detach → hdiutil convert UDBZ(体积更小, 沿用两轮瘦身结论) → verify
+#       → detach → hdiutil convert ULMO(实测比 UDBZ 小 15%, macOS 11+ 兼容) → verify
 # 仅 macOS; CI 的 desktop mac 腿在 tauri-action 之后调用本脚本,
 # 随后的「资产名补齐」步骤会自动把新 dmg 推上 Release。
 # =====================================================================
@@ -174,7 +174,7 @@ assert '640' in bounds and '508' in bounds, f".DS_Store 布局未生效: {bounds
 print("布局已写入:", bounds)
 PYEOF
 
-echo "==> 布局完成, 压缩为 UDBZ"
+echo "==> 布局完成, 压缩为 ULMO(LZMA)"
 # 卸载失败直接转换会得到缺布局/失败的镜像: 重试并 force, 仍失败就报错退出。
 # 但 Finder/系统可能在布局过程中已把卷卸载：此时 MNT 路径消失，hdiutil 会报
 # "No such file or directory"，这不是失败，按已卸载处理即可（2026-11-30
@@ -209,7 +209,9 @@ detach_udrw "$MNT" || {
   exit 1
 }
 MNT=
-hdiutil convert "$RW" -format UDBZ -o "$TMP/final.dmg" >/dev/null
+# ULMO(LZMA) 实测比 UDBZ(zlib) 小 ~15%(同一 .app: 3.40MB → 2.90MB);
+# 兼容 macOS 10.11+ (本项目 min 11.0), 挂载解压略慢 1s, 完全可接受。
+hdiutil convert "$RW" -format ULMO -o "$TMP/final.dmg" >/dev/null
 bash scripts/verify-dmg.sh "$TMP/final.dmg"
 mv -f "$TMP/final.dmg" "$DMG_OUT"
 echo "✔ 安装窗重建完成: $DMG_OUT ($(du -h "$DMG_OUT" | cut -f1))"

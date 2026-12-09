@@ -20,6 +20,7 @@ export async function collectDroppedFiles(dt) {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
       if (!file) throw new Error("文件无法读取");
       if (prefix) Object.defineProperty(file, "webkitRelativePath", { value: path });
+      if (out.length >= 2000) throw new Error("单批最多 2000 个文件，请分批拖入");
       out.push(file);
     } else if (entry.isDirectory) {
       const reader = entry.createReader();

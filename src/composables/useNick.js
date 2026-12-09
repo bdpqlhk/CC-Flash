@@ -70,7 +70,7 @@ export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) 
         : randomNickSuffix();
       const next = `${autoNickBase(nativeName || uaAndroidModel())}-${suffix}`;
       localStorage.setItem(LS.nickAuto, next);
-      saveTextPref("auto-nick", next);
+      // 不回：先读 pref 再决定(初始化写 pref 会把用户已存后缀覆盖成新随机值, 第二轮深检 P3)
       return next;
     } catch (e) { return cfg.value.defaultNick; }
   })());

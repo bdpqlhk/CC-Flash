@@ -21,7 +21,7 @@ const INTRO_FAQS = [
   { q: "Android 下载/预览打不开？", a: "Android 壳内下载、PDF 预览和外链统一交给系统浏览器（ACTION_VIEW Intent），不再依赖 am 命令；若没有反应，请复制链接到浏览器打开，并确认手机允许 CC Flash 打开浏览器。" },
   { q: "能直接预览文件吗？", a: "图片、PDF、文本和音视频可在应用内预览；Office、压缩包等需下载后查看。html/svg/xml、宏文档（docm/xlsm 等）、镜像/光盘映像（iso/vhd 等）与脚本类文件为安全起见不以网页或系统默认程序打开——点「打开」会定位到所在文件夹，由你确认后再操作。" },
   { q: "设备发现不到怎么办？", a: "确认两台设备在同一局域网（不同 Wi-Fi 也可以）；CC Flash 会自动扫描本机与历史设备所在网段，点一次刷新即可触发；默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN）与历史设备所在 /24，无需填写 CIDR。macOS 允许「本地网络」，Windows 防火墙放行 UDP 53318-53321；手机熄屏后要能被发现，请允许忽略电池优化并保持 App 后台运行。把对方收藏进地址簿后换网段也能自动找到；仍不行可在故障诊断里用 #短代码 或 IP 单播探测，查看发现日志定位是哪一步不通，或直接手动发送。" },
-  { q: "共享剪贴板怎么用？", a: "默认关闭；开启后才与打开本机地址的页面/设备共享文本，聊天框粘贴才会回传。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。" },
+  { q: "共享剪贴板怎么用？", a: "桌面端默认关闭（需在 CC设置 开启）；手机 App 与浏览器默认开启——粘贴即回传；手机 App 另会把对端改动写入剪贴板。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。" },
   { q: "访问令牌可以关闭吗？", a: "可以。手机设置页可随时关闭/重新开启访问令牌，关闭前会二次确认风险；关闭后同一局域网内的设备无需配对码即可读写，公共网络不建议关闭。开启时局域网连续试码会进入 1/2/5s 延迟，轮换源地址也无法全速爆破。" },
   { q: "更新检查会提示未签名版本吗？", a: "会。未签名版本（含未签名的正式版）也会进入更新提示，弹框会明确标注可能触发 macOS Gatekeeper 或 Windows SmartScreen；是否下载由你决定。正式签名版本不会出现该提示。" },
   { q: "下载后卡片为什么置灰？分享链接里怎么有提示文案？", a: "下载与预览、打开一样会让卡片置灰，未处理过的文件一眼可辨。分享/复制出来的链接只有纯地址（开启访问令牌时为一次性票据链接），不再附带提示文案。" },
@@ -208,14 +208,14 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></div>
           <h3>语音输入与识别</h3>
-          <p>输入框右侧的麦克风按住说、松手出字（讯飞语音识别，中英混说，实时上屏）。对图片文件右键 / 长按，若图里带二维码会自动出现「识别图中二维码」，点一下内容即复制——分享链接、Wi-Fi 密码不用再手抄。手机浏览器的输入框还有扫码入口，扫码即连。</p>
+          <p>桌面 App 输入框右侧的麦克风：点击开始、再点结束，边说边出字（讯飞语音识别，中英混说，实时上屏）。对图片文件右键 / 长按，若图里带二维码会自动出现「识别图中二维码」，点一下内容即复制——分享链接、Wi-Fi 密码不用再手抄。手机浏览器的输入框还有扫码入口，扫码即连。</p>
           <div class="tags"><span class="tag">语音转文字</span><span class="tag">实时上屏</span><span class="tag">识别图中二维码</span><span class="tag">一键复制</span><span class="tag">扫码即连</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></svg></div>
           <h3>共享剪贴板</h3>
-          <p><b>默认关闭</b>；开启后才与打开本机地址的浏览器/设备共享文本，聊天框粘贴才会回传。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。</p>
-          <div class="tags"><span class="tag">默认关闭</span><span class="tag">开启后才回传</span><span class="tag">跨 App 用发送面板</span><span class="tag">浏览器兜底</span></div>
+          <p><b>桌面端默认关闭</b>（CC设置 开启）；<b>手机 App 与浏览器默认开启</b>——粘贴即回传、对端改动即写入。关闭时粘贴只填充输入框，不会把未发送内容写进共享槽。电脑 App 与手机 App 独立，跨 App 请用发送面板「剪贴板」投递。</p>
+          <div class="tags"><span class="tag">桌面默认关</span><span class="tag">手机/浏览器默认开</span><span class="tag">跨 App 用发送面板</span></div>
         </div>
       </div>
       <div class="intro-quick" aria-label="桌面快捷增强">

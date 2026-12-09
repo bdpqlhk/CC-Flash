@@ -1,4 +1,5 @@
-// 共享剪贴板 composable: 服务端共享槽 <-> 本机系统剪贴板的可选同步(默认关)。
+// 共享剪贴板 composable: 服务端共享槽 <-> 本机系统剪贴板同步
+// (桌面壳默认关, 手机 App 与浏览器默认开)。
 // 依赖经参数注入(api/sessionEpoch getter), 不依赖组件作用域。
 // 注: sessionEpoch 是 App.vue 里会自增的裸 let, 必须以 getter 注入, 闭包才能读到新值。
 
@@ -10,12 +11,18 @@ export function useClipboardSync({
   diagTick, showToast, apiFetch, apiBase, serviceDown,
   sessionEpoch, curNickOf, running, isDesktop, isQrPetWindow, tauriInvoke,
 }) {
-  /* 系统剪贴板自动同步（本机服务内）是可选能力, 默认关闭:
-     它会把用户复制的密码/验证码等持续上传到服务端, 默认开启等于默认外带敏感内容。
-     浏览器端仍保留"在聊天输入框粘贴时回传"的显式行为(见 onPaste/publishPastedText)。 */
+  /* 系统剪贴板自动同步（本机服务内）: 桌面壳默认关(隐私保守, 需显式开启);
+     手机 App 壳与浏览器默认开(粘贴即回传/接收)。见下方默认值分支。 */
   const CLIP_SYNC_KEY = "wft-clip-sync";
+  /* 默认值: 手机 App 壳与浏览器 = 开(粘贴即回传/接收, 双向即贴即用);
+     桌面壳 = 关(隐私保守, CC设置 显式开启)。用户显式设置后以存储为准。 */
+  const isMobileUA = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
   const clipSyncEnabled = ref((() => {
-    try { return localStorage.getItem(CLIP_SYNC_KEY) === "1"; } catch (e) { return false; }
+    try {
+      const stored = localStorage.getItem(CLIP_SYNC_KEY);
+      if (stored !== null) return stored === "1";
+      return isMobileUA || !isDesktop;   // 手机壳/浏览器默认开; 桌面壳默认关
+    } catch (e) { return isMobileUA || !isDesktop; }
   })());
   function setClipSyncEnabled(v) {
     clipSyncEnabled.value = !!v;
@@ -41,7 +48,7 @@ export function useClipboardSync({
   /* 关闭同步时清掉服务端共享槽(见 setClipSyncEnabled); 服务不可达时静默失败,
      下次开启前用户仍可从设置页再次关闭触发 */
   function clearSharedClipSlot() {
-    if (serviceDown() || !apiBase.value) return;
+    if (serviceDown() || (isDesktop && !apiBase.value)) return;
     apiFetch(apiBase.value + API.clipboard, { method: "DELETE" })
       .then((r) => {
         if (r && r.ok) sharedClip.value = { text: "", updatedAt: 0, from: "" };
@@ -63,7 +70,7 @@ export function useClipboardSync({
       const d = await r.json();
       if (seq !== sharedClipLoadSeq || epoch !== sessionEpoch()) return;
       const updatedAt = Number(d.updatedAt) || 0;
-      // 两次 WS/4.5s 兜底并发时，旧响应可能后到；updatedAt 更旧的内容不能覆盖新剪贴板。
+      // 两次 WS/1.5s 兜底并发时，旧响应可能后到；updatedAt 更旧的内容不能覆盖新剪贴板。
       if (updatedAt && updatedAt < (Number(sharedClip.value.updatedAt) || 0)) return;
       sharedClip.value = {
         text: typeof d.text === "string" ? d.text : "",
@@ -75,17 +82,30 @@ export function useClipboardSync({
       if (seq === sharedClipLoadSeq) sharedClipLoading.value = false;
     }
   }
-  /* 只同步文本: 本机服务共享槽 <-> 本机系统剪贴板; 电脑 App 与手机 App 之间不自动转发。
-     App 壳的自动同步由 CC设置 的开关控制(默认关闭)。浏览器端没有开关 UI, 剪贴板同步
-     始终为关 —— 粘贴只填充输入框, 不回传(隐私保守默认, 2026-12-02 深查对齐注释)。 */
+  /* 只同步文本: 本机服务共享槽 <-> 本机系统剪贴板。
+     默认值按端(2026-12-09 用户决策): 浏览器与手机 App 默认开(粘贴即回传、对端改动即写入),
+     桌面壳默认关(CC设置 显式开启)。浏览器端暂无开关 UI —— 如需关闭请清除浏览器站点数据
+     中的 wft-clip-sync(写 "0" 即关)。 */
+  /* 本地预检: 返回拒绝原因("" = 可发布)。长度用中断计数(最多 20001 次),
+     避免 Array.from 对百万级文本构造整个字符数组(第二轮深检 P2)。 */
+  function clipRejectReason(val) {
+    if (/[\u0000\u0001]/.test(val)) return "control";
+    let n = 0;
+    for (const _ of val) { if (++n > 20000) return "too-long"; }
+    return "";
+  }
   async function publishSharedClip(text, silent = false) {
     // 所有发布入口的统一闸门: 自动同步关闭时, 右键粘贴/＋粘贴/内联粘贴都只能
     // 填输入框, 不能把用户未发送的剪贴板内容写进局域网共享槽。
     if (!clipSyncEnabled.value) return false;
+    // 浏览器端 apiBase 恒为空(用相对路径), 门控只对桌面壳生效 —— 否则浏览器
+    // '粘贴即回传'整段失效(第二轮深检 P2)
+    if (serviceDown() || (isDesktop && !apiBase.value)) return false;
     const val = typeof text === "string" ? text : "";
     if (!val.trim()) { if (!silent) showToast("剪贴板为空", "error"); return false; }
-    if (Array.from(val).length > 20000 || /[\u0000\u0001]/.test(val)) {
-      if (!silent) showToast("无法完整同步此剪贴板文本", "error");
+    const reason = clipRejectReason(val);
+    if (reason) {
+      if (!silent) showToast(reason === "too-long" ? "剪贴板内容超过 20000 字，未同步" : "剪贴板含控制字符，未同步", "error", { ms: 4000 });
       return false;
     }
     if (sharedClipSaving.value) return false;
@@ -98,6 +118,8 @@ export function useClipboardSync({
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "同步失败");
+      // 服务端 2 万字上限截断: 必须告知, 否则另一端拿到半截内容毫不知情(审查 P3)
+      if (d.truncated && !silent) showToast("剪贴板内容超过 20000 字，已截断同步", "error", { ms: 4000 });
       sharedClip.value = { text: val, updatedAt: Number(d.updatedAt) || Date.now() / 1000, from: curNickOf().value };
       return true;
     } catch (e) {
@@ -117,8 +139,12 @@ export function useClipboardSync({
     // 只回传"在聊天输入框里粘贴"的文本 —— 全局 paste 监听会把配对码、昵称、
     // 日志搜索等输入框的粘贴也外发, 属于越权收集敏感输入。
     if (!target || !target.closest || !target.closest(".tx-input")) return;
+    const prev = lastSentClip;
     lastSentClip = t;   // 抑制自己的回声
-    publishSharedClip(t, true);
+    publishSharedClip(t, true).then((ok) => {
+      // 失败回退基线: 同内容下次粘贴可重试发布(终审 P3)
+      if (!ok) lastSentClip = prev;
+    });
   }
   /* 读取本机系统剪贴板: 桌面/移动壳走原生插件; 浏览器仅安全上下文可用;
      HTTP 局域网页面读不到时返回空串, 由调用方引导长按粘贴。 */
@@ -136,7 +162,8 @@ export function useClipboardSync({
 
   /* ---------- 本机服务内剪贴板同步(仅桌面/手机 App 壳; 浏览器粘贴事件回传) ----------
      本机剪贴板变化 -> POST /api/clipboard；服务端变化 -> 写回本机系统剪贴板。
-     开关在 CC设置(默认关闭)；用 lastSent/lastApplied + 哈希抑制回声，避免两端互相覆盖。 */
+     默认按端(桌面关/手机与浏览器开)；检测 500ms、远端 1.5s 兜底；
+     用 lastSent/lastApplied 抑制回声, 避免两端互相覆盖。 */
   let clipSyncTimer = null;
   let clipSyncReady = false;
   let clipSyncBusy = false;
@@ -145,6 +172,7 @@ export function useClipboardSync({
   let lastAppliedClip = "";
   let clipRemoteTick = 0;
   let pendingRemoteApply = false;
+  let clipRejectNotified = false;   // 本会话首次"预检拒绝"提示一次, 防每 500ms 刷屏
 
   function stopClipboardSync() {
     clipSyncGen++;   // 让在途 init 的 await 返回后作废
@@ -156,7 +184,10 @@ export function useClipboardSync({
     pendingRemoteApply = false;
   }
   async function initClipboardSync() {
+    // 服务未就绪时不启动: 否则会在服务停止/端口未定时每 500ms 读系统剪贴板并把
+    // 内容 POST 到 {port||1688}(端口可能被其他本地服务占用, 第二轮深检 P3)
     if (!isDesktop || isQrPetWindow || clipSyncTimer || !clipSyncEnabled.value) return;
+    if (!running.value || !apiBase.value) return;
     const gen = clipSyncGen;
     await loadSharedClip();
     if (gen !== clipSyncGen || !clipSyncEnabled.value) return;
@@ -166,7 +197,9 @@ export function useClipboardSync({
     lastSentClip = local;
     lastAppliedClip = sharedClip.value.text || "";
     clipSyncReady = true;
-    clipSyncTimer = setInterval(syncClipboardTick, 1500);
+    // 本机剪贴板变化只能轮询检测(系统无变化回调), 500ms 把检测延迟压到可感知阈值内;
+    // 发布后服务端立即 WS 广播, 对端是事件驱动实时收到(不再是 1.5s 节奏)。
+    clipSyncTimer = setInterval(syncClipboardTick, 500);
   }
   async function restartClipboardSync() {
     stopClipboardSync();
@@ -214,9 +247,10 @@ export function useClipboardSync({
 
   async function syncClipboardTick() {
     if (!isDesktop || !clipSyncReady || clipSyncBusy || !clipSyncEnabled.value) return;
+    if (!running.value || !apiBase.value) return;   // 服务停止期间不读不发布
     // 页面不可见时不读取/发布本机剪贴板: 避免托盘/最小化期间复制的敏感内容被自动共享
     if (document.visibilityState !== "visible") return;
-    // 每 ~4.5s 兜底拉一次服务端: WS 断线时仍能收到另一端的变化
+    // 每 ~1.5s 兜底拉一次服务端(3 × 500ms): WS 断线时仍能收到另一端的变化
     if (++clipRemoteTick >= 3) {
       clipRemoteTick = 0;
       await loadSharedClip();
@@ -229,7 +263,18 @@ export function useClipboardSync({
     clipSyncBusy = true;
     try {
       const ok = await publishSharedClip(local, true);
-      if (!ok) lastSentClip = prev;
+      if (!ok) {
+        // 本地预检拒绝 = 终态(同一内容重试永远不会成功): 保持 lastSentClip=local,
+        // 否则每 500ms 全量重读+重试永不停止(手机默认开时持续耗电, 第二轮深检 P2)。
+        if (clipRejectReason(local)) {
+          if (!clipRejectNotified) {
+            clipRejectNotified = true;
+            showToast("剪贴板内容过长或含控制字符，已跳过同步", "error", { ms: 4000 });
+          }
+          return;   // lastSentClip 保持 local
+        }
+        lastSentClip = prev;   // 网络等瞬时失败: 回退基线, 下一拍重试
+      }
     } finally {
       clipSyncBusy = false;
     }

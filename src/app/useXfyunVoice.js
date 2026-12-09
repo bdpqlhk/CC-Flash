@@ -25,6 +25,7 @@ export function useXfyunVoice({
   let disposed = false;
   let cleanupRegistered = false;   // onCleanup 只注册一次(见 start 内)
   let stopSent = false;            // 区分「用户主动停止」与「服务端异常关闭」
+  let sessionGen = 0;              // 会话代际: stop/dispose 自增, 作废在途 start 的 await
 
   async function available() {
     if (configuredCache !== null) return configuredCache;
@@ -32,7 +33,9 @@ export function useXfyunVoice({
       const r = await apiFetch(`${apiBase.value}/api/voice/status`);
       if (!r.ok) { diagTick?.("app:xfyun-status", `http ${r.status}`); return false; }   // 网络失败不缓存
       const d = await r.json();
-      configuredCache = !!d.configured;
+      // 只缓存 true: false 可能因凭证尚未配置, 改动 ~/.ccflash-cloud.json 后
+      // 用户期望下次点击即生效(第二轮深检 P3)
+      if (d.configured) configuredCache = true;
     } catch (e) {
       diagTick?.("app:xfyun-status", e);
       return false;   // 瞬时失败(服务未就绪/断网)不缓存, 下次点击重试
@@ -76,6 +79,9 @@ export function useXfyunVoice({
     if (disposed || starting || xfyunListening.value) return;   // 状态机互斥(双击防重)
     starting = true;
     stopSent = false;   // 新会话重置: 上一次的主动停止不影响本次的异常关闭判定
+    // 会话代际: getUserMedia/建连 await 期间用户切页/停止/卸载必须能取消,
+    // 否则授权弹窗期离开后麦克风仍被打开并上传讯飞(隐私+计费, 第二轮深检 P2)
+    const gen = ++sessionGen;
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
     } catch (e) {
@@ -86,22 +92,46 @@ export function useXfyunVoice({
       onFinished(insecure ? "insecure" : "mic_denied");
       return;
     }
+    // await 回来先复查: 期间已被 stop/dispose 则丢弃本会话并立即关麦
+    if (disposed || stopSent || gen !== sessionGen) {
+      try { micStream && micStream.getTracks().forEach((t) => t.stop()); } catch (_) { /* 尽力 */ }
+      micStream = null;
+      starting = false;
+      return;
+    }
     sessionBase = chatInput.value; committed = ""; interim = ""; lastTail = "";
     const url = voiceWsUrl ? voiceWsUrl() : null;
     if (!url) { teardown(); onFinished("no_url"); return; }
-    ws = new WebSocket(url);
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      // URL 非法/环境拒绝: 先释放已打开的麦克风, 否则常亮且无法恢复(第二轮深检 P3)
+      teardown();
+      onFinished("error");
+      return;
+    }
     ws.binaryType = "arraybuffer";
     ws.onopen = () => {
+      if (gen !== sessionGen) { teardown(); return; }   // 已被 stop/dispose 作废
       starting = false;
       // 16k 采样率由 AudioContext 保证(浏览器重采样), PCM 16bit 小端二进制帧上行
-      audioCtx = new AudioContext({ sampleRate: 16000 });
-      // WKWebView/部分移动浏览器会以 suspended 状态创建: 不 resume 则 onaudioprocess
-      // 永不产出帧, 表现为"开始听写后一直没有字"(iOS 壳待真机核验项)
-      if (audioCtx.state === "suspended" && audioCtx.resume) {
-        audioCtx.resume().catch(() => {});
+      try {
+        audioCtx = new AudioContext({ sampleRate: 16000 });
+        // WKWebView/部分移动浏览器会以 suspended 状态创建: 不 resume 则 onaudioprocess
+        // 永不产出帧, 表现为"开始听写后一直没有字"(iOS 壳待真机核验项)
+        if (audioCtx.state === "suspended" && audioCtx.resume) {
+          audioCtx.resume().catch(() => {});
+        }
+        source = audioCtx.createMediaStreamSource(micStream);
+        processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      } catch (e) {
+        // 平台不支持 16k AudioContext/createScriptProcessor(构造与创建均在内):
+        // 收尾并明确报错, 否则麦克风与 ws 泄漏(第二轮深检 P3)
+        diagTick?.("app:xfyun-audio", e);
+        teardown();
+        onFinished("error");
+        return;
       }
-      source = audioCtx.createMediaStreamSource(micStream);
-      processor = audioCtx.createScriptProcessor(4096, 1, 1);
       processor.onaudioprocess = (e) => {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(floatToInt16(e.inputBuffer.getChannelData(0)).buffer);
@@ -113,6 +143,8 @@ export function useXfyunVoice({
       onText(committed + interim);
     };
     ws.onmessage = (e) => {
+      // 事件必须来自本会话 socket: 旧 socket 的迟到帧不得收尾新会话(第二轮终局 P3)
+      if (e.target !== ws) return;
       let m;
       try { m = JSON.parse(e.data); } catch (_) { return; }
       // 服务端控制帧: 鉴权/额度/网络失败(连接讯飞失败等) → 明确提示而非静默停止;
@@ -123,9 +155,11 @@ export function useXfyunVoice({
         return;
       }
       if (m.type === "end") {
-        const abnormal = !stopSent;
+        // reason=done = 讯飞正常说完(服务端在 data.ls 后显式发送), 不算中断;
+        // 其余(xf_closed/read_err/stream_end)才是异常关闭
+        const normal = stopSent || m.reason === "done";
         teardown();
-        if (abnormal) onFinished("closed");
+        if (!normal) onFinished("closed");
         return;
       }
       if (m.msg_type === "result") {
@@ -150,8 +184,10 @@ export function useXfyunVoice({
     };
     ws.onerror = () => { diagTick?.("app:xfyun-ws", "ws error"); };
     ws.onclose = () => {
+      if (gen !== sessionGen) return;   // 旧会话的迟到事件不打扰新会话(第二轮深检 P3)
       // 任何关闭都收尾并通知(修"握手失败静默失败+麦克风泄漏")
-      const wasActive = starting || xfyunListening.value;
+      // 用户主动停止(stopSent)不算异常; 正常说完已由 end(done) 收尾(teardown 后必为 false)
+      const wasActive = (starting || xfyunListening.value) && !stopSent;
       teardown();
       if (wasActive) onFinished("closed");
     };
@@ -164,6 +200,7 @@ export function useXfyunVoice({
 
   function stop() {
     stopSent = true;
+    sessionGen++;   // 作废在途 start(其 await 返回后复查代际并丢弃)
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send("stop");
       // 兜底超时: 讯飞 TCP 挂死不回 end 帧时, 8s 后强制收尾释放麦克风与连接

@@ -487,9 +487,6 @@ pub(crate) fn frontend_config() -> FrontendConfig {
     }
 }
 
-/// 桌面端 app_config_dir 的等价路径(与 lib.rs 的 pref_path 对齐)。
-/// 浏览器/移动壳从 /api/info 读取这两个 pref, 让网页配色跟随桌面端选择。
-#[allow(unreachable_code)]
 /// 偏好 schema 版本(P2-17): 迁移管线唯一入口 —— ui_pref_dir 首次调用时执行一次。
 /// 步骤表按版本递增追加; 新增迁移在 STEPS 里加一段即可, 不再散落特例。
 pub(crate) const PREFS_SCHEMA_VERSION: u32 = 1;
@@ -505,18 +502,14 @@ pub(crate) fn prefs_migrate_once() {
     };
     let _ = std::fs::create_dir_all(&dir);
     let vfile = dir.join("pref-schema-version");
-    let ver = std::fs::read_to_string(&vfile)
+    let _ver = std::fs::read_to_string(&vfile)
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
-    // step 1 (v0→1): 旧共享目录文件名 SHARE_DIR_NAME_LEGACY 并入现名(已存在则跳过)
-    if ver < 1 {
-        let legacy = dir.join(SHARE_DIR_NAME_LEGACY);
-        let cur = dir.join(SHARE_DIR_NAME);
-        if legacy.exists() && !cur.exists() {
-            let _ = std::fs::rename(&legacy, &cur);
-        }
-    }
+    // step 1 (v0→1): 历史实现是在**配置目录**内把 SHARE_DIR_NAME_LEGACY 改名为
+    // SHARE_DIR_NAME, 但共享目录从不存于配置目录(真实迁移在 default_share_dir:
+    // $HOME/Wlan-Flash-Transfer → $HOME/CC-Flash)。该步实为空操作, 且配置目录若
+    // 恰好存在同名目录会被误改名 —— 删除逻辑, 仅保留版本推进(第二轮深检 P3)。
     let _ = std::fs::write(&vfile, PREFS_SCHEMA_VERSION.to_string());
     let _ = PREFS_MIGRATED.set(());
 }
@@ -937,17 +930,15 @@ pub(crate) async fn chat_delete(
                     m.quote = None;
                 }
             }
-            Some(q.iter().cloned().collect::<Vec<_>>())
+            // 取号必须在同一把锁内: 锁外取号时并发 chat_post(S1) 后本请求取到
+            // S2>S1, 删除快照不含新消息却最后落盘 → 重启后新消息丢失(第二轮深检 P2)
+            Some((q.iter().cloned().collect::<Vec<_>>(), chat_save_seq()))
         } else {
             None
         }
     };
     let (removed, save, seq) = match snapshot {
-        Some(v) => {
-            let save = chat_history_json(&v);
-            let seq = chat_save_seq();
-            (true, save, seq)
-        }
+        Some((v, seq)) => (true, chat_history_json(&v), seq),
         None => (false, None, 0),
     };
     if removed {

@@ -60,7 +60,9 @@ export function mergeTimeline({
     // 否则"清空消息"后完成/失败卡仍留在时间线(审查 F2-6)。
     // 在途(waiting/uploading)不受清空影响, 让用户看到进行中的传输。
     const finished = u.status === "done" || u.status === "error";
-    if (finished && (u.t0 || 0) <= clearedTs) continue;
+    // 用完成时间(缺省回落 t0): 清空前开始、清空后才完成的上传卡应保留,
+    // 否则卡片和同名 fileEvents 双双被过滤, 文件从时间线消失(第三轮 P2)
+    if (finished && ((u.doneAt ? u.doneAt / 1000 : u.t0) || 0) <= clearedTs) continue;
     if ((u.batchSize || 1) > 3) {
       let g = groups.get(u.batch);
       if (!g) {

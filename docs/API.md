@@ -17,7 +17,7 @@
 | 方法 | 路径 | 作用 | 备注 |
 | --- | --- | --- | --- |
 | GET | `/api/info` | 服务信息/端口/配置/运行状态 | 前端首屏 |
-| GET | `/api/files` | 共享文件列表 | 支持分页参数；>5000 条有提示 |
+| GET | `/api/files` | 共享文件列表（一次性返回；分页在前端本地完成）；>5000 条时 `truncated` 标记为 true |
 | POST | `/api/upload` | 整文件上传 | `X-Filename`（URI 编码）、`X-File-Size`/Content-Length；`X-Upload-Id`、`X-Sender-Id`、`X-Nickname` 可选 |
 | GET | `/api/upload_progress` | 上传进度 | 轮询/恢复 |
 | GET | `/api/upload_status` | 上传状态 | 响应丢失后重试 |
@@ -58,7 +58,7 @@ curl -X POST "http://127.0.0.1:1688/api/upload" \
   --data-binary @"报告 v1.pdf"
 ```
 
-成功返回 `{"ok":true,"name":"报告 v1.pdf","final":"报告 v1.pdf","size":...}`；同名自动顺延为 `报告 v1(1).pdf`。缺少 `X-File-Size`/`Content-Length` 返回 411；大小不符 413；正在上传的标记存在时下载返回 409。
+成功返回 `{"ok":true,"name":"报告 v1.pdf","final":"报告 v1.pdf","size":...}`；同名自动顺延为 `报告 v1(1).pdf`。缺少 `X-File-Size`/`Content-Length` 返回 411；超出声明大小 413、接收不足声明大小 400；正在上传的标记存在时下载返回 409。
 
 ## 4. 下载 / Range
 
@@ -80,18 +80,17 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 | 端点 | 方法 | 说明 |
 |---|---|---|
 | `/api/voice/status` | GET | 返回 `{"configured":bool}` —— 服务端是否已配置讯飞凭证 |
-| `/api/voice/iat` | WebSocket
-| `/api/ocr/baidu` | POST | 云端文字识别代理（百度通用文字识别）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px），回 `{"text"}`；未配置凭证回 503；经 PIN/Origin 中间件与 body 闸约束 | | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/result/end/error） |
+| `/api/voice/iat` | WebSocket | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/结果/end/error）；**仅限本机来源**（is_local_source），并发闸 2，帧上限 64KiB，30s 空闲回收 |
+| `/api/ocr/baidu` | POST | 云端文字识别代理（百度通用文字识别）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px，原始上限 3MB），回 `{"text"}`；未配置凭证回 503；经 PIN/Origin 中间件与 body 闸约束 |
 
-- 凭证只存服务端：凭证统一配置 `~/.ccflash-cloud.json`（0600，`xfyun` 段：app_id/api_key/api_secret；推荐）或环境变量 `XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET`。
-- 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭；前端自动回落浏览器自带识别。
-- 受 Origin/PIN 中间件约束（与其他 `/api/*` 一致）；并发闸限 2/来源，帧上限 64KiB，30s 空闲回收。
-- 客户端协议：文本 `"stop"` = 结束并取最终结果；下行 `{"type":"result","text":...}` 为转写文本（流式更新），`{"type":"end"}` 为会话结束。
+- 凭证只存服务端：统一配置 `~/.ccflash-cloud.json`（0600；`xfyun` 段 app_id/api_key/api_secret、`baidu_ocr` 段 api_key/secret_key）或环境变量 `XFYUN_*` / `BAIDU_OCR_API_KEY`,`BAIDU_OCR_SECRET_KEY`；旧独立凭证文件兼容。
+- 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭。
+- 客户端协议：文本 `"stop"` = 结束；下行结果为讯飞大模型版原始结果帧（`msg_type:"result"`，文本在 `data.cn.st.rt[].ws[].cw[].w`），末尾 `{"type":"end","reason":"done"}` 表示正常说完。
 
 ## 6. 限制与约定
 
 - 单条消息 200000 字符；聊天总字符 2,000,000；昵称 20 字符；上传深度 8 段；文件列表最多 5000 条。
-- 上传/下载/WS 并发闸 16/32/64，并有按来源配额；满额返回 503。
+- 上传/下载/文件列表/WS 有全局与按来源并发配额；来源级配额满返回 429（WS 全局闸满为 503）。
 - 控制接口仅本机；移动端控制走 Tauri 命令，不走 HTTP。
 - CORS/CSP 与 Host 校验见 [SECURITY-MODEL.md](SECURITY-MODEL.md)；不要假设 API 可被任意网页调用。
 - API 不承诺向后兼容；升级前请阅读 [CHANGELOG.md](../CHANGELOG.md)。

@@ -1004,7 +1004,7 @@
                 &udp_packet("flood-new-ip", 1688, "n"),
                 "10.0.0.71".parse().unwrap()
             ),
-            "满额后新 IP 应被拒绝"
+            "满额后新 IP 应被接受(淘汰最旧后登记)"
         );
         multicast_peers()
             .lock()
@@ -1772,7 +1772,7 @@
     #[test]
     fn diagnostics_export_writes_valid_zip() {
         let path =
-            std::env::temp_dir().join(format!(".ccflash-diag-test-{}.zip", std::process::id()));
+            std::env::temp_dir().join(format!("ccflash-test-diag-{}.zip", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let r = super::export_diagnostics_to(&path.to_string_lossy());
         assert_eq!(r["ok"], true, "{r}");
@@ -1786,7 +1786,7 @@
     #[test]
     fn save_text_file_cmd_writes_utf8() {
         let path =
-            std::env::temp_dir().join(format!(".ccflash-log-test-{}.log", std::process::id()));
+            std::env::temp_dir().join(format!("ccflash-test-log-{}.log", std::process::id()));
         let r = super::save_text_to(&path.to_string_lossy(), "日志 ok\n");
         assert_eq!(r["ok"], true);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "日志 ok\n");

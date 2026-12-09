@@ -19,8 +19,8 @@
 - **文件能力**：拖拽 / 点击 / 粘贴 / 整个文件夹上传；大文件流式直传；同名文件自动顺延不覆盖；下载支持 Range 断点续传；浏览器端文件下载后卡片置灰，分享/复制出来的链接只有纯地址（开启访问令牌时为一次性票据链接）。
 - **附近设备**：同一局域网内自动发现 CC Flash 节点；跨网段时自动扫描本机与历史设备所在网段，默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN/网段）与历史设备所在 /24，无需填写任何网段；收藏设备写入地址簿后换网段也能找到；点设备即可直发，支持多选、手动 `IP:端口` 与 `#短代码` 发送；能听到但连不上的设备标为「无法连接」并禁止误发，故障诊断里有按设备的发现日志。
 - **桌面悬浮码**：屏幕边缘常驻二维码圆点，扫码即开；支持多显示器、贴边吸附和服务状态提示。
-- **语音输入**：输入框麦克风按讯飞语音识别（流式）边说边出字，中英混说；服务端持密钥代理，密钥不进前端；未配置时自动回落浏览器自带识别。
-- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；文字 OCR 走**百度智能云通用文字识别**（在电脑端放置凭证文件 `~/.ccflash-baidu-ocr.json` 即启用，凭证只存电脑端、不经前端；未配置时仅识别二维码）。
+- **语音输入（仅桌面 App）**：输入框麦克风点击开始/再点结束，按讯飞语音识别（流式）边说边出字，中英混说；服务端持密钥代理，密钥不进前端；未配置时尝试浏览器自带识别（多数环境不可用）。
+- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；文字 OCR 走**百度智能云通用文字识别**（在电脑端统一配置 `~/.ccflash-cloud.json` 的 `baidu_ocr` 段或环境变量 `BAIDU_OCR_API_KEY/SECRET_KEY` 即启用，凭证只存电脑端、不经前端；旧 `~/.ccflash-baidu-ocr.json` 兼容；未配置时仅识别二维码）。
 - **共享剪贴板**：可选开启系统剪贴板同步，或通过发送面板把文本投递到指定设备。
 - **多端一致**：macOS / Windows / Android App，以及电脑和手机浏览器，共用同一套时间线与交互。
 - **外观统一**：六套低饱和配色 × 亮色 / 暗色 / 跟随系统，浏览器与手机 App 跟随桌面端的配色选择；触屏 16px 输入、40px 热区、320–1280px 视口适配。
@@ -44,10 +44,10 @@
 
 | 平台 | 文件 | 下载量 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.4_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
-| **macOS (Intel)** | `CC-Flash_1.3.2.4_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
-| **Windows** | `CC-Flash_1.3.2.4_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash_1.3.2.4_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
-| **Android** | `CC-Flash-v1.3.2.4-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.4/CC-Flash-v1.3.2.4-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
+| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.5_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_1.3.2.5_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
+| **Windows** | `CC-Flash_1.3.2.5_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.2.5-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash-v1.3.2.5-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 
@@ -126,7 +126,7 @@ CC Flash 面向**可信局域网**（家庭、可信办公网）。桌面端默�
 
 - 分享链接使用**一次性票据**：只能下载指定文件，10 分钟有效，下载即焚。
 - 未开启访问令牌时，**公网来源默认拒绝**；请勿把服务地址暴露到公网。
-- 系统剪贴板自动同步**默认关闭**；开启后所有文本（含令牌、验证码）都会同步，公共网络请勿开启。
+- 系统剪贴板自动同步：**桌面端默认关闭**（需在 CC设置 显式开启）、**手机 App 与浏览器默认开启**；同步所有文本（含令牌、验证码），公共网络请勿使用。
 - VPN / Tailscale 等远程组网会被视为局域网；连接不可信网络时请停止服务或开启令牌。
 - Windows 首次监听端口时请允许「专用网络」；附近设备发现还需要 UDP `53318-53321`。
 

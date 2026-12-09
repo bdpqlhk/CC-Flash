@@ -283,17 +283,6 @@
     background: var(--success);
     box-shadow: 0 0 0 2px var(--panel);
 }
-.qr-pet-drop .qr-pet-drop-err {
-    display: -webkit-box;
-    max-width: 58px;
-    overflow: hidden;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    font: 7px/1.25 var(--mono);
-    color: #f0a08f;
-    text-align: center;
-    overflow-wrap: anywhere;
-}
 
 .upd-warn { margin: 8px 0 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--card-border)); border-radius: 7px; background: var(--warning-bg); color: var(--warning); font-size: 11.5px; line-height: 1.55; }
 

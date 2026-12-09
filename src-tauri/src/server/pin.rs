@@ -320,8 +320,24 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
 
 #[tauri::command]
 pub async fn control_status_cmd() -> ControlStatusResponse {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ControlStatusResponse>>> =
+        std::sync::OnceLock::new();
+    let cache = || CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    // 单飞 + 缓存: 共享目录在休眠盘/SMB 上时 disk_space 可能永久阻塞, 前端超时后
+    // 每 2.5s 重发会不断堆积 blocking 任务直至耗尽线程池(第二轮深检 P3)。
+    // 在途时直接返回最近一次成功快照; 首次无缓存仍等待(需要真实值)。
+    if IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        if let Some(cached) = cache().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return cached;
+        }
+        // 在途且无缓存(首次调用恰在阻塞中): 返回占位而不是再 spawn 一个 ——
+        // 否则前端超时重试会无界堆积 blocking 任务直至耗尽线程池(第二轮深检 P2)
+        return ControlStatusResponse::unavailable("状态读取中，请稍候");
+    }
     // 网卡枚举/磁盘查询是同步阻塞调用, 每 2.5s 一次: 放工作线程, 不能卡 UI 主线程
-    tauri::async_runtime::spawn_blocking(|| {
+    let res = tauri::async_runtime::spawn_blocking(|| {
         let snapshot = service_snapshot();
         let share = share_dir().to_str().map(strip_verbatim);
         let (free, total) = disk_space();
@@ -347,8 +363,15 @@ pub async fn control_status_cmd() -> ControlStatusResponse {
             error: None,
         }
     })
-    .await
-    .unwrap_or_else(|_| ControlStatusResponse::unavailable("状态读取失败"))
+    .await;
+    IN_FLIGHT.store(false, Ordering::SeqCst);
+    match res {
+        Ok(r) => {
+            *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
+            r
+        }
+        Err(_) => ControlStatusResponse::unavailable("状态读取失败"),
+    }
 }
 
 /// 移动端不能"托管任意共享目录": 手机沙盒里没有用户可浏览的目录概念,
@@ -463,6 +486,12 @@ pub(crate) fn is_dangerous_share_dir(p: &Path) -> bool {
             "Library/Keychains", "Library/LaunchAgents", "Library/LaunchDaemons",
             "Library/Application Support/Google/Chrome",
             "Library/Application Support/Firefox",
+            // 通讯/邮件/iPhone 备份/密钥环(Linux)与 Windows 浏览器凭据目录:
+            // 共享即整体开放读写删, 需二次确认(第三轮深检)
+            "Library/Messages", "Library/Mail", "Library/Application Support/MobileSync",
+            ".local/share/keyrings",
+            "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge",
+            "AppData/Roaming/Mozilla",
         ] {
             if canon.starts_with(home_path.join(rel)) {
                 return true;
@@ -478,6 +507,13 @@ pub(crate) fn is_dangerous_share_dir(p: &Path) -> bool {
         if low == prefix || low.starts_with(&format!("{prefix}/")) || low.starts_with(&format!("{prefix}\\")) {
             return true;
         }
+    }
+    // 应用自身配置目录/凭据文件: 共享后聊天历史/剪贴板/云密钥/访问码会被局域网
+    // 任意设备读取, 必须二次确认(第二轮深检 P2)
+    if low.contains("/.ccflash-") || low.contains("/com.ccflash.app") || low.contains("\\com.ccflash.app")
+        || low.contains("/library/safari") || low.contains("/library/containers/com.apple.safari")
+    {
+        return true;
     }
     // 文件系统根(parent 为 None, 如 "/")
     canon.parent().is_none()
@@ -810,18 +846,22 @@ pub(crate) fn copy_file_blocking(name: String) -> serde_json::Value {
                 | Some("bmp") | Some("tif") | Some("tiff")
         );
         if is_image {
-            // 图片走 NSImage 写剪贴板: 系统自动生成 TIFF/PNG/JPEG/BMP/GIF 等全部
-            // 图像风味, 微信/QQ/办公等所有应用均可粘贴出图片 —— 旧实现只写文件
-            // 引用, 期望位图的应用全部粘贴失败("聊天图片复制大概率失败"主因)。
-            // NSImage 直接读原图(jpg/heic 均可), 无需格式转换与临时文件。
+            // 图片走双风味(实测验证): ① NSImage TIFF 写入 NSPasteboardItem → 微信/
+            // QQ/办公等期望位图的应用可粘贴出图片; ② 再追加 NSURL → 自动生成
+            // public.file-url + NSFilenamesPboardType, 访达/邮件附件可粘贴文件。
+            // 只写其一时另一类应用粘贴失败("聊天图片复制大概率失败"根因)。
             let script = "use framework \"AppKit\"\n\
                 use scripting additions\n\
                 on run argv\n\
                   set img to current application's NSImage's alloc()'s initWithContentsOfFile:(item 1 of argv)\n\
                   if img is missing value then error \"无法读取图片\"\n\
+                  set item1 to current application's NSPasteboardItem's alloc()'s init()\n\
+                  item1's setData:(img's TIFFRepresentation()) forType:(current application's NSPasteboardTypeTIFF)\n\
+                  set fileURL to current application's NSURL's fileURLWithPath:(item 1 of argv)\n\
                   set pb to current application's NSPasteboard's generalPasteboard()\n\
                   pb's clearContents()\n\
-                  pb's writeObjects:(current application's NSArray's arrayWithObject:img)\n\
+                  pb's writeObjects:(current application's NSArray's arrayWithObject:item1)\n\
+                  pb's writeObjects:(current application's NSArray's arrayWithObject:fileURL)\n\
                 end run";
             std::process::Command::new("osascript")
                 .args(["-e", script, &p])

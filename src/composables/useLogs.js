@@ -3,7 +3,6 @@
 
 import { ref, computed, watch, nextTick } from "vue";
 import { API } from "../config.js";
-import { diagSnapshot } from "../diag.js";
 
 export function useLogs({
   diagTick, showToast, apiFetch, apiBase, tauriInvoke, isDesktop, isRealDesktop,
@@ -69,20 +68,6 @@ export function useLogs({
     return LVL_NAMES[l] || String(l || "?").toUpperCase();
   }
 
-  // 修复既有缺陷: 原版 showDiagCounts 字面嵌套在 clearLogs 函数体内, 而 template
-  // 的"诊断计数"按钮直接调用它 —— setup 作用域里不存在该绑定, 点击必报
-  // "showDiagCounts is not defined"。提升为同级函数, 按钮与 return 绑定才成立。
-  function showDiagCounts() {
-    const snap = diagSnapshot();
-    const keys = Object.keys(snap);
-    if (!keys.length) {
-      showToast("暂无打点。写入 localStorage wft-diag=1 后开启记录", "success");
-      return;
-    }
-    const top = keys.sort((a, b) => snap[b].count - snap[a].count).slice(0, 5)
-      .map((k) => `${k}×${snap[k].count}${snap[k].last ? "：" + snap[k].last : ""}`).join("\n");
-    showToast(`前端诊断计数（前 5 / ${keys.length}）\n${top}`, "success", { ms: 4200 });
-  }
 
   async function clearLogs() {
     try {
@@ -148,7 +133,7 @@ export function useLogs({
   }
   return {
     logsBox, logQuery, filteredLogs, visibleLogs, refreshLogs,
-    escLog, logHtml, lvlName, clearLogs, showDiagCounts,
+    escLog, logHtml, lvlName, clearLogs,
     exportingDiag, exportingLogs, exportDiagnostics, exportLogs,
   };
 }

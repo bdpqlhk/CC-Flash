@@ -230,8 +230,8 @@ fn router(share: PathBuf) -> Router {
         .route(
             "/api/ocr/baidu",
             post(crate::server::baidu_ocr::recognize)
-                // 图片 body 上限与 handler 兜底一致(base64 后 ≤4MB 是百度约束)
-                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+                // 图片 body 上限与 handler 兜底一致(原始 ≤3MB ≈ base64 ≤4MB 百度约束)
+                .layer(DefaultBodyLimit::max(3 * 1024 * 1024)),
         )
         .route("/api/info", get(info))
         .route("/api/control/status", get(ctrl_status))

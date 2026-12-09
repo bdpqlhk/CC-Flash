@@ -355,7 +355,7 @@ pub fn open_with_system(target: &str) -> Result<(), String> {
         c.arg(target);
         c
     };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         // open/xdg-open 都是短命启动器: 立即后台 wait 回收, 否则每次打开文件
@@ -412,6 +412,9 @@ pub fn lan_ip() -> String {
         "tap",
         "wg",
         "ppp",
+        "ipsec",
+        "awdl",
+        "llw",
         "vethernet",
         "docker",
         "vmnet",

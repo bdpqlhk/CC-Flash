@@ -10,7 +10,6 @@ import { API } from "../config.js";
 export function useChat({
   // 数据真源(App.vue 所有, 本模块写入)
   chatMsgs,                         // ref<Array> 消息列表
-  chatCount,                        // ref<number> 服务端消息总数
   clearedTs,                        // ref<number> 清空显示水位
   // 环境与网络
   apiFetch, apiBase, running, isDesktop, isQrPetWindow,
@@ -76,7 +75,8 @@ export function useChat({
       // 期间 loadingChat 恒 true, WS 触发的补拉全部只排队不执行(聊天停更)。
       const d = await r.json();
       if (epoch !== sessionEpochOf()) {
-        loadingChat = false;
+        // 只复位本代际: 新代际已在途时不得击穿其互斥闸(第三轮终局 P3)
+        if (epoch === sessionEpochOf()) loadingChat = false;
         if (reloadChatQueued) { reloadChatQueued = false; loadChat(); }
         return;
       }
@@ -106,7 +106,6 @@ export function useChat({
         loadMeta.chatFilesSig = filesSig;
         fileEvents.value = files;
       }
-      chatCount.value = msgs.length;
       const firstLoad = !loadMeta.chatInit;
       // 服务端聊天 id 回退(历史文件丢失/崩溃丢未落盘尾部): 已读水位还是旧高值时,
       // 新消息 id 全部小于 seenChatId, 未读角标会永久失效 —— 检测到回退即清零,
@@ -148,7 +147,7 @@ export function useChat({
       console.error(e);
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数,
       // 把本机 IP 推进退避锁定(与其他 needPin 短路口径一致, 2026-12-07 审查 P1)
-      if (e && e.status === 401) { loadingChat = false; reloadChatQueued = false; return; }
+      if (e && e.status === 401) { if (epoch === sessionEpochOf()) loadingChat = false; reloadChatQueued = false; return; }
       // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
       chatRetryMs = Math.min(chatRetryMs * 2, 30000);
       const wait = chatRetryMs;
@@ -156,7 +155,7 @@ export function useChat({
       setTimeout(() => { if (wsOpen()) loadChat(); else chatRetryMs = 2000; }, wait);
     }
     finally { clearTimeout(timer); }
-    loadingChat = false;
+    if (epoch === sessionEpochOf()) loadingChat = false;   // 代际比较: 旧请求收尾不得清新请求的互斥位
     if (reloadChatQueued) { reloadChatQueued = false; setTimeout(() => loadChat(), 0); }
   }
 
@@ -175,5 +174,5 @@ export function useChat({
   // 会话重置钩子: 重连/换端口时清在途互斥(在途补拉随旧会话一并作废)
   function resetChatInflight() { loadingChat = false; reloadChatQueued = false; }
 
-  return { chatMsgs, chatCount, clearedTs, loadChat, clearChatDisplay, resetChatInflight };
+  return { chatMsgs, clearedTs, loadChat, clearChatDisplay, resetChatInflight };
 }

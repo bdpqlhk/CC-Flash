@@ -112,9 +112,6 @@
 .nosignal-overlay h3 { display: inline-flex; align-items: center; gap: 7px; }
 .tx-pa .ic svg { display: block; }
 .wx-banner svg { vertical-align: -2px; margin-right: 4px; }
-@media (max-width: 360px) {
-  .shell.has-mobile-tabs .m-files-local { display: none; }
-}
 
 @media (min-width: 600px) {
   .shell.has-mobile-tabs .m-dev-stats,
@@ -190,9 +187,6 @@ html[data-android-app="1"] .shell.has-mobile-tabs > .main { padding-top: 0; }
 .m-settings .m-setting-main { flex: 1; min-width: 0; }
 .m-settings .m-setting-main b { display: block; font: 600 13px/1.4 var(--mono); letter-spacing: .02em; color: var(--text); }
 .m-settings .m-setting-main small { display: block; margin-top: 3px; font: 11px/1.5 var(--mono); letter-spacing: .02em; color: var(--text3); }
-.m-settings .m-setting-side { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.m-settings .m-setting-link { border: 0; background: transparent; color: var(--accent-text); font: 500 11px/1.2 var(--mono); padding: 7px 2px; min-height: 32px; cursor: pointer; white-space: nowrap; }
-.m-settings .m-setting-link:active { opacity: .65; }
 .m-settings .m-setting-appearance { align-items: flex-start; }
 .m-theme-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .m-settings .theme-sw { width: 28px; height: 28px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
@@ -212,7 +206,6 @@ html[data-android-app="1"] .shell.has-mobile-tabs > .main { padding-top: 0; }
     .m-settings { padding-left: 16px; padding-right: 16px; }
     .m-settings-head h1 { font-size: 26px; }
 }
-.m-settings .m-setting-danger { color: var(--danger); }
 
 /* 发送面板跟随当前皮肤：所有色值走主题 token，不再写死墨绿/薄荷绿 */
 .send-dialog {

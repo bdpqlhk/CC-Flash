@@ -26,3 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/audit-release-assets.py
+      - name: 产物体积预算门禁(超限报红, 防功能迭代把包撑回去)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/check-size.sh

@@ -27,11 +27,13 @@ export function useQrShare({
     // 安全模式(仅 127.0.0.1)下二维码指向局域网 IP 但没人能打开, 不生成误导性二维码
     if (!running.value || !lanActive.value || lanIp.value === "--") { qrData.value = ""; return; }
     const url = shareUrl.value;
+    // 地址已变: 先清旧码, 否则刷新轮询的 !qrData 兜底条件永远不触发, 旧码会一直展示
+    if (qrData.value) qrData.value = "";
     try {
       const lib = await loadQrLib();
       const data = await renderBrandedQr(lib, url);
-      if (shareUrl.value === url && running.value) qrData.value = data;
-    } catch (e) { /* 生成失败由 refreshStatus 轮询兜底重试 */ }
+      if (shareUrl.value === url && running.value && lanActive.value) qrData.value = data;
+    } catch (e) { /* 失败保持空码: 下次 watch/refreshStatus 会重试 */ }
   }
   watch([shareUrl, running, lanActive], syncQr);
 
