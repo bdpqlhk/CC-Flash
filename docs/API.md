@@ -80,9 +80,10 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 | 端点 | 方法 | 说明 |
 |---|---|---|
 | `/api/voice/status` | GET | 返回 `{"configured":bool}` —— 服务端是否已配置讯飞凭证 |
-| `/api/voice/iat` | WebSocket | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/result/end/error） |
+| `/api/voice/iat` | WebSocket
+| `/api/ocr/baidu` | POST | 云端文字识别代理（百度通用文字识别）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px），回 `{"text"}`；未配置凭证回 503；经 PIN/Origin 中间件与 body 闸约束 | | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/result/end/error） |
 
-- 凭证只存服务端：环境变量 `XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET`（优先）或本机文件 `~/.ccflash-xfyun.json`（`{"app_id","api_key","api_secret"}`，建议权限 600）。
+- 凭证只存服务端：凭证统一配置 `~/.ccflash-cloud.json`（0600，`xfyun` 段：app_id/api_key/api_secret；推荐）或环境变量 `XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET`。
 - 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭；前端自动回落浏览器自带识别。
 - 受 Origin/PIN 中间件约束（与其他 `/api/*` 一致）；并发闸限 2/来源，帧上限 64KiB，30s 空闲回收。
 - 客户端协议：文本 `"stop"` = 结束并取最终结果；下行 `{"type":"result","text":...}` 为转写文本（流式更新），`{"type":"end"}` 为会话结束。

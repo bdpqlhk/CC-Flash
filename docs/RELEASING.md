@@ -19,7 +19,7 @@ CI 的 `prepare` job 会校验 tag 与上述版本；四段 tag 前三位必须�
 bash scripts/release.sh 1.3.2 "本次变更摘要"
 ```
 
-脚本会构建/校验/推送 tag，触发 `.github/workflows/release.yml`。网络异常时可使用项目兜底：
+脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），顺带部署官网，触发 `.github/workflows/release.yml`。网络异常时可使用项目兜底：
 
 ```bash
 bash scripts/api-push.sh <标签名>
@@ -48,6 +48,10 @@ CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWOR
 - 检查 `git status`：没有密钥、证书、个人路径、未跟踪的敏感文件；`git grep` 私钥守卫通过。
 - 版本号照抄用户/维护者给出的值；同版本重发先删旧 tag（本地+远端）再重打，不擅自递增。
 
+
+## 发布红线与巡检
+- 草稿→正式唯一入口是 release.yml 的 publish 作业（desktop+android 双绿门禁 + 资产 allowlist 断言），不手动改 Release 状态。
+- Release 完整性巡检 workflow 在每次发版构建后与每日自动校验最新公开 Release 的资产 allowlist（只读告警）。
 ## 5. 发版后
 
 - 跟进 CI 各平台构建、Release 是否草稿、资产是否齐全（aarch64/x64 dmg、exe、apk）。

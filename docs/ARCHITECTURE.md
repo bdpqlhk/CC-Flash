@@ -23,7 +23,7 @@ flowchart LR
 
 ```
 src/
-  App.vue              # 界面骨架与编排（<script setup>；约 6,900 行）
+  App.vue              # 界面骨架与编排（<script setup>；约 7,200 行）
   Intro.vue            # 软件内介绍页（章节导航/FAQ）
   composables/         # 13 个领域 composable（从 App.vue 拆出）
                        #   useTheme/useLogs/useClipboardSync/useManualSend/
@@ -96,6 +96,6 @@ docs/                   # 需求、技术、使用说明、设计、规划、历
 
 见 [BUILDING.md](BUILDING.md)、[TESTING.md](TESTING.md)、[RELEASING.md](RELEASING.md)。
 
-- Rust 自检 `cargo test --lib`：**99 项（98 过 / 1 忽略）**，其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
-- 前端单测 `node --test src/*.test.js`：**40 项**（时间线合并、票据缓存、直发身份、下载等）。
+- Rust 自检 `cargo test --lib`：**105 项（104 过 / 1 忽略）**，其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
+- 前端单测 `node --test src/*.test.js scripts/*.test.mjs`：**101 项（86 前端 + 15 scripts）**（时间线合并、票据缓存、直发身份、下载等）。
 - 脚本化自测：三轮 p1/p2/p3（桌面浏览器 / 手机+iPad 视口 / API 边界）、八档视口 UX、三遍瘦身，见 [TESTING.md](TESTING.md)。

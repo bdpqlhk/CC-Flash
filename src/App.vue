@@ -556,7 +556,7 @@ function resolveConfirm(ok) {
 
 async function toggleAccessPin() {
   try {
-    // 移动端允许关闭令牌, 但必须二次确认: 关闭后同 Wi-Fi 设备无需配对码即可读写
+    // 移动端允许关闭令牌, 但必须二次确认: 关闭后同一局域网内的设备无需配对码即可读写
     // 本机共享, 且 Android 的回环地址不按应用隔离, 同机其他 App 也可直接访问。
     if (mobileShell && pinEnabled.value) {
       const yes = await appConfirm({
@@ -6545,7 +6545,7 @@ async function refreshStatus() {
           <div class="m-setting-row">
             <div class="m-setting-main">
               <b>访问令牌保护</b>
-              <small>同 Wi-Fi 设备需配对码</small>
+              <small>局域网设备需配对码</small>
             </div>
             <button class="switch" :class="{ on: pinEnabled }" role="switch" :aria-checked="pinEnabled"
                     :aria-label="pinEnabled ? '关闭访问令牌保护' : '开启访问令牌保护'"
@@ -6756,7 +6756,7 @@ async function refreshStatus() {
             </svg>
           </span>
         </div>
-        <div class="qr-pet-cap">{{ running && qrData ? "同一 WI-FI 下 扫码打开" : "打开主窗口启动服务" }}</div>
+        <div class="qr-pet-cap">{{ running && qrData ? "同一局域网 · 扫码打开" : "打开主窗口启动服务" }}</div>
       </div>
     </div>
   </template>

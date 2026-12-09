@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CC Flash 保姆级使用说明 - 同一 Wi-Fi 就能互传 - 零登录、零公网、开箱即用</title>
+<title>CC Flash 保姆级使用说明 - 同一局域网 就能互传 - 零登录、零公网、开箱即用</title>
 <meta name="description" content="CC Flash 局域网高速文件互传保姆级使用说明（网易UU远程官网布局版，适用于 v1.3.0 / tag v1.3.0）：三步上手、桌面端/手机端教程、应用内预览、悬浮码、附近设备、常见问题与安全须知。零登录、零公网，速度就是路由器的速度。" />
 <!--
   布局与风格对位: https://uuyc.163.com/ (网易UU远程官网)
@@ -421,7 +421,7 @@ img,svg{display:block}
       <div class="top-bar__expend" id="featMenu">
         <div class="top-bar__ep-wrap">
           <a class="scene-item" href="#features"><span class="s-ic">📁</span><span><b>文件传输</b><span>点击/拖拽/粘贴，整个文件夹也能传</span></span></a>
-          <a class="scene-item" href="#features"><span class="s-ic">📱</span><span><b>手机免装</b><span>同一 Wi-Fi 扫码即用，单列自适应</span></span></a>
+          <a class="scene-item" href="#features"><span class="s-ic">📱</span><span><b>手机免装</b><span>同一局域网 扫码即用，单列自适应</span></span></a>
           <a class="scene-item" href="#features"><span class="s-ic">💠</span><span><b>桌面悬浮码</b><span>贴边呼吸球，悬停 1.5 秒出码</span></span></a>
           <a class="scene-item" href="#function"><span class="s-ic">💬</span><span><b>实时聊天</b><span>WebSocket 秒级推送，边传边聊</span></span></a>
           <a class="scene-item" href="#function"><span class="s-ic">📜</span><span><b>服务日志</b><span>loguru 风格，级别着色 来源:行号</span></span></a>
@@ -443,7 +443,7 @@ img,svg{display:block}
 
 <!-- ================= Hero 文本(居中·滚动淡出) ================= -->
 <header class="section-header" id="heroHeader">
-  <h1 class="section-header__title">同一个 Wi-Fi，<br class="m">就能把文件传过去。</h1>
+  <h1 class="section-header__title">同一局域网，<br class="m">就能把文件传过去。</h1>
   <p class="section-header__desc">电脑开机当服务器，手机扫码就能传 —— 零登录 · 零公网 · 开箱即用</p>
   <a class="section-header__button" href="https://github.com/bdpqlhk/CC-Flash/releases" target="_blank" rel="noopener">
     <svg viewBox="0 0 24 24"><path d="M12 3v10.6l3.3-3.3 1.4 1.4L12 16.4l-4.7-4.7 1.4-1.4L12 13.6V3zM5 19h14v2H5z"/></svg>
@@ -553,7 +553,7 @@ img,svg{display:block}
           <span class="f-item__title t2"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h10a2 2 0 012 2v16a2 2 0 01-2 2H7a2 2 0 01-2-2V4a2 2 0 012-2zm0 2v12h10V4H7zm1 15h8v2H8v-2z"/></svg>手机端 · 免安装</span>
           <h2>扫码即用，<br />页面自适应</h2>
           <ul class="f-item__list">
-            <li><svg><use href="#ic-check"/></svg>同一 Wi-Fi 浏览器扫码打开，零登录零公网</li>
+            <li><svg><use href="#ic-check"/></svg>同一局域网 浏览器扫码打开，零登录零公网</li>
             <li><svg><use href="#ic-check"/></svg>单列对话，底部输入栏 + 共享文件面板</li>
             <li><svg><use href="#ic-check"/></svg>列表各端实时同步，Android 另有 APK</li>
           </ul>
@@ -625,7 +625,7 @@ img,svg{display:block}
         </div>
         <div class="fn-panel" data-i="4">
           <div class="fn-mock">
-            <div class="mrow"><b>① 打开页面</b>相机扫码或输入 IP:端口，须同一 Wi-Fi<span class="tag">no-app</span></div>
+            <div class="mrow"><b>① 打开页面</b>相机扫码或输入 IP:端口，须同一局域网<span class="tag">no-app</span></div>
             <div class="mrow"><b>② 认识界面</b>顶部房间状态 · 中间对话 · 底部输入栏<span class="tag">single-col</span></div>
             <div class="mrow"><b>③ 传文件</b>点上传选照片，进度条实时走<span class="tag ok">sync</span></div>
             <div class="mrow"><b>④ 预览与消息</b>点缩略图预览，Markdown 与多行输入<span class="tag warn">preview</span></div>
@@ -655,7 +655,7 @@ img,svg{display:block}
       <div class="nb">
         <h3>手机 App 独立节点 + 附近设备</h3>
         <span class="dt">2026-11-18</span>
-        <p>Android App 作为独立节点运行本机文件服务与聊天，始终开放局域网并自动生成本机访问令牌；不再提供「连接电脑」入口；同一 Wi-Fi 的 CC Flash 节点通过 UDP 多播/广播自动出现在「附近设备」，点击即可投递消息或文件；下载增加 ETag/If-Range 防续传拼坏，上传清理不再让半截文件转正，访问令牌增加公网全局失败预算，分享票据随文件删除/重传失效；Android 前台服务保活，macOS 11+ 本地网络权限声明。</p>
+        <p>Android App 作为独立节点运行本机文件服务与聊天，始终开放局域网并自动生成本机访问令牌；不再提供「连接电脑」入口；同一局域网 的 CC Flash 节点通过 UDP 多播/广播自动出现在「附近设备」，点击即可投递消息或文件；下载增加 ETag/If-Range 防续传拼坏，上传清理不再让半截文件转正，访问令牌增加公网全局失败预算，分享票据随文件删除/重传失效；Android 前台服务保活，macOS 11+ 本地网络权限声明。</p>
       </div>
     </a>
     <div class="news-part">
@@ -756,7 +756,7 @@ img,svg{display:block}
 <script>
 /* ---------- 常见问题卡片(两行跑马灯, 内容取自保姆级文档 FAQ) ---------- */
 var QA=[
- ["📶","手机打开地址一直转圈？","高频","同一 Wi-Fi、改用桌面端提示的新地址、电脑浏览器自检；公司网 AP 隔离换热点试。"],
+ ["📶","手机打开地址一直转圈？","高频","同一局域网、改用桌面端提示的新地址、电脑浏览器自检；公司网 AP 隔离换热点试。"],
  ["🛡","别人能看到我的聊天？","必读","同 Wi-Fi 打开页面的人都能操作——半可信网络请开<b>访问令牌</b>（6 位配对码）。"],
  ["📡","开着 VPN 二维码扫不开？","","服务自动避开 VPN 虚拟网卡；二维码弹窗里点选与手机同网段的候选地址。"],
  ["🔮","呼吸小球不见了？","","开关在「CC设置 → 悬浮二维码」，重启保持；停 1.5 秒出码，可拖到扩展屏。"],
