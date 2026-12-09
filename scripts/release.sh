@@ -370,21 +370,27 @@ fi
 # ---------- 7) 写入 Release 说明(从 CHANGELOG 提取当前版本条目) ----------
 echo
 echo "写入 Release 说明..."
-RELEASE_NOTES=$(python3 - "$ROOT/CHANGELOG.md" "$TAG_VERSION" <<'PYEOF'
-import sys, re
-changelog = open(sys.argv[1], encoding="utf-8").read()
-ver = sys.argv[2]
-# 匹配 "### 日期 标题（工作树/已发版）" 到下一个 ### 或文件尾
-pat = re.compile(r'(### [^\n]*' + re.escape(ver) + r'(?![0-9.])[^\n]*\n(?:### (?!\n).*\n)*?)### ', re.S)
+RELEASE_NOTES=$(python3 - "$ROOT/CHANGELOG.md" "$TAG_VERSION" "$ROOT/scripts/release-notes-template.md" <<'PYEOF'
+import sys, re, datetime
+changelog, ver = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2]
+template = open(sys.argv[3], encoding="utf-8").read()
+prev_tag = sys.argv[4] if len(sys.argv) > 4 else ""
+# 提取 "### 日期 vX.Y.Z 主题" 条目正文(到下一个 ### 或文件尾)
+pat = re.compile(r'###\s+[^\n]*' + re.escape(ver) + r'(?![0-9.])[^\n]*\n(.*?)(?=\n### |\Z)', re.S)
 m = pat.search(changelog)
-if not m:
-    # 宽松匹配: 版本号出现在标题行
-    pat2 = re.compile(r'(### [^\n]*' + re.escape(ver) + r'(?![0-9.])[^\n]*\n.*?)(?=\n### |\Z)', re.S)
-    m = pat2.search(changelog)
 if m:
-    print(m.group(1).strip())
+    body = m.group(1).strip()
+    head = m.group(0).split("\n")[0]
+    highlight = re.sub(r'^###\s+[\d.\-]+\s*', '', head).strip() or f"v{ver} 版本更新"
 else:
-    print(f"## {ver}\n\n见 CHANGELOG.md")
+    body, highlight = "", f"v{ver} 版本更新"
+notes = (template
+         .replace("{{VERSION}}", ver)
+         .replace("{{DATE}}", datetime.date.today().isoformat())
+         .replace("{{PREV_TAG}}", prev_tag or "上一版本")
+         .replace("{{HIGHLIGHT}}", highlight)
+         .replace("{{BODY}}", body if body else "详见 CHANGELOG.md 对应条目。"))
+print(notes.strip())
 PYEOF
 )
 if [ -n "$RELEASE_NOTES" ] && [ "$RELEASE_NOTES" != "## $TAG_VERSION" ]; then
