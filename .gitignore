@@ -183,3 +183,7 @@ docs/assets/diagrams/*.motion.json
 # ---- 本地调试构建专用(不提交): 共存 Debug 包的覆盖配置与角标图标 ----
 /tauri.debug.conf.json
 /src-tauri/debug-icons/
+
+# macOS Finder 元数据
+.DS_Store
+**/.DS_Store
