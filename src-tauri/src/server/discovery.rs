@@ -11,7 +11,9 @@ use super::*;
 
 // 对方每 3s 宣告一次; 30s 允许短暂丢包/休眠而不把设备从列表直接移除。
 // 前端在线态另有 12s 宽限, 避免 30s TTL 与 3s 轮询之间出现状态抖动。
-pub(crate) const DEVICE_TTL_SECS: f64 = 30.0;
+/// 设备条目 TTL: 在线判活由 PEER_ONLINE_GRACE_SECS(12s) 决定, 本值只决定
+/// "离线后仍显示多久" —— 离线 3 分钟后从附近设备列表移除(用户要求)。
+pub(crate) const DEVICE_TTL_SECS: f64 = 180.0;
 
 #[derive(Clone, Serialize, Debug)]
 pub struct DeviceInfo {
@@ -375,7 +377,8 @@ pub(crate) fn restore_cached_devices() {
                 nickname: e.nickname.clone(),
                 platform: e.platform.clone(),
                 busy: false,
-                last_seen: now - 3600.0,   // 1h 前 = 确定离线
+                // 重启恢复的上次设备: 从启动时刻起算 3 分钟显示窗口, 之后随 TTL 移除
+                last_seen: now,
                 token: String::new(),
                 reachable: None,
                 reach_checked_at: 0.0,
@@ -1370,7 +1373,8 @@ pub(crate) fn device_snapshot(now: f64) -> Vec<DeviceInfo> {
         let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
         // cache-* = 重启恢复的"上次设备"离线占位, last_seen 故意是 1h 前:
         // 不能按 30s TTL 裁剪(否则占位在首个快照即被清, 恢复功能形同虚设)
-        peers.retain(|id, d| id.starts_with("cache-") || now - d.last_seen < DEVICE_TTL_SECS);
+        // 统一 TTL: 离线 3 分钟后不再显示(含重启恢复的占位; 真实宣告会清除同 IP/同名占位)
+        peers.retain(|_, d| now - d.last_seen < DEVICE_TTL_SECS);
         peers.values().cloned().collect()
     };
     list.sort_by(|a, b| b.last_seen.total_cmp(&a.last_seen));

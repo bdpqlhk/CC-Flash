@@ -3649,6 +3649,14 @@ function onChatInput(e) {
 }
 // 多行输入: textarea 随内容长高(最高 160px 后内部滚动), 空内容/发送后回落单行
 let inputGrowRaf = 0;
+/* 输入框清除: 清空草稿并复位高度/焦点(发送按钮随之禁用, 语音按钮独立不受影响) */
+function clearChatInput() {
+  chatInput.value = "";
+  nextTick(() => {
+    autoGrowInput();
+    if (chatInputEl.value) chatInputEl.value.focus();
+  });
+}
 function autoGrowInput() {
   // iOS 每次按键都同步读 scrollHeight/getComputedStyle 会强制重排; 一帧合并一次。
   if (inputGrowRaf) return;
@@ -4311,14 +4319,26 @@ function ctxDiagnose() {
   closeContextMenu();
   openDiagnostics();
 }
+/* 粘贴统一取数: 先读本机系统剪贴板; 为空再取本机服务的共享剪贴板槽。
+   手机微信等设备复制的文本由手机端回传共享槽(手机 App 壳默认开 500ms 检测,
+   浏览器在聊天输入框粘贴即回传) —— 桌面端"粘贴"直接取用, 不依赖桌面剪贴板
+   同步开关是否打开(隐私默认不变: 只有主动点粘贴才读取远端内容)。 */
+async function readPasteText() {
+  const local = await readLocalClipboardText();
+  if (local) return local;
+  try {
+    const d = await loadSharedClip();
+    return (d && typeof d.text === "string" && d.text) || "";
+  } catch (e) { return ""; }
+}
 function ctxPasteInput() {
   closeContextMenu();
   if (view.value !== "transfer") { showToast("请先回到消息发送页", "error"); return; }
   const pin = pinDestination();
-  readLocalClipboardText().then((text) => {
+  readPasteText().then((text) => {
     if (!checkDestination(pin)) return;
     if (text) fillLocalPaste(text, pin);
-    else showToast("剪贴板为空或当前页面无法读取", "error");
+    else showToast("本机与共享剪贴板均为空：手机端复制后请在手机 CC Flash 输入框粘贴一次，或开启手机 App 后台同步", "error", { ms: 5000 });
   });
 }
 function ctxManualSend() { closeContextMenu(); openManualSend(); }
@@ -4713,7 +4733,7 @@ async function pasteWebImages(pin) {
 async function pasteFromClipboard() {
   plusOpen.value = false;
   const pin = pinDestination();
-  const text = await readLocalClipboardText();
+  const text = await readPasteText();   // 本机剪贴板为空时回落共享剪贴板槽(与右键粘贴同源)
   if (!checkDestination(pin)) return;
   if (text) { fillLocalPaste(text, pin); return; }
   if (isDesktop) {
@@ -6023,6 +6043,10 @@ async function refreshStatus() {
               <button class="primary" @click="openManualSend">手动发送</button>
             </div>
             <div class="tx-devices-sub"><span>附近设备</span>
+              <span class="tx-devices-hint" aria-label="设备离线说明"
+                    title="设备离线后仍显示 3 分钟（显示最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="8.2"/><line x1="12" y1="11.5" x2="12" y2="16.5"/></svg>
+              </span>
               <button v-if="peersSorted.length > 1" class="tx-devices-multi" :class="{ on: multiSelectMode }"
                       :title="multiSelectMode ? '取消多选' : '多选附近设备，同时发送'"
                       @click="toggleMultiSelect">{{ multiSelectMode ? "取消" : "多选" }}</button>
@@ -6367,6 +6391,11 @@ async function refreshStatus() {
                           @focus="onInputFocus" @keydown.enter="onChatEnter" @input="onChatInput"></textarea>
                 <!-- 输入框内部最右侧: 语音输入 / 扫码入口（不占输入框外空间） -->
                 <span class="tx-input-tools">
+                  <!-- 有文字时显示清除叉号: 位于语音按钮左侧, 两者独立不影响语音功能 -->
+                  <button v-if="chatInput" type="button" class="tx-inline-btn" title="清除文本" aria-label="清除文本"
+                          @mousedown.prevent @click.stop="clearChatInput">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
                   <button v-if="isDesktop && !mobileShell" type="button" class="tx-inline-btn" :class="{ on: voiceListening }"
                           title="语音输入" aria-label="语音输入" :aria-pressed="voiceListening"
                           @mousedown.prevent @click.stop="toggleVoiceInput">

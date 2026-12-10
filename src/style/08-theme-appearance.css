@@ -515,6 +515,7 @@ html[data-android-browser="1"] .tx-head {
     font-weight: 700;
 }
 .shell.has-mobile-tabs .tx-devices-sub {
+.tx-devices-sub .tx-devices-hint { display: inline-flex; align-items: center; margin-left: 4px; color: var(--text3); cursor: help; }
     padding: 12px 20px 4px;
     font: 11px/1 var(--mono);
     letter-spacing: .08em;

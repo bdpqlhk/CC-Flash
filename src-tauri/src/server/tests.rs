@@ -1012,7 +1012,7 @@
             .clear();
     }
 
-    /// 设备快照: 30s(DEVICE_TTL_SECS) 未更新的条目被剔除; 同 ip:port 只保留最后活跃的一条。
+    /// 设备快照: 超过 DEVICE_TTL_SECS(3 分钟)未更新的条目被剔除; 同 ip:port 只保留最后活跃的一条。
     #[test]
     fn udp_device_snapshot_prunes_and_dedups_endpoint() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1919,7 +1919,7 @@
             "name": "过期迁移测试", "platform": "test", "tok": tok
         });
         assert!(super::ingest_peer_packet_ex(&pkt("aaaa1111"), a).new_device);
-        // 模拟内存条目已过 30s TTL、绑定已过 90s stale(只剩持久化绑定)
+        // 模拟内存条目已过 3 分钟 TTL、绑定已过 90s stale(只剩持久化绑定)
         super::multicast_peers()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1929,7 +1929,7 @@
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(x) = m.get_mut(id) {
-                x.last_seen -= 100.0;
+                x.last_seen -= 1000.0;   // 超过 180s TTL
             }
         }
         // 静默后不同 token 不得接管绑定
