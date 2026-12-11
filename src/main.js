@@ -55,6 +55,13 @@ let lastErrToast = 0;
 function reportRuntimeError(where, err) {
   const msg = String((err && (err.message || err.reason)) || err || "未知错误").replace(/\s+/g, " ").slice(0, 120);
   console.error("[ccflash]", where, err);
+  // 保留最近一次未捕获错误的堆栈: WebView 控制台无法事后读取, 写入 localStorage
+  // 供诊断页/本地排查读取(WKWebView 数据目录下的 LocalStorage 亦可离线查看)。
+  try {
+    localStorage.setItem("wft-last-error", JSON.stringify({
+      where, msg, stack: String((err && err.stack) || "").slice(0, 1600), ts: Date.now(),
+    }));
+  } catch (e) {}
   const now = Date.now();
   if (now - lastErrToast < 3000) return;   // 同一故障风暴只提示一次
   lastErrToast = now;

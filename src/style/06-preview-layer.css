@@ -125,7 +125,7 @@
  * 消息工作台: 周边设备栏 / 目标横条 / 目标提示 / 直发回执 / 设备面板
  * ============================================================ */
 .tx-devices {
-    width: 200px; flex-shrink: 0; border-right: 1px solid var(--card-border);
+    width: 224px; flex-shrink: 0; border-right: 1px solid var(--card-border);   /* 200→224: 昵称/副标题单行不再截断 */
     background: var(--panel); display: flex; flex-direction: column; min-height: 0;
 }
 /* 窄窗/手机: 设备面板以竖屏侧栏展开(宽度收窄), 手机窄屏为整页覆盖 */
@@ -187,16 +187,26 @@
 .tx-device-check.on { background: var(--accent); border-color: var(--accent); color: #0b0e0d; }
 .tx-devices-scan:hover:not(:disabled) { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 40%, var(--card-border)); }
 .tx-devices-scan:disabled { opacity: .45; cursor: default; }
-.tx-devices-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 4px; }
-.tx-device { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border-radius: 9px; border: 1px solid transparent; background: color-mix(in srgb, var(--card) 52%, transparent); color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.tx-devices-list {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 8px;
+    display: flex; flex-direction: column; gap: 6px;
+    /* 设备多时可滚动: 右侧常显下拉条(2026-12-10), 颜色跟随主题文字色 */
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text3) 60%, transparent) transparent;
+}
+.tx-devices-list::-webkit-scrollbar { width: 8px; }
+.tx-devices-list::-webkit-scrollbar-track { background: transparent; }
+.tx-devices-list::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text3) 55%, transparent); border-radius: 4px; }
+.tx-devices-list::-webkit-scrollbar-thumb:hover { background: var(--text3); }
+.tx-device { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--card-border) 80%, transparent); background: color-mix(in srgb, var(--card) 70%, transparent); color: var(--text); text-align: left; cursor: pointer; font: inherit; }
 .tx-device:hover { background: var(--card); border-color: var(--card-border); }
 .tx-device.on { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 35%, var(--card-border)); }
 .tx-device-ava { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center; font-size: 15px; background: var(--card); border: 1px solid var(--card-border); }
-.tx-device-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-/* 设备名单行显示: 侧栏只有 200px, 两行换行会把行高撑开且右侧留白更明显。
-   超长名称用省略号, 完整名称由 title 气泡给出。 */
-.tx-device-info b { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-.tx-device-info small { font-size: 10px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-device-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }   /* 行距 2→4: 上下留白还给文本 */
+/* 设备名单行显示: 侧栏 224px(2026-12-10 由 200 增大, 防昵称/副标题截断),
+   超长名称仍用省略号, 完整名称由 title 气泡给出。 */
+.tx-device-info b { font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.tx-device-info small { font-size: 10px; line-height: 1.5; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-device.busy .tx-device-info small { color: var(--warning); }
 .tx-device-fav { flex-shrink: 0; width: 24px; height: 24px; display: grid; place-items: center; color: var(--text3); font-size: 12px; border-radius: 6px; }
 .tx-device-fav.on { color: var(--warning); }
@@ -276,7 +286,7 @@
 .tx-radar-dot.busy { background: var(--warning); }
 .tx-radar-dot.away { background: var(--text3); }
 .tx-radar-dot.on, .tx-radar-dot:hover { transform: translate(-50%, -50%) scale(1.35); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
-.tx-devices-sub { display: flex; align-items: center; gap: 6px; padding: 10px 11px 5px; font-size: 10.5px; letter-spacing: .05em; color: var(--text2); font-weight: 700; text-transform: uppercase; }
+.tx-devices-sub { display: flex; align-items: center; gap: 4px; padding: 10px 11px 5px; font-size: 10.5px; letter-spacing: .05em; color: var(--text2); font-weight: 700; text-transform: uppercase; }
 .tx-devices-sub em { font-style: normal; display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--card); color: var(--text2); font-size: 10px; letter-spacing: 0; }
 .tx-device-ava { position: relative; }
 .tx-device-dot { position: absolute; right: -3px; bottom: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--text3); border: 2px solid var(--panel); }
@@ -416,7 +426,9 @@
    不挤压 + / 输入框 / 发送按钮的布局。 */
 .tx-composer { position: relative; }
 .tx-char-count {
-    position: absolute; right: 16px; top: -19px; z-index: 2;
+    /* right 120px: 上方目标条右侧是「切回本机共享」按钮(约 12~100px 区域),
+       计数器(top:-19px 顶在该行基线上)原先 right:16 正好压住按钮文案 */
+    position: absolute; right: 120px; top: -19px; z-index: 2;
     font-size: 11px; line-height: 1; font-family: "SF Mono", Menlo, Consolas, monospace;
     color: var(--text3); background: var(--panel); padding: 3px 7px; border-radius: 8px;
     border: 1px solid var(--card-border); pointer-events: none; white-space: nowrap;

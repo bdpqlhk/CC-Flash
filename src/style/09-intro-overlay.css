@@ -474,17 +474,21 @@
 
 /* 设备页: 每台设备都露出历史入口; 雷达收小, 把高度留给设备列表 */
 .shell.has-mobile-tabs .tx-device-actions {
-    flex-direction: row;
+    /* 手机设备页: 收藏/历史改上下排列(2026-12-10 用户要求), 横向占位收窄,
+       名称/状态行不再被右侧并排按钮挤压; 仅布局变化, 点击逻辑不变。 */
+    flex-direction: column;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
+    align-self: stretch;
     width: auto;
-    gap: 0;
+    gap: 2px;
+    padding: 2px 0;
 }
 .shell.has-mobile-tabs .tx-device-fav,
 .shell.has-mobile-tabs .tx-device-history {
     display: grid;
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
 }
 .shell.has-mobile-tabs .tx-radar-wrap { padding: 6px 0 0; }
 .shell.has-mobile-tabs .tx-radar,

@@ -690,7 +690,7 @@ function toggleMultiSelect() {
 }
 /* ---------- 传输历史/直发回执: composable useTransferHistory 集中管理 ---------- */
 const { historyOpen, directReceipts, pendingPeerOutcomes, mySenderId, transferHistory, historyQuery, historyPeer, filteredHistory, openPeerHistory, clearTransferHistory, recordTransfer,
-  directReceiptSeq, directSending } = useTransferHistory({ diagTick, tauriInvoke, isDesktop, appConfirm, showToast, clampChars });
+  nextDirectReceiptSeq, directSending } = useTransferHistory({ diagTick, tauriInvoke, isDesktop, appConfirm, showToast, clampChars });
 const canTargetDevices = computed(() => (isDesktop || PREVIEW_MOBILE) && !isQrPetWindow);
 const DEVICE_RAIL_KEY = "wft-device-rail-collapsed";
 const deviceRailCollapsed = ref((() => {
@@ -731,8 +731,8 @@ function selectSendTarget(p) {
 }
 function clearSendTarget() { setSendTargets([]); }
 function addReceipt(text, ok = true) {
-  directReceipts.value.push({ id: ++directReceiptSeq, ts: Date.now() / 1000, text, ok });
-  if (directReceipts.value.length > 40) directReceipts.value.splice(0, directReceipts.value.length - 40);
+  const next = directReceipts.value.concat([{ id: nextDirectReceiptSeq(), ts: Date.now() / 1000, text, ok }]);
+  directReceipts.value = next.length > 40 ? next.slice(-40) : next;
   atBottom.value = true;
   jumpCount.value = 0;
   nextTick(scrollChats);
@@ -3037,7 +3037,7 @@ async function acquireDrop(data, pin) {
   } finally { collecting.value = false; }
 }
 /* 上传名: 文件夹拖入/选择时为相对路径(如 目录/子目录/文件名), 普通文件为原名 */
-function uploadRelName(file) { return file.webkitRelativePath || file.name; }
+function uploadRelName(file) { return file.__ccRelPath || file.webkitRelativePath || file.name; }
 /* ---------- 屏幕常亮/唤醒锁: composable useWakeLock 集中管理 ---------- */
 const { updateWakeLock, disposeKeepAlive } = useWakeLock({ uploads, diagTick });
 /* 时间线卡片上限: 成功/失败/取消都走同一裁剪, 否则"一次选几百个文件且全部
@@ -3715,6 +3715,9 @@ function peerRssi(p) {
   const st = peerState(p);
   return st === "online" ? 4 : st === "busy" ? 2 : 1;
 }
+function showDevicesOfflineHint() {
+  showToast("设备离线后仍显示 3 分钟（最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿", "success", { ms: 5000 });
+}
 function peerState(p) {
   if (!p) return "away";
   if (p.busy) return "busy";
@@ -4119,7 +4122,7 @@ async function directSendFiles(p, files, opts = {}) {
         firstError = firstError || "目标已切换";
         break;
       }
-      const rel = f.webkitRelativePath || f.name;
+      const rel = f.__ccRelPath || f.webkitRelativePath || f.name;
       let uploadId, fileAttempted = false;
       try {
         uploadId = stableUploadId(f);
@@ -4155,7 +4158,7 @@ async function directSendFiles(p, files, opts = {}) {
           if (fileAttempted) {
             uncertainIndex = i;
             pendingPeerOutcomes.value.push({
-              id: ++directReceiptSeq, ts: Date.now() / 1000,
+              id: nextDirectReceiptSeq(), ts: Date.now() / 1000,
               peer: { id: p.id, ip: p.ip, port: p.port, nickname: p.nickname },
               uploadId, bytes: f.size, name: rel, checking: false, message: "发送已取消，接收结果待确认",
             });
@@ -4382,6 +4385,8 @@ function peerStatusText(p) {
   // 验收规范: 时间显示具体"月日时分", 不用"xx 分钟前"等相对时间
   const ts = Number(p.last_seen) || 0;
   if (!ts) return "离线";
+  // 用户要求恢复「最后活跃」前缀; 侧栏已加宽到 224px + 状态行不再留 50px 按钮让位,
+  // "最后活跃 12-10 14:31" 可单行完整显示, 极窄屏由 title 兜底。
   return `最后活跃 ${fmtTime(ts)}`;
 }
 /* 用"实际监听状态"而不是偏好开关判断: 打开开关但没重启服务时 lanActive 仍为 false,
@@ -6043,10 +6048,11 @@ async function refreshStatus() {
               <button class="primary" @click="openManualSend">手动发送</button>
             </div>
             <div class="tx-devices-sub"><span>附近设备</span>
-              <span class="tx-devices-hint" aria-label="设备离线说明"
-                    title="设备离线后仍显示 3 分钟（显示最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="8.2"/><line x1="12" y1="11.5" x2="12" y2="16.5"/></svg>
-              </span>
+              <button type="button" class="tx-devices-hint" aria-label="设备离线说明"
+                      title="设备离线后仍显示 3 分钟（显示最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿"
+                      @click.stop="showDevicesOfflineHint">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.7"/><circle cx="12" cy="8" r=".9" fill="currentColor" stroke="none"/><path d="M12 11.2v5.6"/></svg>
+              </button>
               <button v-if="peersSorted.length > 1" class="tx-devices-multi" :class="{ on: multiSelectMode }"
                       :title="multiSelectMode ? '取消多选' : '多选附近设备，同时发送'"
                       @click="toggleMultiSelect">{{ multiSelectMode ? "取消" : "多选" }}</button>
@@ -6060,14 +6066,14 @@ async function refreshStatus() {
                         :aria-pressed="multiSelectMode ? isPeerSelected(p) : undefined" @click="pickPeer(p)">
                   <template v-if="mobileTabbed">
                     <span class="m-dev-st" :class="peerState(p)"></span>
-                    <span class="m-dev-nm"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }} · {{ p.ip }}</small></span>
+                    <span class="m-dev-nm"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small :title="peerStatusText(p)">{{ peerStatusText(p) }} · {{ p.ip }}</small></span>
                     <span class="m-rssi" aria-hidden="true">
                       <i :class="{ on: peerRssi(p) >= 1 }" style="height:4px"></i><i :class="{ on: peerRssi(p) >= 2 }" style="height:7px"></i><i :class="{ on: peerRssi(p) >= 3 }" style="height:9px"></i><i :class="{ on: peerRssi(p) >= 4 }" style="height:12px"></i>
                     </span>
                   </template>
                   <template v-else>
                     <span class="tx-device-ava"><svg v-if="peerPlatformKind(p) === 'phone'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 5h3"/><circle cx="12" cy="18.2" r=".8" fill="currentColor" stroke="none"/></svg><svg v-else-if="peerPlatformKind(p) === 'laptop'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg><svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8"/><path d="M12 16.5v4"/></svg><i class="tx-device-dot" :class="peerState(p)"></i></span>
-                    <span class="tx-device-info"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small>{{ peerStatusText(p) }}</small></span>
+                    <span class="tx-device-info"><b :title="p.nickname || '未命名设备'">{{ p.nickname || "未命名设备" }}</b><small :title="peerStatusText(p)">{{ peerStatusText(p) }}</small></span>
                   </template>
                   <span v-if="multiSelectMode" class="tx-device-check" :class="{ on: isPeerSelected(p) }" aria-hidden="true">
                     <svg v-if="isPeerSelected(p)" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>

@@ -1,0 +1,40 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-11 v1.3.2.6 直发回执崩溃修复与设备卡布局批</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-11 v1.3.2.6 直发回执崩溃修复与设备卡布局批</h1>
+<div class="meta">范围：v1.3.2.5 之后到 v1.3.2.6 的全部改动——直发回执崩溃根治、设备卡六端布局重排、说明图标与文案、手动发送键盘适配、Debug 包数据隔离。应用版本 1.3.2，本批随 tag v1.3.2.6 发布（未签名正式版）。</div>
+<div class="callout"><b>结论</b>直发文件/文字后必现的「界面遇到一个问题：Attempted to assign to readonly property」已定位到具体语句并根治（<code>const</code> 解构后自增），文件实际一直送达、崩溃只发生在写回执；设备卡布局在宽屏侧栏、窄窗整页、手机 Tab 三种形态统一为「收藏上/历史下」，并完成卡片密度、滚动条、分界、说明图标的整轮打磨。门禁：<code>cargo test</code> 104 过 / 1 忽略、<code>node --test</code> 88（前端）+ 15（scripts）、Debug 包回归 13/13。</div>
+
+<h2>一、直发回执崩溃（P1，根因定位）</h2>
+<p>现象：桌面端给手机直发文件后弹「界面遇到一个问题，已跳过该操作：Attempted to assign to readonly property」，界面提示 0/1 未完成，但文件已落盘在对方。两轮采集堆栈（WebView <code>localStorage["wft-last-error"]</code>）把异常定位到 <code>addReceipt()</code> 的首个表达式；进一步在真实 WKWebView 中验证：<code>const s = 0; ++s</code> 抛出的正是这句文案（JSC 对 const 重赋值的错误信息）。</p>
+<table>
+<tr><th>环节</th><th>证据</th></tr>
+<tr><td>堆栈</td><td><code>pt@index-*.js:1:133669</code> → <code>directSendFiles</code> 末尾 <code>addReceipt('已向…发送 N 个文件')</code></td></tr>
+<tr><td>运行时状态</td><td>诊断记录 <code>stage=concat</code>、<code>refFrozen=false / valFrozen=false</code>——ref 与数组均未冻结，排除「只读数组」假设</td></tr>
+<tr><td>WKWebView 实验</td><td><code>const</code> 自增 → <code>Attempted to assign to readonly property.</code>（逐字一致）</td></tr>
+<tr><td>源码</td><td><code>const { …, directReceiptSeq } = useTransferHistory(...)</code> 把计数器解构成 const，随后 <code>++directReceiptSeq</code></td></tr>
+</table>
+<p>修复：composable 改为导出自增函数 <code>nextDirectReceiptSeq()</code>（唯一写入口），App.vue 两处自增全部替换；新增 <code>src/receipt-seq.test.js</code> 回归测试，锁死「计数器不得以常量形式暴露」。</p>
+
+<h2>二、设备卡布局（宽屏侧栏 / 窄窗整页 / 手机 Tab 统一）</h2>
+<ul>
+<li>收藏（上）/传输历史（下）纵向排列；动作列撑满卡片高度并与两行文本对齐，横向只占一列按钮宽。</li>
+<li>卡片密度：上下内边距 5→4px、行高 1.35→1.5、行距 2→4px、桌面动作按钮 24→20px；名称上方与「最后活跃」下方不再出现空白带。</li>
+<li>宽屏侧栏 200→224px；列表间距 6px、卡片描边（<code>--card-border</code> 80%）与底色（70%）强化、右侧常显 8px 细滚动条。</li>
+<li>手机设备页：列表左右留白 12→8px，卡片直接吃满可视宽度；动作按钮 24px。</li>
+<li>状态行恢复「最后活跃 12-10 20:30」口径（加宽后单行完整，极窄屏 title 兜底）。</li>
+</ul>
+
+<h2>三、说明图标（ⓘ）</h2>
+<p>改为细线圆环 + 小写 i（13px / 1.5 描边），点击弹出 5 秒说明（离线 3 分钟隐藏、收藏常驻地址簿），悬停仅提亮、光标为箭头。期间发现并修复一个长期问题：重置按钮样式的规则被写在 <code>.shell.has-mobile-tabs .tx-devices-sub</code> 的声明区里（CSS 嵌套），编译成重复选择器而从不命中，按钮一直沿用 WebKit 默认灰底/凸起边框；计算样式从 <code>rgb(192,192,192)</code> 修正为 <code>rgba(0,0,0,0)</code>。图标与文字间距由约 12px 收紧到约 5px。</p>
+
+<h2>四、其余修复</h2>
+<ul>
+<li>手动发送面板：遮罩层与面板高度改跟随 <code>--app-vh / --app-vv-top</code>（visualViewport），手机键盘弹出时整块上移；≤560px 的 <code>92vh</code> 改为可视高度，输入框与发送按钮不再被遮挡。</li>
+<li>字数计数器右移 120px，避开目标条的「切回本机共享」按钮。</li>
+<li>Debug 验证包改用独立数据目录 <code>com.ccflash.app.debug</code>：此前与正式包共用 <code>discovery-id</code>，两实例并存时对端看到同一 id 两个端口，发送预检（按 id 精确单条匹配）判「目标已更改」；正式包行为与体积不变。</li>
+<li>拖拽目录兜底：WKWebView 对 File 重定义 <code>webkitRelativePath</code> 失败时退回 <code>__ccRelPath</code>，整批拖入不再中断（新增单测）。</li>
+<li>发版链路：<code>scripts/release.sh</code> 在打 tag 前同步 README/docs/介绍页/官网的版本串，并在残留上一版本时阻断发版。</li>
+</ul>
+
+<div class="small">CC Flash · v1.3.2.6 · 2026-12-11</div>
+</body></html>

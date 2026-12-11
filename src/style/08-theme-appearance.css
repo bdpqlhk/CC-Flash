@@ -288,32 +288,34 @@ body.pet-bg-clear {
 .tx-device {
     align-items: center;
     gap: 7px;                 /* 把省下的横向空间留给设备名 */
-    padding: 5px 6px 5px 8px;
+    /* 上下留白收窄到 4px, 省出的高度给文本行距, 名称/状态不再贴边 */
+    padding: 4px 6px 4px 8px;
 }
-/* 桌面设备栏: 名称占满整行, 收藏/历史两个次要动作放到状态行右侧,
-   既避免名称换行, 也消掉右侧竖排按钮撑出的行内空白。 */
-.shell:not(.has-mobile-tabs) .tx-device { position: relative; }
+/* 桌面设备栏: 收藏/历史两个次要动作上下排列(2026-12-10 用户要求, 全端统一),
+   右侧只占一列按钮宽, 名称/状态行不再被并排图标挤压。 */
+/* 桌面动作按钮 20px: 两枚纵排 42px 与两行文本(≈40px)等高,
+   卡片高度由内容决定, 名称上方/状态下方不再出现空白带。 */
+.shell:not(.has-mobile-tabs) .tx-device-fav,
+.shell:not(.has-mobile-tabs) .tx-device-history { width: 20px; height: 20px; }
 .shell:not(.has-mobile-tabs) .tx-device-actions {
-    position: absolute;
-    right: 5px;
-    bottom: 2px;
-    width: auto;
-    height: 24px;
-    flex-direction: row;
-    justify-content: flex-end;
+    /* 收藏/历史上下排列, 并让右侧一列撑满卡片高度、两端对齐:
+       星标落在昵称行、历史落在状态下行, 卡片上下不再留空白。 */
+    flex-direction: column;
+    justify-content: center;
     align-items: center;
+    align-self: stretch;
+    width: auto;
+    height: auto;
     gap: 2px;
+    padding: 0;
+    flex-shrink: 0;
 }
-.shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 50px; }
 /* 多选态: 右侧让给勾选框, 收藏/历史隐藏, 避免勾选框与图标重叠 */
 .tx-device.multi .tx-device-actions { display: none; }
-.shell:not(.has-mobile-tabs) .tx-device.multi .tx-device-info small { padding-right: 0; }
 .tx-device.multi .tx-device-check { margin-left: 2px; }
 /* 触屏桌面: 动作按钮热区被统一抬到 28px, 行高留足, 让动作落在状态行而不是名称行。 */
 @media (pointer: coarse) {
-    .shell:not(.has-mobile-tabs) .tx-device { min-height: 62px; }
-    .shell:not(.has-mobile-tabs) .tx-device-actions { height: 28px; bottom: 3px; }
-    .shell:not(.has-mobile-tabs) .tx-device-info small { padding-right: 58px; }
+    .shell:not(.has-mobile-tabs) .tx-device { min-height: 60px; }
 }
 .tx-device-pick {
     flex: 1;
@@ -515,14 +517,24 @@ html[data-android-browser="1"] .tx-head {
     font-weight: 700;
 }
 .shell.has-mobile-tabs .tx-devices-sub {
-.tx-devices-sub .tx-devices-hint { display: inline-flex; align-items: center; margin-left: 4px; color: var(--text3); cursor: help; }
     padding: 12px 20px 4px;
     font: 11px/1 var(--mono);
     letter-spacing: .08em;
     color: var(--text3);
 }
+/* 根因修复: 该规则此前被写在上面 .tx-devices-sub 块的声明区里(CSS 嵌套语法),
+   编译成 .shell.has-mobile-tabs .tx-devices-sub .tx-devices-sub .tx-devices-hint,
+   从不命中 —— 说明按钮一直沿用 UA 默认的灰色底/凸起边框。必须放在顶层。 */
+.tx-devices-sub .tx-devices-hint {
+    display: inline-flex; align-self: center; align-items: center; justify-content: center;
+    margin-left: 0; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; appearance: none; -webkit-appearance: none;
+    color: var(--text3); cursor: default; line-height: 0;
+    transition: color .15s;
+}
+.tx-devices-sub .tx-devices-hint:hover { color: var(--text); }
 .shell.has-mobile-tabs .tx-devices-sub .tx-devices-multi { margin-left: auto; height: 30px; border-radius: 3px; font-size: 11px; }
-.shell.has-mobile-tabs .tx-devices-list { padding: 0 20px 12px; gap: 0; }
+.shell.has-mobile-tabs .tx-devices-list { padding: 0 8px 12px; gap: 0; }   /* 12→8: 卡片直接吃满可视宽度, 右侧不再留空带 */
 .shell.has-mobile-tabs .tx-device {
     width: 100%;
     padding: 0;
@@ -540,7 +552,7 @@ html[data-android-browser="1"] .tx-head {
     background: color-mix(in srgb, var(--accent) 8%, transparent);
     border-top-color: color-mix(in srgb, var(--accent) 35%, var(--card-border));
 }
-.shell.has-mobile-tabs .tx-device-pick { padding: 10px 0; gap: 8px; }
+.shell.has-mobile-tabs .tx-device-pick { padding: 6px 0; gap: 8px; }
 .shell.has-mobile-tabs .m-dev-st { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex-shrink: 0; }
 .shell.has-mobile-tabs .m-dev-st.online { background: var(--accent); }
 .shell.has-mobile-tabs .m-dev-st.busy { background: var(--warning); }

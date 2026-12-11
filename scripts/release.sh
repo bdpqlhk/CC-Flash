@@ -161,7 +161,22 @@ cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 >/dev/nul
 echo "Cargo.toml → $(grep -m1 '^version' src-tauri/Cargo.toml)"
 echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 
-# ---------- 1.5) 文档版本同步(check-docs 门禁要求 docs/README.md 含最新 tag) ----------
+# ---------- 1.5) 文档全量版本同步 + 滞后阻断 ----------
+# 打 tag 时自动执行用户要求的文档同步: README/docs 全部文件/介绍页的版本串、官网
+# 版本与下载链接、发布日期。内容级更新(新功能描述/行为口径)无法脚本化, 由末尾的
+# 残留检查阻断: 文档里仍有上一版本串时拒绝发版, 强制先人工同步。
+PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -1)"
+DOC_FILES="$(ls README.md README.en.md docs/*.md docs/site/*.html docs/guides/*.html docs/spec/*.html src/Intro.vue 2>/dev/null || true)"
+if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
+  OLD_TAG="$PREV_TAG"
+  OLD_APP="${PREV_TAG#v}"
+  for f in $DOC_FILES; do
+    perl -pi -e "s/\Q${OLD_TAG}\E/v${TAG_VERSION}/g; s/\Q${OLD_APP}\E/${TAG_VERSION}/g" "$f" 2>/dev/null || true
+  done
+  echo "文档版本串: $OLD_TAG/$OLD_APP → v$TAG_VERSION/$TAG_VERSION($(echo "$DOC_FILES" | wc -l | tr -d ' ') 个文件)"
+fi
+
+# ---------- 1.5.1) 文档版本同步(check-docs 门禁要求 docs/README.md 含最新 tag) ----------
 # docs/README.md: 头部版本号 → 最新 tag(否则 check-docs.sh 门禁拒绝)
 perl -pi -e "s/最近发布 tag v[0-9.]+/最近发布 tag v${TAG_VERSION}/" docs/README.md
 # 官网页面: 版本展示 + 下载链接 tag 路径 → 最新 tag
@@ -179,6 +194,20 @@ perl -pi -e "s/CC-Flash_[0-9.]+_(aarch64\.dmg|x64\.dmg|x64-setup\.exe)/CC-Flash_
 perl -pi -e "s/CC-Flash-v[0-9.]+-android-arm64-v8a\.apk/CC-Flash-v${TAG_VERSION}-android-arm64-v8a.apk/g" README.md 2>/dev/null || true
 # README 下载量徽章: per-asset 统计路径随 tag 同步(total 徽章无版本段, 不受影响)
 perl -pi -e "s{github/downloads/bdpqlhk/CC-Flash/v[0-9.]+/}{github/downloads/bdpqlhk/CC-Flash/v${TAG_VERSION}/}g" README.md 2>/dev/null || true
+# 发版门禁: 上一版本串在文档中必须清零(内容级更新需人工, 不许带旧版本发出去)
+if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
+  LEFT=""
+  for f in $DOC_FILES; do
+    if grep -qF "$OLD_APP" "$f" 2>/dev/null || grep -qF "$OLD_TAG" "$f" 2>/dev/null; then
+      LEFT="$LEFT $f"
+    fi
+  done
+  if [ -n "$LEFT" ]; then
+    echo "✘ 以下文档仍残留上一版本 $PREV_TAG(内容级更新需人工完成后重跑):" >&2
+    printf '  %s\n' $LEFT >&2
+    exit 1
+  fi
+fi
 git add docs/README.md docs/site/官网页面.html README.md
 echo "docs/README.md → $(grep -m1 '最近发布 tag' docs/README.md)"
 echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"

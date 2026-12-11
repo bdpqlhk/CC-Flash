@@ -44,10 +44,10 @@
 
 | 平台 | 文件 | 下载量 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.5_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
-| **macOS (Intel)** | `CC-Flash_1.3.2.5_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
-| **Windows** | `CC-Flash_1.3.2.5_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash_1.3.2.5_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
-| **Android** | `CC-Flash-v1.3.2.5-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.5/CC-Flash-v1.3.2.5-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
+| **macOS (Apple Silicon)** | `CC-Flash_1.3.2.6_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.6/CC-Flash_1.3.2.6_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_1.3.2.6_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.6/CC-Flash_1.3.2.6_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
+| **Windows** | `CC-Flash_1.3.2.6_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.6/CC-Flash_1.3.2.6_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.2.6-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.2.6/CC-Flash-v1.3.2.6-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 

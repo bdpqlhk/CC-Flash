@@ -409,7 +409,10 @@ body:has(.shell.has-mobile-tabs):has(.tx-devices.is-inline) .toast-container {
 .send-dialog-overlay {
     /* 必须低于 .dialog-overlay(1008)/toast(1010): 401 配对码弹框和失败提示
        要能盖在发送面板之上, 否则用户看不到、也无法输入对方配对码。 */
-    position: fixed; inset: 0; z-index: 1006;
+    /* 跟随 visualViewport(2026-12-10): 手机键盘弹出时不覆盖布局视口而是悬浮在上层,
+       inset:0 会让面板底部输入区躲在键盘后面 —— 改为钉住可视区顶部与高度。 */
+    position: fixed; left: 0; right: 0; top: var(--app-vv-top, 0px); height: var(--app-vh, 100dvh);
+    z-index: 1006;
     background: rgba(2, 8, 5, .72);
     backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     display: flex; align-items: center; justify-content: center;
@@ -424,7 +427,8 @@ body:has(.shell.has-mobile-tabs):has(.tx-devices.is-inline) .toast-container {
     --sd-faint: #5f7a6c;
     --sd-accent: #4ade9a;
     width: min(560px, calc(100vw - 28px));
-    max-height: min(88vh, 660px);
+    /* 键盘展开时可视高度收缩(--app-vh), 面板整体留在可视区内而不是被盖住 */
+    max-height: min(calc(var(--app-vh, 100dvh) - 24px), 660px);
     background: var(--sd-bg);
     color: var(--sd-ink);
     border: 1px solid var(--sd-line);
@@ -529,7 +533,9 @@ body:has(.shell.has-mobile-tabs):has(.tx-devices.is-inline) .toast-container {
 }
 @media (max-width: 560px) {
     .send-dialog-overlay { padding: 10px; align-items: flex-end; }
-    .send-dialog { width: 100%; max-height: 92vh; border-radius: 16px 16px 12px 12px; }
+    /* 92vh 是布局视口: 键盘弹出时不收缩, 会把面板底部顶到键盘后面。
+       跟随 --app-vh(visualViewport), 与 ≤760 的 overlay 收缩保持同一口径。 */
+    .send-dialog { width: 100%; max-height: calc(var(--app-vh, 100dvh) - 20px); border-radius: 16px 16px 12px 12px; }
     .send-dialog-head { padding: 16px 16px 10px; }
     .send-dialog-title { display: block; }
     .send-dialog-title p { margin-top: 3px; }

@@ -129,7 +129,11 @@ export function useTransferHistory({
     }, ...transferHistory.value].slice(0, 120);
     saveTransferHistory();
   }
+  // 回执/在途结果的自增序号: 只经函数暴露 —— 之前把数值解构出去后,
+  // 调用方用 const 绑定 ++ 会抛 "Attempted to assign to readonly property."
+  // (WKWebView 即"界面遇到一个问题"), 直发回执必现。
   let directReceiptSeq = 0;
+  const nextDirectReceiptSeq = () => ++directReceiptSeq;
   const directSending = ref(false);
   // 卸载(HMR/重挂载)时把 300ms 合并窗口里待写的 Rust 副本立即刷出:
   // 只清定时器会让"清空历史"后重挂载读回旧文件(localStorage 已空, Rust 仍是旧列表)。
@@ -151,6 +155,6 @@ export function useTransferHistory({
   return {
     historyOpen, directReceipts, pendingPeerOutcomes, mySenderId,
     transferHistory, saveTransferHistory, historyQuery, historyPeer, filteredHistory,
-    openPeerHistory, clearTransferHistory, recordTransfer, directReceiptSeq, directSending,
+    openPeerHistory, clearTransferHistory, recordTransfer, nextDirectReceiptSeq, directSending,
   };
 }

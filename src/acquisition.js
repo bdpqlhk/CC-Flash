@@ -19,7 +19,13 @@ export async function collectDroppedFiles(dt) {
     if (entry.isFile) {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
       if (!file) throw new Error("文件无法读取");
-      if (prefix) Object.defineProperty(file, "webkitRelativePath", { value: path });
+      if (prefix) {
+        // WKWebView 对 File 实例重定义 webkitRelativePath 会抛
+        // "Attempted to assign to readonly property"(整次拖入直接失败):
+        // 失败时退回扩展属性, 由 uploadRelName() 统一读取。
+        try { Object.defineProperty(file, "webkitRelativePath", { value: path }); }
+        catch (_) { try { file.__ccRelPath = path; } catch (e2) { /* 只读宿主对象: 丢弃目录前缀 */ } }
+      }
       if (out.length >= 2000) throw new Error("单批最多 2000 个文件，请分批拖入");
       out.push(file);
     } else if (entry.isDirectory) {

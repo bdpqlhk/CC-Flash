@@ -35,6 +35,15 @@ test("an unreadable late page or child rejects the whole drop", async () => {
   await assert.rejects(collectDroppedFiles({ items: [item(file("ok")), { kind: "file", getAsFile: () => null }] }));
 });
 
+test("read-only File(WebKit) falls back to __ccRelPath instead of failing the drop", async () => {
+  const locked = { name: "leaf" };
+  Object.defineProperty(locked, "webkitRelativePath", { value: "", configurable: false });
+  const root = dir("root", [{ isFile: true, name: "leaf", file: resolve => resolve(locked) }]);
+  const [f] = await collectDroppedFiles({ items: [{ kind: "file", webkitGetAsEntry: () => root }] });
+  assert.equal(f.__ccRelPath, "root/leaf");
+  assert.equal(f.__ccRelPath || f.webkitRelativePath || f.name, "root/leaf");
+});
+
 test("a ninth path segment rejects the batch; eight are supported", async () => {
   let entry = file("leaf");
   for (let i = 0; i < 7; i++) entry = dir("d", [entry]);

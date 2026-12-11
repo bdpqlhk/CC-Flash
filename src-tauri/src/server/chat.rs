@@ -523,15 +523,19 @@ pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
     if let Some(d) = crate::server::ws::platform_default_dir() {
         return Some(d.to_path_buf());
     }
+    // debug 构建(本地验证包)必须与正式包使用不同数据目录: 否则两者共用
+    // discovery-id, 同时运行会让对端把同一 id 看到两个端口, 发送预检
+    // (discoveredPeer 按 id 精确单条匹配)直接判"目标已更改", 且地址簿/收藏互相污染。
+    let dir_name = if cfg!(debug_assertions) { "com.ccflash.app.debug" } else { "com.ccflash.app" };
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").ok()?;
-        Some(Path::new(&home).join("Library/Application Support/com.ccflash.app"))
+        Some(Path::new(&home).join("Library/Application Support").join(dir_name))
     }
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var("APPDATA").ok()?;
-        Some(Path::new(&base).join("com.ccflash.app"))
+        Some(Path::new(&base).join(dir_name))
     }
     #[cfg(target_os = "linux")]
     {
@@ -539,7 +543,7 @@ pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
             .ok()
             .map(PathBuf::from)
             .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".config")))?;
-        Some(base.join("com.ccflash.app"))
+        Some(base.join(dir_name))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
