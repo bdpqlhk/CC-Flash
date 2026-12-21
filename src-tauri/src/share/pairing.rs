@@ -1040,7 +1040,9 @@ fn macos_friendly_name() -> Option<String> {
     None
 }
 
-/// gethostname: 系统调用拿主机名, "hank-li.local" → "hank-li"(去本地域后缀)
+/// gethostname: 系统调用拿主机名, "hank-li.local" → "hank-li"(去本地域后缀)。
+/// 仅 unix(libc 单播平台门控); windows 走系统 API 的路径在后续批次。
+#[cfg(unix)]
 fn gethostname_short() -> Option<String> {
     let mut buf = [0u8; 256];
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
@@ -1066,6 +1068,7 @@ pub(crate) fn local_device_name() -> String {
             return name;
         }
     }
+    #[cfg(unix)]
     if let Some(name) = gethostname_short() {
         let name = sanitize_text(&name, 64);
         if !name.is_empty() {

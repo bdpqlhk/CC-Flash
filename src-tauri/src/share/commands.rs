@@ -27,7 +27,7 @@ fn desktop_only() -> Result<(), Value> {
     }))
 }
 
-#[cfg(not(feature = "share-desktop"))]
+#[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
 fn unavailable() -> Value {
     json!({
         "ok": false,
@@ -68,7 +68,7 @@ pub async fn share_create_cmd(
             }),
         }
     }
-    #[cfg(not(feature = "share-desktop"))]
+    #[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
     {
         let _ = (source, permission, label, source_target, quality);
         unavailable()
@@ -298,7 +298,7 @@ pub fn share_status_cmd(window: tauri::WebviewWindow) -> Value {
             "session": session
         })
     }
-    #[cfg(not(feature = "share-desktop"))]
+    #[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
     {
         unavailable()
     }
@@ -343,7 +343,7 @@ pub fn share_approve_cmd(
             }),
         }
     }
-    #[cfg(not(feature = "share-desktop"))]
+    #[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
     {
         let _ = (session_id, request_id, decision);
         unavailable()
@@ -389,7 +389,7 @@ pub fn share_control_cmd(
             }),
         }
     }
-    #[cfg(not(feature = "share-desktop"))]
+    #[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
     {
         let _ = (session_id, action);
         unavailable()
@@ -419,7 +419,7 @@ pub fn share_diagnostics_cmd(window: tauri::WebviewWindow, session_id: Option<St
         }
         value
     }
-    #[cfg(not(feature = "share-desktop"))]
+    #[cfg(not(all(feature = "share-desktop", not(target_os = "android"))))]
     {
         let _ = session_id;
         unavailable()
