@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
 use super::device_identity::{
     control_code_from_public_key, is_unsafe_display_char, valid_control_code, valid_device_id,
     DeviceIdentityError,

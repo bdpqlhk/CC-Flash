@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
 use super::model::{PublicSnapshot, SHARE_PROTOCOL_VERSION};
 use super::supervisor::{supervisor, ShareError};
 use super::webrtc_signaling::{parse_browser_signal, BrowserSignal};

@@ -3,6 +3,7 @@
 //! This module implements the high-privilege control plane only. Capture,
 //! encoding, WebRTC and platform input injection remain behind the worker
 //! boundary and report as unavailable until a real worker is attached.
+#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
 
 #[cfg(all(
     feature = "share-device-id",
