@@ -638,16 +638,12 @@ impl Session {
             && self.worker_capabilities.encode
             && self.worker_capabilities.webrtc;
         #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-        let trust = super::trust::control_trust();
-        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-        let trust_allowed = trust.allowed;
-        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-        let trust_reason = trust.reason.as_str();
+        let (trust_allowed_ref, trust_reason) = {
+            let trust = super::trust::control_trust();
+            (trust.allowed, trust.reason.as_str())
+        };
         #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
-        let trust_allowed = false;
-        #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
-        let trust_reason = "";
-        let trust_allowed_ref = trust_allowed;
+        let (trust_allowed_ref, trust_reason) = (false, "");
         let capability_reason = if !trust_allowed_ref {
             trust_reason
         } else if self.state == ShareState::Reconnecting {
