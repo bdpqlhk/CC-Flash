@@ -6,17 +6,26 @@ const APP_MODULES = [
     title: "消息发送", order: 10,
     aliases: ["files", "chat", "discover"],
   }),
+  defineModule("remote", {
+    title: "远程设备", order: 15,
+    available: ({ isRealDesktop, previewRemote }) => isRealDesktop === true || previewRemote === true,
+  }),
+  defineModule("mirror", {
+    title: "手机投屏", order: 17,
+    aliases: ["phone", "phone-mirror", "cast"],
+    available: ({ isRealDesktop, previewMirror }) => isRealDesktop === true || previewMirror === true,
+  }),
   defineModule("service", {
     title: "服务中心", order: 20,
-    available: ({ isDesktop, previewMobile }) => isDesktop || previewMobile,
+    available: ({ isDesktop, previewMobile }) => isDesktop === true || previewMobile === true,
   }),
   defineModule("settings", {
     title: "CC设置", order: 30,
-    available: ({ isDesktop, previewMobile }) => isDesktop || previewMobile,
+    available: ({ isDesktop, previewMobile }) => isDesktop === true || previewMobile === true,
   }),
   defineModule("pet", {
     title: "悬浮二维码", order: 40, navigation: false,
-    available: ({ isQrPetWindow }) => isQrPetWindow,
+    available: ({ isQrPetWindow }) => isQrPetWindow === true,
   }),
 ];
 

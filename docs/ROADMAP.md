@@ -6,10 +6,13 @@
 
 - 局域网文件/消息时间线、文件夹上传、Range 下载、分享票据、文件预览。
 - 周边设备发现/直发、桌面悬浮码/托盘、Android 本机节点、PWA。
+- 远程设备（桌面共享 v6：WebRTC 观看 + 授权键鼠控制，仅局域网直连）、手机投屏（Android USB/无线 scrcpy、鸿蒙 hosscrcpy、iPhone AirPlay 接收）。
+- 语音输入（讯飞实时转写代理）、图中二维码识别与手机浏览器扫码/拍照 OCR。
 - 访问令牌/TOFU/跨源/CSP/路径校验等安全加固。
 - 六套主题 × 明暗、八档视口适配。
 - 透明品牌 Logo、压缩图标与自定义安装窗。
-- 结构化工程：服务端按功能域拆分（15 个功能域模块）、前端 13 个 composable、发现报文决策纯函数化、CSS 十模块、gzip 压缩（下载/预览除外）、日志双 FIFO 与丢弃计数、桌面/手机/浏览器端上交互深审。
+- 结构化工程：服务端按功能域拆分（15 个功能域模块 + share/phone_mirror 独立域）、前端 src/composables 与 src/app 双层 hooks + ws-bus 事件总线 + 契约防漂移测试、发现报文决策纯函数化、CSS 十二模块、gzip 压缩（下载/预览除外）、日志双 FIFO 与丢弃计数、桌面/手机/浏览器端上交互深审。
+- 包体积双形态（方案A）：Cargo feature 门控 mirror-harmony/mirror-airplay，default=精简发行形态、`--features dist-full` 全功能；CI test-full 全功能门禁；build.rs 嵌入资源占比报告。
 
 ## 近期主题（待评估/进行中）
 

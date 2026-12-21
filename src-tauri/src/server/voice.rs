@@ -1,7 +1,11 @@
-//! 实时语音转写(大模型版)服务端代理: 浏览器 PCM → 本机服务(/api/voice/iat WS) → 讯飞 wss → 结果回流。
+//! 实时语音转写(大模型版)服务端代理: 浏览器 PCM → 本机服务(/api/voice/iat WS) → 讯飞 wss(或云端 key 代理) → 结果回流。
 //!
-//! 安全边界: APPID/APIKey/APISecret 只存在服务端(环境变量或本机凭证文件), 绝不进前端分发物。
-//! 凭证未配置时端点仍可升级, 但立即回 `not_configured` —— 前端据此回落 Web Speech。
+//! 目标选择(本地始终优先):
+//!   - 本机有讯飞凭据: 直连讯飞(环境变量 XFYUN_APP_ID/API_KEY/API_SECRET → ~/.ccflash-cloud.json → 旧文件);
+//!   - 本机无凭据且配置了云端代理(CCFLASH_RELAY_URL + CCFLASH_RELAY_HOST_TOKEN):
+//!     连 {ws(s)://base}/cloud/iflytek, 握手带 Authorization: Bearer <访问令牌>;
+//!     后续音视频/文本帧协议与直连完全相同(签名与上游 Key 只存在云端代理)。
+//! 两者都未配置时端点仍可升级, 但立即回 `not_configured` —— 前端据此回落 Web Speech。
 //! 协议(实时语音转写大模型版): 端点 wss://office-api-ast-dx.iflyaisol.com/ast/communicate/v1,
 //! 握手 query 携带 appId/accessKeyId/utc/lang/audio_encode/samplerate + HmacSHA1 签名
 //! (参数升序排列、键值分别 urlencode、"k=v&" 拼接后以 accessKeySecret 做 HmacSHA1 再 base64)。
@@ -9,6 +13,7 @@
 //! 结果: {"msg_type":"result","data":{"cn":{"st":{"rt":[{"ws":[{"cw":[{"w":..}]}]}]}}},"data.ls":末帧}。
 //! 心跳: 讯飞会发 Ping —— 必须回 Pong, 否则网关会正常关闭会话(tokio-tungstenite 不自动回)。
 
+use super::cloud_proxy::{self, CloudProxyConfig};
 use super::*;
 use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -16,10 +21,13 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TgMessage;
 
 const XF_HOST: &str = "office-api-ast-dx.iflyaisol.com";
 const XF_PATH: &str = "/ast/communicate/v1";
+const NOT_CONFIGURED_MSG: &str =
+    "语音识别未配置：请在电脑端配置讯飞凭证（XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET 或 ~/.ccflash-cloud.json），或设置云端代理（CCFLASH_RELAY_URL/CCFLASH_RELAY_HOST_TOKEN）";
 /// 文件凭证: {"app_id":"..","api_key":"..","api_secret":".."} —— 桌面 App 由
 /// Finder/Dock 启动不继承 shell 环境变量, 文件是桌面形态的主配置通道。
 /// 读取统一走 cloud_creds(优先 ~/.ccflash-cloud.json, 旧独立文件兜底)。
@@ -39,10 +47,33 @@ fn xfyun_creds() -> Option<(String, String, String)> {
     }
 }
 
-/// 是否已配置语音识别(前端据此选择讯飞 / 回落 Web Speech)。
+/// 语音目标: 本地凭证优先; 本机无凭据时回退云端 key 代理。
+enum VoiceTarget {
+    Local((String, String, String)),
+    Cloud(CloudProxyConfig),
+}
+
+fn select_voice_target(
+    local: Option<(String, String, String)>,
+    cloud: Option<CloudProxyConfig>,
+) -> Option<VoiceTarget> {
+    if let Some(creds) = local {
+        return Some(VoiceTarget::Local(creds));
+    }
+    cloud.map(VoiceTarget::Cloud)
+}
+
+fn resolve_voice_target() -> Option<VoiceTarget> {
+    select_voice_target(xfyun_creds(), CloudProxyConfig::from_env())
+}
+
+/// 是否已配置语音识别(本地凭据或云端代理任一可用; 前端据此选择讯飞 / 回落 Web Speech)。
 pub(crate) async fn voice_status() -> Json<VoiceStatus> {
     // 同上: 凭证文件读取走 spawn_blocking, 保持"热读取免重启"语义且不占 async worker
-    let configured = tokio::task::spawn_blocking(xfyun_creds).await.unwrap_or(None).is_some();
+    let configured = tokio::task::spawn_blocking(resolve_voice_target)
+        .await
+        .unwrap_or(None)
+        .is_some();
     Json(VoiceStatus { configured })
 }
 
@@ -51,7 +82,9 @@ fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -84,7 +117,11 @@ fn utc_iso_now() -> String {
 /// 构造大模型版带签名握手地址。
 /// 签名: 所有参数(除 signature)按名升序 → 键值分别 urlencode → "k=v&" 拼接去尾 &
 /// → 以 accessKeySecret 做 HmacSHA1 → base64。
-fn signed_rtasr_url(app_id: &str, access_key_id: &str, access_key_secret: &str) -> Result<String, String> {
+fn signed_rtasr_url(
+    app_id: &str,
+    access_key_id: &str,
+    access_key_secret: &str,
+) -> Result<String, String> {
     let utc = utc_iso_now();
     let mut params = vec![
         ("accessKeyId", access_key_id.to_string()),
@@ -99,7 +136,9 @@ fn signed_rtasr_url(app_id: &str, access_key_id: &str, access_key_secret: &str) 
     for (k, v) in &params {
         base.push_str(&format!("{}={}&", percent_encode(k), percent_encode(v)));
     }
-    if base.ends_with('&') { base.pop(); }
+    if base.ends_with('&') {
+        base.pop();
+    }
     let mut mac = Hmac::<Sha1>::new_from_slice(access_key_secret.as_bytes())
         .map_err(|e| format!("hmac key: {e}"))?;
     mac.update(base.as_bytes());
@@ -119,7 +158,7 @@ fn signed_rtasr_url(app_id: &str, access_key_id: &str, access_key_secret: &str) 
 
 /// rustls 需要进程级加密 provider: tokio-tungstenite 的 rustls-tls-webpki-roots
 /// 特性不带 provider, 首次 TLS 握手会 panic(abort)。显式安装 ring provider 一次。
-#[allow(deprecated)]   // ring 虽被标弃(主推 aws-lc-rs), 体积更小且满足本项目
+#[allow(deprecated)] // ring 虽被标弃(主推 aws-lc-rs), 体积更小且满足本项目
 fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -133,22 +172,94 @@ fn voice_permits() -> &'static tokio::sync::Semaphore {
     S.get_or_init(|| tokio::sync::Semaphore::new(2))
 }
 
-/// 建连 + 拆分: sink 供音频上行与 Pong, stream 交独立下行任务。
+/// WebSocket 流类型与拆分后的读写半部(本地直连与云端代理共用, 下游转发零差异)。
+type TgSocket = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+type TgSink = futures_util::stream::SplitSink<TgSocket, TgMessage>;
+type TgReader = futures_util::stream::SplitStream<TgSocket>;
+
+/// 建连失败的统一结果: code/message 回给浏览器(不含签名 URL/令牌原文), log 仅记服务端。
+struct ConnectError {
+    code: &'static str,
+    message: String,
+    log: String,
+}
+
+/// 本地直连讯飞失败的归类(沿用原逻辑): 401/403 引导检查凭证, 其余引导检查网络。
+/// 原始错误 Display 可能携带带签名/凭证的完整 URL, 日志剥掉查询串后才允许输出。
+fn local_connect_failure(raw: &str) -> ConnectError {
+    let brief = raw.split('?').next().unwrap_or("").to_string();
+    let auth_fail = raw.contains("401")
+        || raw.contains("403")
+        || raw.contains("Unauthorized")
+        || raw.contains("Forbidden");
+    if auth_fail {
+        ConnectError {
+            code: "xf_auth",
+            message: "讯飞鉴权失败，请检查语音识别凭证配置（APP_ID/API_KEY/API_SECRET）".to_string(),
+            log: brief,
+        }
+    } else {
+        ConnectError {
+            code: "xf_network",
+            message: "连接讯飞识别服务失败，请检查网络后重试".to_string(),
+            log: brief,
+        }
+    }
+}
+
+/// 云端代理建连失败归类: 401/403=访问令牌有误; 503=服务端令牌或上游凭据未就绪; 404=基址错。
+fn cloud_connect_failure(status: Option<u16>, raw: &str) -> ConnectError {
+    let brief = raw.split('?').next().unwrap_or("").to_string();
+    match status {
+        Some(code @ (401 | 403)) => ConnectError {
+            code: "xf_auth",
+            message: "云端语音代理鉴权失败，请检查访问令牌配置（CCFLASH_RELAY_HOST_TOKEN）"
+                .to_string(),
+            log: format!("连接云端语音代理鉴权失败(HTTP {code}): {brief}"),
+        },
+        Some(503) => ConnectError {
+            code: "xf_network",
+            message: "云端语音代理未就绪，请稍后重试或检查服务端令牌与讯飞语音凭证配置"
+                .to_string(),
+            log: format!("云端语音代理未就绪(HTTP 503): {brief}"),
+        },
+        Some(404) => ConnectError {
+            code: "xf_network",
+            message: "云端语音代理地址不可用（HTTP 404），请检查服务基址配置（CCFLASH_RELAY_URL）"
+                .to_string(),
+            log: format!("云端语音代理地址不可用(HTTP 404): {brief}"),
+        },
+        Some(code) => ConnectError {
+            code: "xf_network",
+            message: format!("连接云端语音识别服务失败（HTTP {code}），请检查服务配置后重试"),
+            log: format!("连接云端语音代理失败(HTTP {code}): {brief}"),
+        },
+        None => ConnectError {
+            code: "xf_network",
+            message: "连接云端语音识别服务失败，请检查网络和服务地址后重试".to_string(),
+            log: format!("连接云端语音代理失败: {brief}"),
+        },
+    }
+}
+
+fn classify_cloud_connect_error(
+    err: &tokio_tungstenite::tungstenite::Error,
+) -> ConnectError {
+    let status = match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => Some(resp.status().as_u16()),
+        _ => None,
+    };
+    cloud_connect_failure(status, &err.to_string())
+}
+
+/// 建连 + 拆分: sink 供音频上行与 Pong, stream 交独立下行任务(本地直连讯飞)。
 async fn connect_xfyun(
     creds: &(String, String, String),
-) -> Result<
-    (
-        futures_util::stream::SplitSink<
-            tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-            TgMessage,
-        >,
-        futures_util::stream::SplitStream<
-            tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-        >,
-    ),
-    String,
-> {
-    let url = signed_rtasr_url(&creds.0, &creds.1, &creds.2).unwrap();
+) -> Result<(TgSink, TgReader), String> {
+    let url = signed_rtasr_url(&creds.0, &creds.1, &creds.2)
+        .map_err(|error| format!("生成讯飞连接签名失败: {error}"))?;
     // 连接必须带超时: 讯飞侧慢/挂起时无界等待会让整条语音会话悬挂
     let connect = tokio_tungstenite::connect_async(url);
     let (stream, resp) = tokio::time::timeout(std::time::Duration::from_secs(30), connect)
@@ -156,6 +267,45 @@ async fn connect_xfyun(
         .map_err(|_| "连接讯飞超时(30s)".to_string())?
         .map_err(|e| format!("连接讯飞失败: {e}"))?;
     eprintln!("[voice] 升级响应: {:?}", resp.status());
+    let (sink, rstream) = stream.split();
+    Ok((sink, rstream))
+}
+
+/// 建连 + 拆分(云端代理): `{ws(s)://base}/cloud/iflytek` + `Authorization: Bearer <token>`。
+/// 返回类型与 connect_xfyun 完全一致, 后续转发循环无需区分目标。
+async fn connect_cloud_ws(cfg: &CloudProxyConfig) -> Result<(TgSink, TgReader), ConnectError> {
+    let address_err = |log: String| ConnectError {
+        code: "xf_network",
+        message: "云端语音代理地址无效，请检查服务基址配置（CCFLASH_RELAY_URL）".to_string(),
+        log,
+    };
+    let ws_url = cfg
+        .ws_url(cloud_proxy::IFLYTEK_PATH)
+        .map_err(|e| address_err(format!("生成云端语音代理地址失败: {e}")))?;
+    let mut req = ws_url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| address_err(format!("构造云端语音代理握手请求失败: {e}")))?;
+    let auth = axum::http::HeaderValue::from_str(&format!("Bearer {}", cfg.token())).map_err(
+        |e| ConnectError {
+            code: "xf_auth",
+            message: "云端语音代理访问令牌格式非法，请检查 CCFLASH_RELAY_HOST_TOKEN".to_string(),
+            log: format!("云端语音代理令牌无法写入请求头: {e}"),
+        },
+    )?;
+    req.headers_mut()
+        .insert(axum::http::header::AUTHORIZATION, auth);
+    // 与直连同口径: 握手限时 30s, 防止代理/网络挂起时占死语音会话与并发名额
+    let connect = tokio_tungstenite::connect_async(req);
+    let (stream, resp) = tokio::time::timeout(std::time::Duration::from_secs(30), connect)
+        .await
+        .map_err(|_| ConnectError {
+            code: "xf_network",
+            message: "连接云端语音识别服务超时(30s)，请检查网络后重试".to_string(),
+            log: "连接云端语音代理超时(30s)".to_string(),
+        })?
+        .map_err(|e| classify_cloud_connect_error(&e))?;
+    eprintln!("[voice] 云端代理升级响应: {:?}", resp.status());
     let (sink, rstream) = stream.split();
     Ok((sink, rstream))
 }
@@ -180,7 +330,10 @@ pub(crate) async fn voice_ws_handler(
         return err(StatusCode::SERVICE_UNAVAILABLE, "语音识别连接数已达上限");
     };
     let Some(voice_peer_slot) = peer_slot_try_acquire(peer, 2, PeerSlotKind::Voice) else {
-        return err(StatusCode::TOO_MANY_REQUESTS, "该设备语音连接过多，请稍后再试");
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "该设备语音连接过多，请稍后再试",
+        );
     };
     let kick = ws_kick().subscribe();
     let ws = ws.max_message_size(64 * 1024).max_frame_size(16 * 1024);
@@ -198,12 +351,17 @@ async fn voice_proxy(
 ) {
     eprintln!("[voice] proxy 开始 ← {peer}");
     // 凭证文件可能在网络盘/慢速外接盘: 同步盘 IO 经 spawn_blocking, 不占 async worker
-    let creds = tokio::task::spawn_blocking(xfyun_creds).await.unwrap_or(None);
-    let Some(creds) = creds else {
+    let target = tokio::task::spawn_blocking(resolve_voice_target)
+        .await
+        .unwrap_or(None);
+    let Some(target) = target else {
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            client.send(AxumMessage::Text(serde_json::json!({"type": "error", "code": "not_configured",
-                "message": "语音识别未配置(XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET)"}).to_string())),
+            client.send(AxumMessage::Text(
+                serde_json::json!({"type": "error", "code": "not_configured",
+                "message": NOT_CONFIGURED_MSG})
+                .to_string(),
+            )),
         )
         .await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.close()).await;
@@ -211,7 +369,9 @@ async fn voice_proxy(
     };
     let _ = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        client.send(AxumMessage::Text(serde_json::json!({"type": "ready"}).to_string())),
+        client.send(AxumMessage::Text(
+            serde_json::json!({"type": "ready"}).to_string(),
+        )),
     )
     .await;
 
@@ -223,7 +383,7 @@ async fn voice_proxy(
     // Option 包装: 连接建立时 take() 一次性移交下行任务(只建立一次连接)
     let mut from_audio = Some(from_audio);
     let mut xf_connected = false;
-    let mut session_done = false;   // 已收到讯飞最终结果
+    let mut session_done = false; // 已收到讯飞最终结果
     let mut client_closed = false;
     let mut last_client_activity = std::time::Instant::now();
     const IDLE_CLIENT_SECS: std::time::Duration = std::time::Duration::from_secs(30);
@@ -236,8 +396,27 @@ async fn voice_proxy(
                 match frame {
                     Ok(AxumMessage::Binary(bytes)) => {
                         if !xf_connected {
-                            match connect_xfyun(&creds).await {
-                                Ok((mut sink, mut rstream)) => {
+                            // connect_async 最长 30s: 不与 kick 竞争时, 服务停运/踢出
+                            // 必须等连接超时才被处理(遍2 P2-5) —— kick 先到则放弃连接
+                            let connect_fut = async {
+                                match &target {
+                                    VoiceTarget::Local(creds) => connect_xfyun(creds)
+                                        .await
+                                        .map_err(|raw| local_connect_failure(&raw)),
+                                    VoiceTarget::Cloud(cfg) => connect_cloud_ws(cfg).await,
+                                }
+                            };
+                            tokio::pin!(connect_fut);
+                            let connected = tokio::select! {
+                                res = &mut connect_fut => Some(res),
+                                _ = kick.recv() => None,
+                            };
+                            match connected {
+                                None => {
+                                    eprintln!("[voice] 服务停运/踢出, 放弃讯飞连接");
+                                    break;
+                                }
+                                Some(Ok((mut sink, mut rstream))) => {
                                     xf_connected = true;
                                     let to_client = to_client.clone();
                                     // 下行+上行共用任务: sink 独占(音频/结束/Pong 都由它发)
@@ -286,19 +465,23 @@ async fn voice_proxy(
                                                 }
                                             }
                                         }
-                                        let _ = sink.close().await;
+                                        // close 无超时会因讯飞侧 TCP 半开永久挂起(task+TLS 会话泄漏, 遍3中4)
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.close()).await;
                                     });
                                 }
-                                Err(e) => {
-                                    // 原始错误 Display 可能携带带签名/凭证的完整 URL:
-                                    // 剥掉查询串后仅记服务端日志, 客户端拿固定文案
-                                    let brief = e.to_string();
-                                    let brief = brief.split('?').next().unwrap_or("");
-                                    eprintln!("[voice] 连接讯飞失败: {brief}");
+                                Some(Err(e)) => {
+                                    // 失败原因已按目标归类: e.log 仅含脱敏描述, e.code/e.message 回给浏览器
+                                    eprintln!("[voice] {}", e.log);
                                     let _ = tokio::time::timeout(
                                         std::time::Duration::from_secs(5),
                                         client.send(AxumMessage::Text(
-                                            serde_json::json!({"type": "error", "code": "xf_connect", "message": "连接讯飞识别服务失败，请稍后重试"}).to_string())),
+                                            serde_json::json!({
+                                                "type": "error",
+                                                "code": e.code,
+                                                "message": e.message
+                                            })
+                                            .to_string(),
+                                        )),
                                     )
                                     .await;
                                     break;
@@ -368,11 +551,7 @@ async fn voice_proxy(
     }
     // 收尾(close 在循环外统一调用: axum close 按 by-value 消费 client)
     // 清理用 end-marker 限时 5s: 客户端/讯飞全挂死时不阻塞服务停止
-    let _ = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        to_xf.send(Vec::new()),
-    )
-    .await;   // 让下行任务退出(若在)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), to_xf.send(Vec::new())).await; // 让下行任务退出(若在)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.close()).await;
 }
 
@@ -396,21 +575,29 @@ mod xfyun_roundtrip {
             return;
         };
         // 按 RIFF 块结构定位 data 块(afconvert 产物含 FLLR 填充块, 固定偏移不可靠)
-        let pos = wav.windows(4).position(|w| w == b"data").expect("WAV 缺少 data 块");
-        let pcm = &wav[pos + 8..];   // RIFF+fmt+FLLR 头之后为真实 PCM
+        let pos = wav
+            .windows(4)
+            .position(|w| w == b"data")
+            .expect("WAV 缺少 data 块");
+        let pcm = &wav[pos + 8..]; // RIFF+fmt+FLLR 头之后为真实 PCM
 
         eprintln!("连接讯飞...");
         let (mut sink, mut rstream) = connect_xfyun(&creds).await.unwrap();
         use tokio_tungstenite::tungstenite::Message;
         // 首块音频(1280B) + 实时节奏(40ms/1280B)
-        sink.send(Message::Binary(pcm[..1280].to_vec())).await.unwrap();
+        sink.send(Message::Binary(pcm[..1280].to_vec()))
+            .await
+            .unwrap();
         eprintln!("首块已发, 开始读响应...");
         let mut final_text = String::new();
         let mut saw_result = false;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
         let mut sent = 1280usize;
         loop {
-            if std::time::Instant::now() > deadline { eprintln!("超时退出"); break; }
+            if std::time::Instant::now() > deadline {
+                eprintln!("超时退出");
+                break;
+            }
             tokio::select! {
                 msg = rstream.next() => {
                     match msg {
@@ -483,5 +670,310 @@ mod xfyun_roundtrip {
             return;
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    fn cloud_cfg(base: &str) -> CloudProxyConfig {
+        CloudProxyConfig::from_parts(base, &"z".repeat(32)).unwrap()
+    }
+
+    #[test]
+    fn local_xfyun_credentials_take_priority_over_cloud() {
+        let local = Some(("app".into(), "key".into(), "secret".into()));
+        match select_voice_target(local, Some(cloud_cfg("https://cloud.example.com"))) {
+            Some(VoiceTarget::Local((a, k, s))) => {
+                assert_eq!(
+                    (a.as_str(), k.as_str(), s.as_str()),
+                    ("app", "key", "secret")
+                );
+            }
+            _ => panic!("有本地凭证时必须直连讯飞"),
+        }
+        assert!(matches!(
+            select_voice_target(None, Some(cloud_cfg("https://cloud.example.com"))),
+            Some(VoiceTarget::Cloud(_))
+        ));
+        assert!(select_voice_target(None, None).is_none());
+    }
+
+    #[test]
+    fn cloud_connect_failure_maps_status_codes() {
+        for status in [401u16, 403] {
+            let auth = cloud_connect_failure(Some(status), "HTTP error: Unauthorized");
+            assert_eq!(auth.code, "xf_auth");
+            assert!(auth.message.contains("CCFLASH_RELAY_HOST_TOKEN"));
+            assert!(auth.log.contains(&format!("HTTP {status}")));
+        }
+        let unready = cloud_connect_failure(Some(503), "HTTP error: 503 Service Unavailable");
+        assert_eq!(unready.code, "xf_network");
+        assert!(unready.message.contains("未就绪"));
+        let not_found = cloud_connect_failure(Some(404), "HTTP error: 404 Not Found");
+        assert_eq!(not_found.code, "xf_network");
+        assert!(not_found.message.contains("CCFLASH_RELAY_URL"));
+        let other = cloud_connect_failure(Some(500), "HTTP error: 500 Internal Server Error");
+        assert_eq!(other.code, "xf_network");
+        assert!(other.message.contains("500"));
+        let net = cloud_connect_failure(None, "IO error: connection refused");
+        assert_eq!(net.code, "xf_network");
+        assert!(net.message.contains("网络"));
+        // 脱敏: 即使原始错误带查询串, 日志与回给前端的 message 也不含其中内容
+        let signed = cloud_connect_failure(None, "connect failed wss://host/ast?signature=SECRET");
+        assert!(!signed.log.contains("SECRET"));
+        assert!(!signed.message.contains("SECRET"));
+    }
+
+    #[test]
+    fn local_connect_failure_keeps_auth_split_and_strips_signed_query() {
+        let auth = local_connect_failure(
+            "连接讯飞失败: HTTP error: 401 Unauthorized wss://x/ast?signature=abc",
+        );
+        assert_eq!(auth.code, "xf_auth");
+        assert!(auth.message.contains("APP_ID/API_KEY/API_SECRET"));
+        assert!(!auth.log.contains("signature") && !auth.log.contains("abc"));
+        let net = local_connect_failure("连接讯飞失败: IO error: refused");
+        assert_eq!(net.code, "xf_network");
+        assert!(net.message.contains("网络"));
+    }
+
+    async fn spawn_status_responder(response: &'static str) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn cloud_connect_http_errors_are_classified() {
+        let auth_addr = spawn_status_responder(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let err = match connect_cloud_ws(&cloud_cfg(&format!("http://{auth_addr}"))).await {
+            Ok(_) => panic!("401 握手不应成功"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "xf_auth");
+        assert!(err.message.contains("访问令牌"));
+
+        let unready_addr = spawn_status_responder(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let err = match connect_cloud_ws(&cloud_cfg(&format!("http://{unready_addr}"))).await {
+            Ok(_) => panic!("503 握手不应成功"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "xf_network");
+        assert!(err.message.contains("未就绪"));
+    }
+
+    #[tokio::test]
+    async fn cloud_connect_sends_bearer_to_prefixed_ws_path() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = "t".repeat(32);
+        let (tx, rx) = tokio::sync::oneshot::channel::<(String, String)>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut captured_path = String::new();
+            let mut captured_auth = String::new();
+            let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
+                captured_path = req.uri().path().to_string();
+                captured_auth = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Ok(resp)
+            })
+            .await
+            .expect("服务端握手失败");
+            let _ = tx.send((captured_path, captured_auth));
+            // 保持连接存活, 等客户端拿到握手结果并检查鉴权头后再释放
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(ws);
+        });
+
+        let cfg = CloudProxyConfig::from_parts(&format!("http://{addr}/ccflash"), &token).unwrap();
+        let connected = connect_cloud_ws(&cfg).await;
+        let (path, auth) = rx.await.unwrap();
+        assert_eq!(path, "/ccflash/cloud/iflytek");
+        assert_eq!(auth, format!("Bearer {token}"));
+        match connected {
+            Ok((mut sink, _reader)) => {
+                sink.send(TgMessage::Text(r#"{"end":true}"#.to_string()))
+                    .await
+                    .unwrap();
+            }
+            Err(e) => panic!("云端握手应成功: {} / {}", e.code, e.message),
+        }
+        let _ = server.await;
+    }
+
+    /// 从讯飞/云端代理的大模型版结果帧提取当前文本(data.cn.st.rt[].ws[].cw[].w)。
+    fn result_text(v: &serde_json::Value) -> String {
+        let mut seg = String::new();
+        if let Some(rts) = v.pointer("/data/cn/st/rt").and_then(|x| x.as_array()) {
+            for rt in rts {
+                if let Some(wss) = rt.pointer("/ws").and_then(|x| x.as_array()) {
+                    for w in wss {
+                        if let Some(cws) = w.pointer("/cw").and_then(|x| x.as_array()) {
+                            for c in cws {
+                                if let Some(s) = c.get("w").and_then(|x| x.as_str()) {
+                                    seg.push_str(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        seg
+    }
+
+    /// 真实云端语音端到端冒烟(默认忽略; 需真实基址/令牌与 16k 单声道 PCM wav, 不打印令牌):
+    /// ```bash
+    /// CCFLASH_RELAY_URL=https://cloud.example.com CCFLASH_RELAY_HOST_TOKEN=... \
+    /// CCFLASH_E2E_VOICE_WAV=/tmp/qc-fix/voice-test.wav \
+    ///   cargo test --lib cloud_voice_live -- --ignored --nocapture
+    /// ```
+    /// 可选 CCFLASH_E2E_VOICE_EXPECT 断言最终文本包含指定内容。
+    #[tokio::test]
+    #[ignore = "需要真实 CCFLASH_RELAY_URL/CCFLASH_RELAY_HOST_TOKEN 与测试音频"]
+    async fn cloud_voice_live_roundtrip() {
+        ensure_crypto_provider();
+        let cfg = CloudProxyConfig::from_env()
+            .expect("缺少有效的 CCFLASH_RELAY_URL/CCFLASH_RELAY_HOST_TOKEN");
+        let wav_path = std::env::var("CCFLASH_E2E_VOICE_WAV")
+            .expect("需要 CCFLASH_E2E_VOICE_WAV 指向 16k 单声道 PCM wav");
+        let wav = std::fs::read(&wav_path).expect("读取测试音频失败");
+        let pos = wav
+            .windows(4)
+            .position(|w| w == b"data")
+            .expect("WAV 缺少 data 块");
+        let data_len =
+            u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        let start = pos + 8;
+        let end = (start + data_len).min(wav.len());
+        let pcm = &wav[start..end];
+        assert!(pcm.len() >= 1280, "测试音频过短(至少 40ms PCM)");
+
+        let (mut sink, mut reader) = match connect_cloud_ws(&cfg).await {
+            Ok(parts) => parts,
+            Err(e) => panic!("连接云端语音代理失败: {} / {}", e.code, e.message),
+        };
+        // 首块即时发(触发云端建会话), 后续按 40ms/1280B 实时节奏, 发完再发 {"end":true}
+        sink.send(TgMessage::Binary(pcm[..1280].to_vec()))
+            .await
+            .unwrap();
+        let mut sent = 1280usize;
+        let mut ended = false;
+        // 与前端同口径累积: st.type "0"=已确定段(追加), "1"=中间段(覆盖), 最终文本=确定+中间
+        let mut committed = String::new();
+        let mut interim = String::new();
+        let mut saw_result = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        loop {
+            if std::time::Instant::now() > deadline {
+                eprintln!("[cloud-voice-live] 超时退出");
+                break;
+            }
+            tokio::select! {
+                msg = reader.next() => {
+                    match msg {
+                        Some(Ok(TgMessage::Text(t))) => {
+                            let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+                            let action = v.get("action").and_then(|a| a.as_str())
+                                .or_else(|| v.get("msg_type").and_then(|a| a.as_str()))
+                                .unwrap_or("");
+                            match action {
+                                "started" => eprintln!("[cloud-voice-live] 会话已开始"),
+                                "result" => {
+                                    saw_result = true;
+                                    let seg = result_text(&v);
+                                    let st_type = v.pointer("/data/cn/st/type").and_then(|x| x.as_str()).unwrap_or("");
+                                    if st_type == "0" {
+                                        committed.push_str(&seg);
+                                        interim.clear();
+                                    } else if !seg.is_empty() {
+                                        interim = seg;
+                                    }
+                                    let is_last = v.pointer("/data/ls").and_then(|x| x.as_bool()).unwrap_or(false);
+                                    eprintln!(
+                                        "[cloud-voice-live] 转写: committed={committed:?} interim={interim:?} (last={is_last})"
+                                    );
+                                    if is_last {
+                                        break;
+                                    }
+                                }
+                                "error" => panic!("云端语音返回错误帧: {t}"),
+                                _ => {}
+                            }
+                        }
+                        Some(Ok(TgMessage::Ping(payload))) => {
+                            let _ = sink.send(TgMessage::Pong(payload)).await;
+                        }
+                        Some(Ok(TgMessage::Close(c))) => {
+                            eprintln!("[cloud-voice-live] 对端关闭: {c:?}");
+                            break;
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => {
+                            eprintln!("[cloud-voice-live] 读错误: {e}");
+                            break;
+                        }
+                        None => {
+                            eprintln!("[cloud-voice-live] 流结束");
+                            break;
+                        }
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(40)) => {
+                    if sent < pcm.len() {
+                        let end = (sent + 1280).min(pcm.len());
+                        if let Err(e) = sink.send(TgMessage::Binary(pcm[sent..end].to_vec())).await {
+                            eprintln!("[cloud-voice-live] 发送音频失败: {e}");
+                            break;
+                        }
+                        sent = end;
+                    } else if !ended {
+                        ended = true;
+                        let f = serde_json::json!({"end": true});
+                        if let Err(e) = sink.send(TgMessage::Text(f.to_string())).await {
+                            eprintln!("[cloud-voice-live] 发送结束帧失败: {e}");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let final_text = format!("{committed}{interim}");
+        eprintln!("[cloud-voice-live] 最终转写: {final_text:?}");
+        assert!(
+            !final_text.trim().is_empty(),
+            "真实云端语音未返回转写文本(收到结果帧={saw_result})"
+        );
+        if let Ok(expect) = std::env::var("CCFLASH_E2E_VOICE_EXPECT") {
+            assert!(
+                final_text.contains(&expect),
+                "转写结果未包含期望文本 {expect:?}: {final_text:?}"
+            );
+        }
+    }
 }

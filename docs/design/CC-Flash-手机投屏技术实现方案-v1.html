@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 手机投屏技术实现方案 v1</title>
+<link rel="stylesheet" href="v6-doc.css">
+<style>
+  @media (max-width: 620px) {
+    .hero { grid-template-columns: minmax(0, 1fr); padding-top: 42px; }
+    .hero > * { min-width: 0; }
+    .callout, .metric, .card { overflow-wrap: anywhere; }
+  }
+</style>
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="#top"><span class="orb">CC</span><span>Flash · 手机投屏技术方案</span></a>
+  <nav aria-label="页面导航">
+    <a class="primary" href="#scope">范围</a>
+    <a href="#reuse">复用判断</a>
+    <a href="#architecture">架构</a>
+    <a href="#protocol">接口</a>
+    <a href="#modules">模块</a>
+    <a href="#security">安全</a>
+    <a href="#verify">验证</a>
+    <a href="CC-Flash-手机投屏UI设计方案-v1.html">UI 设计方案</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="kicker">Engineering Specification / Phone Mirroring V1</div>
+    <h1>三平台统一 Provider，复用 Arcflow 已验证的 iPhone 与鸿蒙媒体链。</h1>
+    <p class="lead">当前方案已从 Android 单端扩展到 Android、iPhone 与鸿蒙三平台：复用 Tauri、Rust 和 WebRTC 基础，Android 接入 scrcpy-server，iPhone 移植 Arcflow 的系统 USB 画面采集路径，鸿蒙复用 HOScrcpy 与 VideoToolbox 视频桥。Arcflow 的页面、账号和会话服务不能整块复制，但设备状态、媒体链路和故障策略可作为工程参照。</p>
+    <div class="callout ok"><strong>当前实现状态：</strong>三平台 Provider 已接入同一会话核心。Android 使用 ADB + scrcpy-server；iPhone 使用 Arcflow AVFoundation/CoreMediaIO/VideoToolbox 采集路径；鸿蒙使用 Arcflow HOScrcpy + Java 桥 + VideoToolbox 视频桥。统一具备事件 sink、有界 H.264 队列、关键帧恢复、锁中毒恢复、采集 panic 兜底、WebRTC 有界建连/写入/关闭、iPhone 授权窗口 70 秒/其他平台 15 秒首帧超时、非阻塞停止和操作并发闸。大型运行期组件采用 Pack200/双层压缩与首次解包，最终 macOS arm64 DMG 约 11.6 MiB、完整功能 app 约 15.3 MiB。当前 Rust 165 项测试通过、1 项人工交互测试忽略，前端 89 项测试通过；三端真实设备媒体、30 分钟长稳与再分发许可仍需实机/发布前验收。</div>
+    <div class="grid-4" style="margin-top:18px">
+      <div class="metric"><b>Android 7+</b><span>Android USB/无线基线，实际以 ADB、厂商系统和 scrcpy 兼容性为准</span></div>
+      <div class="metric"><b>1 路</b><span>同一时间只保持一个选中的手机投屏会话</span></div>
+      <div class="metric"><b>30 FPS</b><span>平衡模式目标上限，不在 UI 中承诺固定帧率</span></div>
+      <div class="metric"><b>0 云端</b><span>信令、控制和画面都不经过公网服务</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="scope">
+    <div class="kicker">01 / 目标与边界</div>
+    <h2>先把“看得见、停得掉、断线可解释”做完整。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>当前版本必须完成</b>
+        <ul class="clean">
+          <li>检测系统 ADB，使用应用私有密钥目录，并复用系统 ADB Server；没有可用服务时由 ADB 启动本地服务。</li>
+          <li>识别 Android USB、已连接无线设备和待授权设备。</li>
+          <li>支持 Android 11+ 无线调试配对，以及手动填写 IP 和端口。</li>
+          <li>通过固定版本 scrcpy-server 获取 H.264 视频，并启用独立控制 socket 发送触控、滚轮与按键。</li>
+          <li>使用通用 WebRTC 视频轨在应用内显示实时画面。</li>
+          <li>支持画质切换、截图、全屏、停止与完整进程清理。</li>
+          <li>诊断包含 ADB、scrcpy、首帧、FPS、分辨率和脱敏错误。</li>
+          <li>macOS 14+ 通过系统 USB 采集设备读取 iPhone 画面，并透传相机权限和设备信任错误。</li>
+          <li>通过 HDC 连接鸿蒙 USB/无线设备，使用 HOScrcpy 与 VideoToolbox 转码后进入统一 WebRTC 轨道。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>当前版本明确不做</b>
+        <ul class="clean">
+          <li>不做 Android 触控、键盘和剪贴板控制。</li>
+          <li>不做音频采集与播放。</li>
+          <li>不做 iPhone AirPlay 和手机触控/音频。</li>
+          <li>不开放局域网 HTTP 投屏控制面，不提供公网中继。</li>
+          <li>不在后台长期占用手机，页面隐藏或应用退出时释放会话。</li>
+          <li>不静默安装 ADB、scrcpy 或手机端 App。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout ok"><strong>产品原则：</strong>设备未授权、ADB 不可用、scrcpy 启动失败、锁屏或安全窗口导致黑屏时，界面必须说明实际原因。不能把“连接按钮已点击”显示成“投屏成功”。</div>
+  </section>
+
+  <section class="section" id="reuse">
+    <div class="kicker">02 / Arcflow 复用判断</div>
+    <h2>可借鉴链路，不可复制整套应用。</h2>
+    <table>
+      <thead><tr><th>Arcflow 能力</th><th>直接复用</th><th>当前项目建议</th><th>原因</th></tr></thead>
+      <tbody>
+        <tr><td>手机投屏 Vue 页面</td><td><span class="status blocked">否</span></td><td>按当前 token 与模块注册表重写 Vue 页面。</td><td>Arcflow 使用 React、Arcflow SDK、账号和平台页壳，组件无法直接挂入当前应用。</td></tr>
+        <tr><td>设备状态与错误分类</td><td><span class="status done">可借鉴</span></td><td>沿用 ready / unauthorized / offline / occupied 等语义，但缩减为本机设备。</td><td>状态命名成熟，但当前版本没有账号租约和多电脑来源。</td></tr>
+        <tr><td>WebRTC 观看流程</td><td><span class="status next">部分</span></td><td>复用 offer / answer、首帧检测、统计、关键帧恢复和停止清理。</td><td>Arcflow 的会话创建依赖服务端 connector API，当前应用改为 Tauri IPC。</td></tr>
+        <tr><td>Android scrcpy 采集</td><td><span class="status next">部分</span></td><td>移植协议与启动参数，并重写 ADB、资源与生命周期依赖。</td><td>原实现依赖 Arcflow Runtime、组件资源管理、内部 ADB transport 和专有适配代码。</td></tr>
+        <tr><td>当前桌面共享 WebRTC</td><td><span class="status done">较高</span></td><td>抽出通用视频 offer transport，去掉桌面共享控制通道和固定设备标签。</td><td>H.264 TrackLocalStaticSample、ICE 和 DTLS 基础设施已经存在。</td></tr>
+        <tr><td>ICE / TURN 配置</td><td><span class="status done">是</span></td><td>首版本机局域网可保持空 ICE 列表，后续私网观看可复用现有配置。</td><td>当前 <code>ice.rs</code> 的浏览器与 rtc 两侧参数已经统一。</td></tr>
+        <tr><td>AirPlay 接收器</td><td><span class="status blocked">否</span></td><td>首版不接入；未来作为独立 GPL 进程与单独 feature 评估。</td><td>UxPlay 与接收适配涉及 GPL 边界、原生 macOS 构建和额外分发材料。</td></tr>
+        <tr><td>iPhone USB 采集</td><td><span class="status next">已移植</span></td><td>直接复用 Arcflow 的 AVFoundation/CoreMediaIO/VideoToolbox 采集路径。</td><td>依赖 macOS 14+ 外部屏幕采集接口与相机权限。</td></tr>
+        <tr><td>鸿蒙采集</td><td><span class="status next">已移植</span></td><td>直接复用 HOScrcpy 1.0.18-beta、Java 桥和 Arcflow VideoBridge。</td><td>需 Java 8+、HDC；HOScrcpy 再分发条款仍需发布前复核。</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><strong>结论：</strong>当前仓库已复用 Arcflow 的 iPhone 原生采集和鸿蒙 HOScrcpy/VideoToolbox 思路，并通过 Provider 层统一；AirPlay 和 Arcflow 的账号/会话服务仍不能直接复制。</div>
+  </section>
+
+  <section class="section" id="architecture">
+    <div class="kicker">03 / 推荐架构</div>
+    <h2>设备进程、媒体会话和界面状态各自有单一所有者。</h2>
+    <div class="flow">
+      <div>Vue 手机投屏页</div><div class="arrow">→</div>
+      <div>Tauri Commands</div><div class="arrow">→</div>
+      <div>PhoneMirrorManager</div><div class="arrow">→</div>
+      <div>MirrorProvider（Android / iPhone / 鸿蒙）</div>
+    </div>
+    <div class="flow" style="margin-top:8px">
+      <div>ADB / HDC / AVFoundation</div><div class="arrow">→</div>
+      <div>H.264 帧源</div><div class="arrow">→</div>
+      <div>H.264 有界队列</div><div class="arrow">→</div>
+      <div>WebRTC Video Track</div>
+    </div>
+    <div class="code"><span class="key">Tauri Main Window</span>
+  PhoneMirror.vue
+    ├─ scan / pair / connect / start / stop
+    └─ RTCPeerConnection（video recvonly）
+             │ SDP offer / answer
+             ▼
+<span class="key">src-tauri/src/phone_mirror/</span>
+  commands.rs       Tauri IPC 边界与输入校验
+  manager.rs        provider 无关的活动会话、generation、清理
+  provider.rs       MirrorProvider / PreparedMirror 通用契约
+  events.rs         与 Tauri 解耦的状态事件 sink
+  adb.rs            Android ADB 路径、独立服务、设备与 mDNS
+  scrcpy.rs         Android push、forward、app_process、帧解析
+  session.rs        状态机、画质、诊断、错误分类
+
+<span class="key">Generic Media</span>
+  media/webrtc_video.rs   浏览器 offer、answer、H.264 sample
+  share/ice.rs            现有 ICE 配置复用
+
+<span class="key">Android Device</span>
+  sh / app_process / scrcpy-server / H.264 frames</div>
+
+    <h3 style="margin-top:20px">所有权边界</h3>
+    <table>
+      <thead><tr><th>模块</th><th>拥有</th><th>不拥有</th><th>失败行为</th></tr></thead>
+      <tbody>
+        <tr><td><b>PhoneMirror.vue</b></td><td>页面状态、设备选择、按钮、截图、全屏和诊断展示</td><td>ADB 进程、设备授权和视频解码资源</td><td>只显示后端返回的真实状态，不乐观标记 streaming</td></tr>
+        <tr><td><b>PhoneMirrorManager</b></td><td>活动会话、generation、资源回收、单设备占用</td><td>具体 ADB 命令和浏览器渲染</td><td>停止或替换会话时先释放旧资源，再启动新会话</td></tr>
+        <tr><td><b>ADB Adapter</b></td><td>私有 Server 端口、设备列表、配对、forward</td><td>媒体协商和 UI</td><td>超时后返回分类错误，不泄露配对码和完整命令行</td></tr>
+        <tr><td><b>scrcpy Adapter</b></td><td>服务端推送、启动参数、元数据和编码帧</td><td>视频转码和用户授权决定</td><td>服务退出或首次元数据超时即结束会话</td></tr>
+        <tr><td><b>Generic WebRTC</b></td><td>PeerConnection、视频轨、H.264 sample、连接状态</td><td>设备发现和手机电源状态</td><td>连接失败关闭会话，不无限重试同一失效 offer</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="lifecycle">
+    <div class="kicker">04 / 会话生命周期</div>
+    <h2>所有异步结果都绑定 generation，迟到事件不能污染新会话。</h2>
+    <div class="timeline">
+      <div class="timeline-row"><time>STEP 01</time><div><b>检测环境</b><small>查找 ADB、读取版本、启动独立 Server、扫描设备与无线服务。</small></div><span class="status done">detecting</span></div>
+      <div class="timeline-row"><time>STEP 02</time><div><b>校验设备</b><small>检查 serial、get-state=device、USB/Wi-Fi 类型和是否被当前应用占用。</small></div><span class="status done">device-ready</span></div>
+      <div class="timeline-row"><time>STEP 03</time><div><b>准备采集与控制</b><small>推送 scrcpy-server、创建 localabstract forward、启动视频与控制 socket。</small></div><span class="status next">starting</span></div>
+      <div class="timeline-row"><time>STEP 04</time><div><b>读取元数据</b><small>校验设备名、codec=h264、尺寸包和首帧；失败时清理 forward 与进程。</small></div><span class="status next">starting</span></div>
+      <div class="timeline-row"><time>STEP 05</time><div><b>协商视频</b><small>后端生成 SDP offer，前端创建 recvonly PeerConnection 并返回 answer。</small></div><span class="status next">negotiating</span></div>
+      <div class="timeline-row"><time>STEP 06</time><div><b>持续投屏</b><small>队列只保留少量最新帧；积压时等待新关键帧，不阻塞采集线程。</small></div><span class="status done">streaming</span></div>
+      <div class="timeline-row"><time>STEP 07</time><div><b>释放</b><small>关闭 PeerConnection、停止 scrcpy、移除 forward、清理远程 JAR，并推进 generation。</small></div><span class="status blocked">released</span></div>
+    </div>
+    <div class="code">idle
+  → detecting
+  → device-ready
+  → starting
+  → negotiating
+  → streaming
+  → stopping
+  → released
+
+任意阶段 → failed
+  ├─ recoverable：设备重连后可重新开始
+  ├─ requires-user-action：授权、解锁、开启无线调试
+  └─ unavailable：ADB/scrcpy 缺失或平台不支持</div>
+  </section>
+
+  <section class="section" id="protocol">
+    <div class="kicker">05 / 接口与数据结构</div>
+    <h2>信令走 Tauri IPC，不新增局域网投屏 HTTP 路由。</h2>
+    <table>
+      <thead><tr><th>命令</th><th>请求</th><th>返回</th><th>约束</th></tr></thead>
+      <tbody>
+        <tr><td><code>phone_mirror_scan_cmd</code></td><td>无</td><td><code>MirrorInventory</code></td><td>仅主窗口；最长 8 秒，取消旧扫描。</td></tr>
+        <tr><td><code>phone_mirror_pair_cmd</code></td><td><code>address</code>, <code>code</code>, <code>connectAddress?</code></td><td>配对与连接结果</td><td>仅私网 IP；配对码 6 位数字；30 秒超时。</td></tr>
+        <tr><td><code>phone_mirror_connect_cmd</code></td><td><code>address</code></td><td>设备快照</td><td>连接后必须重新验证 <code>get-state</code>。</td></tr>
+        <tr><td><code>phone_mirror_start_cmd</code></td><td><code>serial</code>, <code>quality</code></td><td><code>sessionId</code>, <code>offer</code></td><td>serial 不得以 <code>-</code> 开头，不得包含空白。</td></tr>
+        <tr><td><code>phone_mirror_answer_cmd</code></td><td><code>sessionId</code>, <code>sdp</code></td><td>接受状态</td><td>SDP 长度有界，只接受 answer。</td></tr>
+        <tr><td><code>phone_mirror_stop_cmd</code></td><td><code>sessionId</code></td><td>释放结果</td><td>幂等；旧 sessionId 不影响新会话。</td></tr>
+        <tr><td><code>phone_mirror_diagnostics_cmd</code></td><td><code>sessionId?</code></td><td>脱敏诊断</td><td>不含 SDP、配对码、画面和完整命令输出。</td></tr>
+      </tbody>
+    </table>
+
+    <div class="grid-2" style="margin-top:14px">
+      <article class="card">
+        <b>MirrorDevice</b>
+        <p><code>serial</code>、<code>name</code>、<code>model</code>、<code>transport</code>、<code>status</code>、<code>detail</code>。首版 <code>platform</code> 固定为 android。</p>
+      </article>
+      <article class="card">
+        <b>MirrorSessionSnapshot</b>
+        <p><code>sessionId</code>、<code>generation</code>、<code>state</code>、<code>quality</code>、<code>width</code>、<code>height</code>、<code>fps</code>、<code>bitrateBps</code>、<code>firstFrameMs</code>、<code>error</code>。</p>
+      </article>
+    </div>
+
+    <h3 style="margin-top:20px">画质档位</h3>
+    <table>
+      <thead><tr><th>档位</th><th>最大尺寸</th><th>码率目标</th><th>帧率上限</th><th>适用场景</th></tr></thead>
+      <tbody>
+        <tr><td><b>速度优先</b></td><td>720p</td><td>2 Mbps</td><td>20</td><td>无线调试、弱 Wi-Fi、优先降低延迟。</td></tr>
+        <tr><td><b>平衡模式</b></td><td>1080p</td><td>4 Mbps</td><td>30</td><td>默认选择，USB 和稳定局域网。</td></tr>
+        <tr><td><b>清晰优先</b></td><td>1440p</td><td>8 Mbps</td><td>30</td><td>USB、查看文字和静态界面。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="modules">
+    <div class="kicker">06 / 代码落点</div>
+    <h2>新增模块保持独立，现有文件只做最小接线。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>计划新增</b>
+        <ul class="clean">
+          <li><code>src-tauri/src/phone_mirror/</code>：设备、会话和命令。</li>
+          <li><code>src-tauri/src/media/webrtc_video.rs</code>：通用视频 offer transport。</li>
+          <li><code>src/modules/PhoneMirror.vue</code>：投屏页面。</li>
+          <li><code>src/style/12-phone-mirror.css</code>：页面样式。</li>
+          <li><code>src-tauri/resources/scrcpy-server</code>：固定版本与许可证说明。</li>
+          <li>手机投屏专项测试、fixture ADB 与模拟 scrcpy 服务。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>有限修改</b>
+        <ul class="clean">
+          <li><code>Cargo.toml</code>：拆出 <code>media-rtc</code> 与 <code>phone-mirror</code> feature。</li>
+          <li><code>lib.rs</code>：注册手机投屏命令与 Manager 状态。</li>
+          <li><code>modules/index.js</code>：增加 <code>mirror</code> 模块和别名。</li>
+          <li><code>App.vue</code>：增加侧栏入口、页面挂载和独立主区 class。</li>
+          <li><code>style.css</code>：导入手机投屏样式。</li>
+          <li>macOS <code>Info.plist</code>：无线 ADB mDNS 需要的本地网络与 Bonjour 声明。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="code"><span class="key">Feature 拆分</span>
+media-rtc = ["dep:webrtc", "dep:rtc", "dep:async-trait", "dep:bytes"]
+phone-mirror = ["media-rtc"]
+
+<span class="key">约束</span>
+phone-mirror 不依赖 share-capture / openh264 / enigo
+移动端构建关闭 phone-mirror
+发布桌面包默认启用，但页面仍做运行时能力检测</div>
+    <div class="callout warning"><strong>当前 <code>share-webrtc</code> 不能直接作为依赖：</strong>它同时引入桌面采集、软件编码和输入注入。手机投屏只需要 WebRTC 视频发送能力，必须拆出轻量 feature，避免无意义地扩大构建和安装包。</div>
+  </section>
+
+  <section class="section" id="adb">
+    <div class="kicker">07 / ADB 与无线配对</div>
+    <h2>复用系统 ADB 二进制，但不复用用户现有 ADB Server 状态。</h2>
+    <div class="grid-3">
+      <article class="card"><b>路径发现</b><p>依次检查 <code>ANDROID_HOME</code>、<code>ANDROID_SDK_ROOT</code>、PATH、macOS Android SDK、Windows LocalAppData SDK 和 Linux 常见目录。</p></article>
+      <article class="card"><b>私有密钥</b><p>设置应用专属 <code>ANDROID_USER_HOME</code>。首次 USB 授权由手机确认，不导入第三方 ADB 私钥，也不修改用户 IDE 的密钥。</p></article>
+      <article class="card"><b>ADB Server</b><p>默认复用系统 5037 ADB Server，避免多个 Server 抢占 USB；没有可用服务时由 ADB 自动启动。应用只清理自己的 forward 和远端临时文件。</p></article>
+      <article class="card"><b>USB 发现</b><p>解析 <code>adb devices -l</code> 的 serial、device/unauthorized/offline、model 和 transport_id。</p></article>
+      <article class="card"><b>无线发现</b><p>解析 <code>adb mdns services</code> 的 <code>_adb-tls-pairing._tcp</code> 与 <code>_adb-tls-connect._tcp</code>，只接受私网地址。</p></article>
+      <article class="card"><b>配对失败</b><p>区分端口拒绝、超时、认证失败、网络不可达和协议中断。日志不包含配对码、证书或完整 ADB 输出。</p></article>
+    </div>
+    <div class="callout bad"><strong>不做自动安装：</strong>ADB 缺失时显示安装指引和诊断，不在后台下载未知平台工具。后续若打包平台工具，需要单独完成许可、签名、更新和供应链审计。</div>
+  </section>
+
+  <section class="section" id="media">
+    <div class="kicker">08 / scrcpy 与媒体传输</div>
+    <h2>采集与控制参数固定，移动端编码由设备完成。</h2>
+    <div class="code"><span class="key">scrcpy-server 4.x 参数</span>
+CLASSPATH=/data/local/tmp/ccflash-scrcpy-&lt;scid&gt;.jar \
+app_process / com.genymobile.scrcpy.Server 4.0 \
+  scid=&lt;scid&gt; \
+  tunnel_forward=true \
+  control=true \
+  audio=false \
+  video_codec=h264 \
+  video_bit_rate=&lt;quality.bitrate&gt; \
+  max_size=&lt;quality.maxDimension&gt; \
+  max_fps=&lt;quality.maxFps&gt; \
+  video_codec_options=i-frame-interval:int=1,profile:int=1 \
+  power_on=false \
+  stay_awake=false \
+  clipboard_autosync=false \
+  cleanup=true</div>
+    <div class="grid-2" style="margin-top:14px">
+      <article class="card">
+        <b>帧读取</b>
+        <p>读取 scrcpy 4.x 的 dummy byte、设备名、codec、尺寸包和编码帧。配置包只用于初始化，不把 SPS/PPS 当作可显示画面。</p>
+      </article>
+      <article class="card">
+        <b>队列与恢复</b>
+        <p>最多保留 2 至 3 个待发送帧。积压时淘汰旧帧，等待新的关键帧，避免延迟不断增长。旋转后推进 source epoch。</p>
+      </article>
+      <article class="card">
+        <b>WebRTC</b>
+        <p>后端创建 H.264 视频轨并发送 SDP offer；前端只接收视频，不创建控制 DataChannel。连接建立后才接受 H.264 sample。</p>
+      </article>
+      <article class="card">
+        <b>清理</b>
+        <p>停止时关闭 PeerConnection、终止 app_process、删除 forward、删除远程 JAR。任何一步失败都写入脱敏诊断，但不阻止其他清理步骤。</p>
+      </article>
+    </div>
+    <div class="callout warning"><strong>黑屏边界：</strong>系统锁屏、安全支付页、DRM 内容和部分厂商安全界面可能返回黑屏或空帧。产品文案只提示“当前页面不允许采集”，不尝试绕过系统保护。</div>
+  </section>
+
+  <section class="section" id="security">
+    <div class="kicker">09 / 安全、隐私与稳定性</div>
+    <h2>设备命令只从主窗口进入，媒体不落到磁盘。</h2>
+    <table>
+      <thead><tr><th>风险</th><th>控制</th><th>验收证据</th></tr></thead>
+      <tbody>
+        <tr><td>恶意 serial 或参数注入</td><td>命令使用参数数组，不经过 shell；serial 禁止前导 <code>-</code>、空白和控制字符。</td><td>参数校验单测与伪造 ADB fixture。</td></tr>
+        <tr><td>与用户 ADB/IDE 冲突</td><td>独立密钥目录与专用 Server 端口，退出只清理自己的进程。</td><td>模拟已有 5037 Server 时本功能仍可独立启动。</td></tr>
+        <tr><td>配对码或设备信息泄漏</td><td>配对码不持久化、不进入 URL、不写日志；诊断只保留错误分类。</td><td>日志扫描不包含 6 位配对码和 SDP。</td></tr>
+        <tr><td>画面被网络访问</td><td>当前版本只走 Tauri IPC 与 WebRTC 本机协商，不注册投屏 HTTP API。</td><td>局域网设备无法请求手机投屏命令或视频路由。</td></tr>
+        <tr><td>慢消费者导致内存增长</td><td>媒体队列固定上限；帧超限直接淘汰；不累积未发送 sample。</td><td>模拟低带宽接收端时 RSS 有界。</td></tr>
+        <tr><td>应用退出后残留进程</td><td>RAII 清理、Drop/session 终止和独立 Server stop；远程 JAR 带 cleanup。</td><td>停止、崩溃兜底和正常退出三条路径均无残留。</td></tr>
+        <tr><td>旧会话事件覆盖新界面</td><td>sessionId + generation 双重校验；旧 offer、旧帧、旧错误全部丢弃。</td><td>快速连续开始/停止/切换设备竞态测试。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="verify">
+    <div class="kicker">10 / 实施阶段与验证</div>
+    <h2>先证明设备链，再证明媒体链，最后做真实机型矩阵。</h2>
+    <div class="grid-3">
+      <article class="card">
+        <b>P0 · 三端环境与设备</b>
+        <p>ADB/HDC/Java/系统采集设备检测，Android 配对，鸿蒙地址连接，权限与错误分类。</p>
+      </article>
+      <article class="card">
+        <b>P1 · 统一媒体链路</b>
+        <p>三端 H.264 帧协议、关键帧恢复、通用 WebRTC、首帧、画质和进程清理。</p>
+      </article>
+      <article class="card">
+        <b>P2 · 三端稳定性</b>
+        <p>授权等待、锁屏、拔线、Wi-Fi 断开、快速切换、退出恢复、长会话和平台差异。</p>
+      </article>
+    </div>
+
+    <h3 style="margin-top:20px">验证矩阵</h3>
+    <table>
+      <thead><tr><th>层级</th><th>场景</th><th>通过标准</th></tr></thead>
+      <tbody>
+        <tr><td>Rust 单测</td><td>设备解析、地址校验、错误分类、generation、帧队列</td><td>异常输入全部拒绝；无明文敏感输出。</td></tr>
+        <tr><td>Fixture 集成</td><td>伪 ADB 输出、伪配对服务、伪 scrcpy 元数据与 H.264</td><td>完整状态机可运行，停止后无子进程和 forward 残留。</td></tr>
+        <tr><td>WebRTC 集成</td><td>offer / answer、单一视频轨、首帧、断线</td><td>视频轨可协商，连接失败时状态为 failed，不无限等待。</td></tr>
+        <tr><td>前端组件</td><td>ADB 缺失、待授权、无设备、连接中、投屏、错误、已断开</td><td>每个状态都有真实文案和下一步动作。</td></tr>
+        <tr><td>Android 真机</td><td>Android 11 / 13 / 16，USB 与无线调试</td><td>首帧、旋转、锁屏、拔线、重连和停止均符合预期。</td></tr>
+        <tr><td>iPhone 真机</td><td>macOS 14+，USB 信任、首次相机授权、锁屏与重连</td><td>真实权限/信任错误可见，首帧、拔线和停止符合预期。</td></tr>
+        <tr><td>鸿蒙真机</td><td>USB 与 HDC 无线，Java/HDC 组件完整</td><td>地址错误、未授权、断网和组件缺失可解释，首帧与停止符合预期。</td></tr>
+        <tr><td>平台</td><td>macOS 14+ 与 Windows 10/11</td><td>Android 在两端通过；iPhone/鸿蒙按支持矩阵在 macOS 验证。</td></tr>
+        <tr><td>长稳</td><td>连续投屏 30 分钟</td><td>内存、句柄和延迟有界；无 session 泄漏。</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><strong>当前环境事实：</strong>本机已发现 ADB，scrcpy-server 已随应用固定嵌入；当前 Android、iPhone 与鸿蒙设备清单均为空。代码级构建、协议和故障路径已验证，但不能用 fixture、预览画面或 helper 空清单替代三端真机媒体验收。</div>
+  </section>
+
+  <section class="section" id="limits">
+    <div class="kicker">11 / 后续扩展</div>
+    <h2>三端代码链路已接通，下一步以真机矩阵和发布材料收口。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>下一步</b>
+        <ul class="clean">
+          <li>三端各完成至少一轮真实设备首帧、断线、重连和停止验收。</li>
+          <li>每端完成 30 分钟长稳，确认进程、端口、转发和临时资源无泄漏。</li>
+          <li>复核 HOScrcpy 再分发条款、第三方 NOTICE 和发布包签名。</li>
+          <li>iPhone AirPlay 与手机触控/音频继续作为独立范围评估。</li>
+          <li>把真实设备结果回填本矩阵，未通过项不得标为已完成。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>进入下一阶段的条件</b>
+        <ul class="clean">
+          <li>三端真实设备矩阵、权限拒绝和异常恢复路径通过。</li>
+          <li>复用系统 ADB Server，避免多个 ADB Server 抢占 USB 设备；应用自有转发端口在会话结束时清理。</li>
+          <li>三端 30 分钟长稳通过，停止、崩溃兜底和退出无残留。</li>
+          <li>第三方组件版本、许可证、来源和再分发材料齐备。</li>
+          <li>UI 只展示真实可用状态，失败原因和下一步动作可解释。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <p class="footer">CC Flash · 手机投屏技术实现方案 v1 · 2026-12-13 · 与 <a href="CC-Flash-手机投屏UI设计方案-v1.html">UI 设计方案</a> 配套维护</p>
+</main>
+</body>
+</html>

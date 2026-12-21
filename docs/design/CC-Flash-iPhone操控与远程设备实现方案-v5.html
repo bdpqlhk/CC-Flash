@@ -1,0 +1,245 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · iPhone 操控与远程设备实现方案 v5（BLE HID 落地设计 · 基于 v4 选型与幕布评估借鉴 · 零包体增量）</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f5f6f8;color:#1f2430;line-height:1.75}
+.layout{display:flex;max-width:1280px;margin:0 auto;gap:0;align-items:flex-start}
+nav.toc{position:sticky;top:0;width:230px;flex:0 0 230px;background:#eef0f3;min-height:100vh;padding:28px 18px;box-sizing:border-box}
+nav.toc h2{font-size:15px;margin:0 0 12px;color:#5a6474}
+nav.toc a{display:block;font-size:13px;color:#3a4553;text-decoration:none;padding:5px 8px;border-radius:6px;margin-bottom:2px}
+nav.toc a:hover{background:#e2e6ec}
+nav.toc a.sec{font-weight:700;color:#1f2430;margin-top:10px}
+main{flex:1;min-width:0;padding:34px 34px 60px;max-width:1280px;box-sizing:border-box}
+h1{font-size:26px;margin:6px 0 4px}
+h2{font-size:21px;border-bottom:2px solid #d7dce3;padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin:26px 0 10px}
+.meta{color:#5a6474;font-size:13px;margin:10px 0 18px}
+.doc-status{border-left:4px solid #4f8af7;padding:10px 14px;background:#fff;border-radius:6px;font-size:13px;margin:14px 0 20px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:#fff}
+td,th{border:1px solid #dfe3ea;padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+pre{background:#1e2430;color:#d8e0ee;padding:16px 18px;border-radius:10px;overflow:auto;font-size:12.5px;line-height:1.6}
+.callout{border-left:4px solid #f2b441;background:#fff7e6;padding:10px 14px;border-radius:6px;margin:14px 0;font-size:13.5px}
+.callout.blue{border-left-color:#4f8af7;background:#f0f5ff}
+.callout.gray{border-left-color:#8a94a6;background:#f2f3f5}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:700;margin-right:6px}
+.tag.ok{background:#0f9d6a;color:#fff}
+.tag.no{background:#8a94a6;color:#fff}
+.tag.plan{background:#4f8af7;color:#fff}
+.small{color:#5a6474;font-size:12.5px}
+@media (max-width:1080px){nav.toc{display:none}.layout{display:block}nav.toc{position:static;width:auto;min-height:0}}
+</style></head><body>
+<div class="layout">
+<nav class="toc">
+<h2>目录</h2>
+<a href="#s1" class="sec">一、目标与设计输入</a>
+<a href="#s2" class="sec">二、架构总设计（分层落地）</a>
+<a href="#s3" class="sec">三、hid-bridge 进程设计</a>
+<a href="#s4" class="sec">四、P0 双探针实现设计</a>
+<a href="#s5" class="sec">五、事件映射与指针直通交互</a>
+<a href="#s6" class="sec">六、Rust 侧集成点</a>
+<a href="#s7" class="sec">七、前端改造</a>
+<a href="#s8" class="sec">八、远程链路整合</a>
+<a href="#s9" class="sec">九、配对引导与生命周期</a>
+<a href="#s10" class="sec">十、体积约束核算</a>
+<a href="#s11" class="sec">十一、分期与验收 DoD</a>
+<a href="#s12" class="sec">十二、风险与对策</a>
+<a href="#s13" class="sec">十三、真机验证清单</a>
+<a href="#s14" class="sec">附录：版本关系与借鉴映射</a>
+</nav>
+<main>
+<h1>iPhone 操控与远程设备实现方案 v5</h1>
+<div class="meta">CC Flash · BLE HID 落地设计 · 免装 WDA · 零安装 · 不增加产物包体积 · 2026-12-17</div>
+<div class="doc-status">
+<b>文档状态</b>：实现方案（基于 <b>v4 可行方案</b>的 BLE HID 选型，融合<b>幕布评估</b>的四条架构借鉴，从"选型论证"深化为"落地设计"——具体到模块、进程协议、交互模型、代码结构与逐期验收）。v1–v4 全部保留未动。设计输入：① v4 选型结论（BLE HID 主线 + P0 双探针）；② 幕布评估借鉴——InputTransport 按平台分派（与现有 InputHandle 架构同构）、画面与输入解耦、额外通道+稳定回退、不改技术选型；③ 代码现状核实（下表）。
+</div>
+<h3 style="margin-top:18px">设计输入③：代码现状核实（实现所依赖的既有事实）</h3>
+<table>
+<tr><th style="width:30%">既有事实</th><th style="width:34%">位置</th><th>v5 复用方式</th></tr>
+<tr><td>统一事件模型 <code>InputEvent</code>（Touch/Scroll/Key/Text，serde tagged）+ 能力位 <code>ControlCapabilities{pointer,keyboard,text}</code> + <code>InputHandle</code> 队列（128 容量、spawn_deferred 延迟附加）</td><td><code>phone_mirror/input.rs</code></td><td>直接复用：HID 作为新的 <code>InputHandle</code> 后端，事件模型与能力位不变</td></tr>
+<tr><td>iPhone 操控装配点唯一：<code>ArcflowIphoneControl::discover()</code> 返回 (input, control, extra_children)</td><td><code>phone_mirror/iphone.rs:396</code></td><td>替换点：HID bridge discover 优先，Arcflow 降级为回退（P2 收尾移除）</td></tr>
+<tr><td>Swift helper 构建模式：build.rs swiftc → OUT_DIR → zst 嵌入 → 会话期释放为可执行</td><td><code>build.rs:150-204</code>（iphone-capture / harmony-video-bridge 同款）</td><td>hid-bridge 完全复用该模式（第三个 Swift helper）</td></tr>
+<tr><td>画面链路：H.264 直通 WebRTC（不重编码），投屏采集三平台已实现</td><td><code>media/webrtc_video.rs</code>、<code>phone_mirror/provider.rs</code></td><td><b>零改动</b>（画面与输入解耦）</td></tr>
+<tr><td>前端输入现为绝对坐标触摸模型（getBoundingClientRect 换算 → Touch 事件）</td><td><code>PhoneMirror.vue</code> pointerDown/pointerMove</td><td>iPhone+HID 会话切换为指针直通模式（第五节）</td></tr>
+</table>
+
+<h2 id="s1">一、目标与设计输入</h2>
+<p>把 v4 的 BLE HID 选型落成可施工设计：<b>iPhone 端零安装</b>（蓝牙配对一次），Mac 端伪装标准蓝牙键鼠实现操控；画面链路、会话框架、录屏、远程 relay 全部复用现状零改动；最终移除 Arcflow Connect 依赖。交互模型采用<b>指针直通</b>（v4 已定），v5 补齐其实现层设计（指针捕获/双光标问题，见第五节）。</p>
+<div class="callout blue"><b>三条设计原则（源自幕布评估借鉴）</b>：① 操控是<b>新增 InputTransport</b>，不是重写——会话框架/事件模型/能力位全复用；② 画面与输入<b>通道解耦</b>——画面维持 AVFoundation/AirPlay+WebRTC，HID 只管输入；③ <b>额外通道+稳定回退</b>——HID 不可用时回退 Arcflow（过渡期）或降级仅观看，任何失败不拖垮投屏会话。</div>
+
+<h2 id="s2">二、架构总设计（分层落地）</h2>
+<pre>
+┌────────────── 前端 PhoneMirror.vue ──────────────┐
+│ 画面: video 元素 ← WebRTC ← H264 直通(零改动)      │
+│ 输入: iPhone+HID 会话 → 指针直通模式(Pointer Lock) │
+│       其余平台 → 现有绝对坐标触摸模型(零改动)        │
+└───────────────┬──────────────────────────────────┘
+                │ InputEvent(现有模型, 走 IPC/ws → Rust)
+┌───────────────▼──────────────────────────────────┐
+│ manager.rs 会话框架(零改动) → InputHandle 分派      │
+│   ├─ Android → scrcpy control   (现状)            │
+│   ├─ Harmony → hosscrcpy control (现状)           │
+│   ├─ iPhone → iphone_hid.rs (新增) ──hid-bridge──▶ 系统蓝牙 ──▶ iPhone(配对一次)
+│   └─ iPhone(回退) → ArcflowIphoneControl (过渡期保留, P2 移除)
+└──────────────────────────────────────────────────┘
+录屏(MediaRecorder 前端) / 截图 / 全屏 / 更换背景: 零改动, 天然覆盖 iPhone+HID 会话
+</pre>
+<p class="small">能力位驱动 UI：HID 配对成功 → <code>ControlCapabilities{pointer:true, keyboard:true, text:true}</code>（text 受限标注）→ 工具栏操控提示与输入按钮按现状逻辑自动启用；未配对 → pointer:false → 仅观看 + 配对引导卡片。</p>
+
+<h2 id="s3">三、hid-bridge 进程设计</h2>
+<h3>3.1 进程模型（复用 iphone-capture 同款模式）</h3>
+<table>
+<tr><th style="width:24%">项</th><th>设计</th></tr>
+<tr><td>形态</td><td>独立 Swift helper 可执行 <code>hid-bridge</code>（build.rs swiftc 编译 → zst 嵌入 → 会话期释放到数据目录，与 iphone-capture/harmony-video-bridge 完全同构）</td></tr>
+<tr><td>技术栈（P0 定栈）</td><td>CoreBluetooth（BLE HOG）或 IOBluetooth（经典 HID），见第四节双探针</td></tr>
+<tr><td>与 Rust 通信</td><td>stdin/stdout <b>JSON 行协议</b>（与 Arcflow 桥同款交互形态，替换其实现）</td></tr>
+<tr><td>生命周期</td><td>投屏会话启动（或用户手动开启"无线操控"）时拉起；会话结束/应用退出时终止；崩溃由 Rust 侧守护重启（进程槽 <code>child_slot</code> 现有机制）</td></tr>
+<tr><td>权限</td><td>macOS 蓝牙权限（Tauri Info.plist 增加 <code>NSBluetoothPeripheralUsage</code> 说明文案）；DMG 直发无沙盒限制</td></tr>
+</table>
+<h3>3.2 进程协议</h3>
+<pre>
+Rust ──stdin──▶  {"cmd":"init","stack":"ble|classic","name":"CC Flash 指针","serial":"…"}
+                 {"cmd":"start-advertise"}            // 开始 HID 广播
+                 {"cmd":"send","report":"mouse|key|wheel","dx":..,"dy":..,"buttons":..,"code":..,"delta":..}
+                 {"cmd":"stop-advertise"} / {"cmd":"shutdown"}
+hid-bridge ──stdout──▶  {"event":"state","value":"advertising|connected|bonded|disconnected"}
+                        {"event":"pairing-request"}   // 触发前端引导卡片
+                        {"event":"error","code":..,"message":..}
+Rust ──事件分派──▶ InputHandle.send(InputEvent::…)  // 能力位随 state 更新
+</pre>
+<p class="small">设计约束：所有下行事件带状态机校验（未 connected 时 send 返回错误）；心跳行每 5s（Rust 侧超时判定 bridge 存活）；协议字段与 <code>iphone_control.rs</code> 现有 Bridge 结构对齐，降低替换成本。</p>
+
+<h2 id="s4">四、P0 双探针实现设计（2 天，先刺定栈）</h2>
+<table>
+<tr><th style="width:16%">探针</th><th style="width:44%">实现要点</th><th>通过判据（真机）</th></tr>
+<tr><td><b>P0-A<br>BLE HOG</b><br><span class="small">CoreBluetooth 外设模式</span></td><td>CBPeripheralManager 发布 HID Service <code>0x1812</code>（Report Map <code>0x2A2B</code>：标准鼠标+键盘 descriptor 模板；Report <code>0x2A4D</code>+Report Reference <code>0x2908</code>；Protocol Mode <code>0x2A4E</code>；Boot Keyboard/Mouse；HID Information <code>0x2A4A</code>）；广播包含 <code>0x1812</code> UUID + appearance（0x03C2 键鼠组合）+ Local Name</td><td>iPhone 蓝牙设置出现「CC Flash 指针」→ 配对成功 → 辅助功能指针出现 → 移动/点击生效</td></tr>
+<tr><td><b>P0-B<br>经典蓝牙 HID</b><br><span class="small">IOBluetooth</span></td><td>注册 BR/EDR HID device：L2CAP PSM 17（HID Control）/ 19（HID Data）监听，SDP 记录声明 HIDClass 设备，HID report 通道收发</td><td>同上</td></tr>
+</table>
+<div class="callout"><b>决策规则</b>：两探针均通 → 选 BLE（实现干净、macOS/iOS 生态主力）；仅经典通 → 用经典；均不通（系统拦截 HID 身份发布）→ 触发 v4 §2.1 回退决策（v3 WDA / ESP32 硬件桥 / iPhone Mirroring 调研），沉没成本仅 2 天。<b>探针代码即 P0-A/B 骨架，选通后直接演进为 hid-bridge 主体</b>，不写一次性代码。</div>
+
+<h2 id="s5">五、事件映射与指针直通交互（v5 新增实现设计）</h2>
+<h3>5.1 双光标问题与指针捕获（关键交互）</h3>
+<p>直通模型下若不捕获 Mac 光标：用户动鼠标 → iPhone 光标动，<b>Mac 光标也在动</b>（双光标），且鼠标滑出画布后操控中断。解法采用远程桌面同款范式：</p>
+<table>
+<tr><th style="width:20%">状态</th><th>行为</th></tr>
+<tr><td>观看态</td><td>鼠标悬停画布仅显示"点击开始操控"提示，不转发（避免误触）</td></tr>
+<tr><td><b>操控态</b></td><td>点击画布 → <code>requestPointerLock()</code>（Mac 光标隐藏）→ 此后全部 mousemove 增量（movementX/Y）、滚轮、键盘<b>直通 HID</b> → 画面中只见 iPhone 光标（录屏讲解场景即"键鼠接管 iPhone"）</td></tr>
+<tr><td>退出操控</td><td>Esc（Pointer Lock 保留 Esc 退出语义）或全屏工具条按钮；退出后回到观看态</td></tr>
+<tr><td>降级路径</td><td>WKWebView Pointer Lock 不可用时（P0 顺带验证）：退化为"悬停转发"——鼠标在画布内移动即转发相对位移（边界即停止），体验略降但可用；标注真机验证项</td></tr>
+</table>
+<h3>5.2 事件映射表（InputEvent → HID report）</h3>
+<table>
+<tr><th style="width:24%">事件（现有模型）</th><th style="width:38%">HID 映射</th><th>实现细节</th></tr>
+<tr><td>pointermove 增量（操控态）</td><td>鼠标 report：dx/dy（12bit 相对位移）</td><td>合并限流 ≤120Hz（BLE 连接间隔 7.5–15ms 内每间隔 1 report）；位移溢出分段发送</td></tr>
+<tr><td>mousedown/up</td><td>buttons bit0（左键）；右键 = bit1</td><td>iOS 指针模式右键可映射"返回"（系统行为，真机确认）</td></tr>
+<tr><td>按住拖动 / 长按</td><td>buttons 保持 + 位移流 / 零位移保持</td><td>拖动即 drag；按住不动即长按</td></tr>
+<tr><td>wheel</td><td>wheel report（刻度 ±n）</td><td>deltaY 累计换算刻度（经验值 53px/刻度起步，真机调参）；Shift+wheel → AC Pan 横向</td></tr>
+<tr><td>Key</td><td>键盘 report（HID usage code + modifier）</td><td>现有键盘捕获 textarea 逻辑复用，code 映射表（US 布局）；快捷键组合直接生效</td></tr>
+<tr><td>Text（输入文字 popover）</td><td>逐字符键序列（ASCII 直映射）</td><td>非 ASCII（中文等）提示"长文本请经 iPhone 输入法"（能力边界，UI 文案）</td></tr>
+</table>
+<div class="callout"><b>为什么放弃绝对坐标映射</b>：HID 鼠标是相对位移设备，iPhone 光标绝对位置宿主不可读，盲发"移动到画布 (x,y) 的位移"会持续漂移。直通模型 = 用户键鼠即操控器，投屏画面是回显窗口（远程桌面体验）。</div>
+
+<h2 id="s6">六、Rust 侧集成点（文件级清单）</h2>
+<table>
+<tr><th style="width:14%">操作</th><th style="width:28%">文件</th><th>内容</th></tr>
+<tr><td>新增</td><td><code>phone_mirror/iphone_hid.rs</code></td><td>HidBridgeControl：hid-bridge 进程管理（spawn/守护/协议收发）、状态机（advertising/connected）、实现 <code>InputHandle</code> 后端 trait（对齐 ArcflowIphoneControl 结构）、能力位上报</td></tr>
+<tr><td>新增</td><td><code>resources/hid-bridge.swift</code></td><td>CoreBluetooth/IOBluetooth 实现（P0 探针演进）：GATT 服务表 + report 编码 + 配对状态回调 + JSON 行协议</td></tr>
+<tr><td>修改</td><td><code>phone_mirror/iphone.rs:396</code></td><td>装配顺序：HidBridgeControl::discover() → Arcflow 回退 → 仅观看（额外 children 各自管理）</td></tr>
+<tr><td>修改</td><td><code>build.rs</code></td><td>hid-bridge.swift 编译 + zst 嵌入（照抄 iphone-capture 段，~40 行）</td></tr>
+<tr><td>修改</td><td><code>src-tauri/Info.plist / tauri.conf.json</code></td><td>蓝牙权限声明与用途文案</td></tr>
+<tr><td>移除（P2 收尾）</td><td><code>phone_mirror/iphone_control.rs</code></td><td>Arcflow 依赖整体删除（566 行），文档同步</td></tr>
+<tr><td>零改动</td><td>manager.rs / provider.rs / input.rs / media/ / scrcpy.rs / harmony.rs / airplay.rs</td><td>会话框架、采集、编码、传输全部不动</td></tr>
+</table>
+
+<h2 id="s7">七、前端改造（PhoneMirror.vue，有限改动）</h2>
+<ul>
+<li><b>输入模式切换</b>：会话为 iPhone 且能力位来自 HID 时，pointer 事件从"绝对坐标 Touch"切换为"指针直通"（点击画布 → Pointer Lock → movementX/Y/滚轮/键盘直发后端新 ws/IPC 消息）；其余平台路径不变</li>
+<li><b>操控状态指示</b>：操控态显示"已接管 · Esc 退出"角标；观看态画布提示"点击开始操控"</li>
+<li><b>配对引导卡片</b>：收到 pairing-request / pointer:false 时展示三步引导（Mac 开启广播 → iPhone 设置→蓝牙→选「CC Flash 指针」→ 配对后自动接管），配对成功自动收起</li>
+<li><b>录屏/截图/全屏/背景/录制按钮</b>：零改动（画面链路未变）</li>
+</ul>
+
+<h2 id="s8">八、远程链路整合（relay 宿主代理注入）</h2>
+<p>架构与 v3/v4 一致（6 位连接码、Ed25519 签名、WebRTC+TURN 零新增组件）。实现设计：</p>
+<pre>
+远程电脑(观看+操控) ──WebRTC+relay──▶ 宿主 Mac
+   画面: 投屏帧经 share v6 管线给远程端(现状能力延伸)
+   输入: 远程键鼠事件 ──relay──▶ 宿主 ──同一 InputHandle 分派──▶ iPhone HID / 安卓 / 鸿蒙
+</pre>
+<ul>
+<li>relay 消息协议新增 <b>mirror-input 帧</b>（复用 share/worker 协议扩展点，字段 = InputEvent 的 serde 结构，≈10KB）</li>
+<li>远程端体验与本机一致：键鼠接管 iPhone 光标（Pointer Lock 同款交互）</li>
+<li>安卓/鸿蒙远程操控 = 同一 mirror-input 帧走现有平台注入，<b>三平台统一一条透传链</b></li>
+<li>安全：mirror-input 帧仅对已通过连接码/签名验证的控制会话开放（复用现有权限链，不新增授权面）</li>
+</ul>
+
+<h2 id="s9">九、配对引导与生命周期</h2>
+<table>
+<tr><th style="width:18%">阶段</th><th>行为</th></tr>
+<tr><td>首次启用</td><td>操控页"开启无线操控"入口 → init + start-advertise → 引导卡片三步 → iPhone 配对（系统弹窗）→ state=connected → 自动进入操控态</td></tr>
+<tr><td>日常使用</td><td>bonded 设备自动重连（bridge 收到 connect 即上报，无需重新广播确认窗口 &gt; 30s）</td></tr>
+<tr><td>会话结束</td><td>投屏会话停止 → 默认保持后台连接（控制台可选"断开"）；应用退出 → shutdown</td></tr>
+<tr><td>多设备</td><td>多台 iPhone 各自配对同时连接（上限真机实测，P4）；每连接独立状态行</td></tr>
+<tr><td>异常</td><td>bridge 崩溃 → Rust 守护重启（≤2 次退避）→ 失败降级仅观看 + 明示错误；蓝牙被系统关闭 → 引导开启</td></tr>
+</table>
+
+<h2 id="s10">十、体积约束核算（红线）</h2>
+<table>
+<tr><th>增量项</th><th>形态</th><th>体积</th></tr>
+<tr><td>hid-bridge.swift（GATT/经典 HID + 协议）</td><td>源码编译，系统框架零依赖（参照 iphone-capture.zst=0.05MiB 实绩）</td><td>≈0.05–0.1 MiB（zst 嵌入后）</td></tr>
+<tr><td><code>iphone_hid.rs</code> + 前端改造</td><td>纯代码</td><td>≈50–100 KB</td></tr>
+<tr><td>relay mirror-input 帧</td><td>复用协议扩展点</td><td>≈10 KB</td></tr>
+<tr><td>WDA / 商业 agent / 外部二进制</td><td>不装不入包（v4 前提）</td><td>0</td></tr>
+<tr><td><b>合计</b></td><td colspan="2"><b>≈0.15–0.25 MB（红线满足；不含 P2 移除 Arcflow 的净减量）</b></td></tr>
+</table>
+
+<h2 id="s11">十一、分期与验收 DoD</h2>
+<table>
+<tr><th style="width:10%">期</th><th style="width:52%">交付</th><th>DoD（验收硬条件）</th><th style="width:12%">工作量</th></tr>
+<tr><td>P0</td><td>双探针（§4）：两个可运行骨架 + 真机配对/指针验证 + 定栈结论</td><td>iPhone 蓝牙可见→配对→指针移动/点击全链路至少一条探针通过；结论书面化</td><td>2 天</td></tr>
+<tr><td>P1</td><td>hid-bridge 鼠标全链路 + Rust 集成 + 前端指针直通（含 Pointer Lock 与降级路径）+ 配对引导</td><td>移动/点击/拖动/长按/滚轮可用；投屏+操控组合会话稳定 30 分钟；bridge 崩溃可恢复</td><td>2 周</td></tr>
+<tr><td>P2</td><td>键盘/快捷键/文字（含非 ASCII 边界文案）+ Arcflow 移除 + 多设备并发</td><td>英文/数字/快捷键注入正确；<code>iphone_control.rs</code> 删除后全功能回归通过；两台 iPhone 并发互不串扰</td><td>1 周</td></tr>
+<tr><td>P3</td><td>远程链路：relay mirror-input 帧 + 三平台统一透传 + 远程指针直通</td><td>跨网 relay 键鼠接管体验流畅；权限链不回退（未验证会话无法发 mirror-input）</td><td>1 周</td></tr>
+<tr><td>P4</td><td>真机矩阵回归 + 体积红线复核 + iPhone Mirroring 调研报告</td><td>验证清单（§13）全绿；DMG 体积差 ≤ 0.5 MB</td><td>0.5–1 周</td></tr>
+</table>
+<p class="small">合计 ≈ 4.5–5.5 周；P0 是唯一决策闸门，失败即触发 v4 §2.1 回退决策，不进入 P1。</p>
+
+<h2 id="s12">十二、风险与对策（实现级补充）</h2>
+<table>
+<tr><th style="width:36%">风险</th><th>对策</th></tr>
+<tr><td>macOS 限制第三方 HID 身份发布（P0 首刺）</td><td>双探针 2 天出结论；失败触发回退决策（v4 §2.1），沉没成本最小</td></tr>
+<tr><td>WKWebView Pointer Lock 支持不确定</td><td>P0 顺带验证；降级路径"悬停转发"已设计（§5.1），功能不缺失仅体验略降</td></tr>
+<tr><td>hid-bridge 进程崩溃/泄漏</td><td>child_slot 守护 + 退避重启 ≤2 次 + 失败降级仅观看；心跳超时判定（§3.2）</td></tr>
+<tr><td>HID report 速率压垮 BLE 链路</td><td>事件合并限流 ≤120Hz + 连接间隔协商 7.5–15ms（§5.2）；真机压测</td></tr>
+<tr><td>过渡期 HID/Arcflow 双通道行为差异</td><td>装配顺序 HID 优先、Arcflow 兜底（§6）；P2 移除 Arcflow 后单通道，避免长期双态</td></tr>
+<tr><td>桌面通过 ≠ 手机通过（录屏光标可见性）</td><td>iOS 光标由系统渲染在画面内，录屏产物自然含光标；真机录屏回放验证（P1 DoD）</td></tr>
+<tr><td>其余（签名/手势缺失/版本漂移/延迟）</td><td>沿 v4 §九对策，不重复</td></tr>
+</table>
+
+<h2 id="s13">十三、真机验证清单（P0–P4 逐期验收）</h2>
+<ul>
+<li>P0：两条探针各完成"配对→指针→点击"真机验证，产出选通结论与回退评估</li>
+<li>P1：移动/单击/双击/拖动/长按/滚轮命中率顺滑；Pointer Lock 进入/退出（Esc）顺滑；降级路径（悬停转发）可用；USB 投屏+HID、AirPlay 投屏+HID、纯蓝牙操控三组合各 30 分钟稳定</li>
+<li>P2：键盘/快捷键/文字注入正确；中文长文本提示边界清晰；两台 iPhone 并发；Arcflow 移除后 iPhone 投屏全功能回归（含投屏/录屏/截图/全屏/背景）</li>
+<li>P3：远程跨网键鼠接管流畅；未授权会话发 mirror-input 被拒；安卓/鸿蒙远程操控回归</li>
+<li>P4：iOS 15–18 × USB/AirPlay × 本机/远程矩阵全绿；现有三平台投屏/录屏/操控无退化；DMG 体积差 ≤ 0.5 MB</li>
+</ul>
+
+<h2 id="s14">附录：版本关系与借鉴映射</h2>
+<table>
+<tr><th style="width:12%">版本</th><th style="width:30%">定位</th><th>状态</th></tr>
+<tr><td>v1–v3</td><td>WDA 主线可行方案（选型/生态佐证/资料深读）</td><td>保留待评审</td></tr>
+<tr><td>v4</td><td>免装 BLE HID 可行方案（选型/能力边界/回退决策）</td><td>保留待评审</td></tr>
+<tr><td><b>v5（本篇）</b></td><td><b>BLE HID 实现方案（施工设计：进程协议/交互模型/文件级清单/逐期 DoD）</b></td><td>待评审选定后动工</td></tr>
+</table>
+<table>
+<tr><th style="width:44%">幕布评估借鉴</th><th>v5 落地形式</th></tr>
+<tr><td>InputTransport 按平台分派（未来 iPhone HID 预留位）</td><td>第二节架构图：<code>InputHandle</code> 分派新增 iPhone→hid-bridge 分支，安卓/鸿蒙/画面/录屏零改动</td></tr>
+<tr><td>画面与输入解耦（AirPlay 无输入回传）</td><td>HID 只管输入；画面维持 AVFoundation/AirPlay + WebRTC 直通（§2、§7 录屏截图全屏零改动）</td></tr>
+<tr><td>额外 provider + 稳定回退</td><td>HID 为叠加通道：HID→Arcflow 回退→仅观看 三级降级（§6/§9）；P0 失败触发 v4 回退决策不伤现有功能</td></tr>
+<tr><td>不因评估改变技术选型</td><td>v5 不动 v4 选型，仅将其深化为施工设计（§5 指针直通实现、§3 进程协议为 v4 未覆盖的净增内容）</td></tr>
+</table>
+
+<div class="meta">CC Flash · iPhone 操控与远程设备实现方案 v5 · 2026-12-17 · 设计输入：v4 可行方案 + 幕布评估借鉴 + 代码现状核实（iphone.rs:396 / input.rs / build.rs swift helper 模式）</div>
+</main>
+</div>
+</body></html>

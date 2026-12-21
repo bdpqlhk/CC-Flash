@@ -1,0 +1,10 @@
+scrcpy-server is bundled from scrcpy v4.0.
+
+Upstream: https://github.com/Genymobile/scrcpy
+Release: https://github.com/Genymobile/scrcpy/releases/tag/v4.0
+Download: https://github.com/Genymobile/scrcpy/releases/download/v4.0/scrcpy-server-v4.0
+SHA-256: 84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a
+License: Apache License 2.0
+
+The server is pushed to the connected Android device at runtime and removed
+after the mirroring session ends. CC Flash does not modify the upstream jar.

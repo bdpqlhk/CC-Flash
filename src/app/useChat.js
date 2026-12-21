@@ -11,6 +11,7 @@ export function useChat({
   // 数据真源(App.vue 所有, 本模块写入)
   chatMsgs,                         // ref<Array> 消息列表
   clearedTs,                        // ref<number> 清空显示水位
+  clearedId,                        // ref<number> 清空显示水位: 服务端 id 口径(时钟回拨免疫)
   // 环境与网络
   apiFetch, apiBase, running, isDesktop, isQrPetWindow,
   deviceNick,                       // () => string
@@ -43,6 +44,8 @@ export function useChat({
     const lastChat = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].timestamp : 0;
     const lastFile = fileEvents.value.reduce((mx, f) => Math.max(mx, f.timestamp || 0), 0);
     clearedTs.value = Math.max(clearedTs.value, lastChat, lastFile);
+    const lastChatId = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].id : 0;
+    clearedId.value = Math.max(clearedId.value, lastChatId);
     // 必须立即清显示列表: WS 在线时 loadChat 只由"新消息事件"触发, 安静的聊天室里
     // 清空后 loadChat 永远不来, 只设标记会表现为"点了清空没反应"(轮询时代的回归)
     chatMsgs.value = [];
@@ -89,7 +92,9 @@ export function useChat({
       // 签名必须覆盖完整 id 列表: 只比"条数+末条 id"时, 服务端删除末条后
       // 新消息复用同一 id, "删除+新增"在一次拉取内完成会被误判为没变化。
       let prevLastId = chatMsgs.value.length ? chatMsgs.value[chatMsgs.value.length - 1].id : 0;
-      const visible = msgs.filter((m) => m.timestamp > clearedTs.value);
+      const visible = msgs.filter(
+        (m) => m.id > clearedId.value || m.timestamp > clearedTs.value,
+      );
       // 签名包含引用状态: 服务端删除原消息后会清空引用，只比 id 会让本地
       // 消息对象保持旧 quote，引用原文永远不消失。
       const sig = visible
@@ -174,5 +179,5 @@ export function useChat({
   // 会话重置钩子: 重连/换端口时清在途互斥(在途补拉随旧会话一并作废)
   function resetChatInflight() { loadingChat = false; reloadChatQueued = false; }
 
-  return { chatMsgs, clearedTs, loadChat, clearChatDisplay, resetChatInflight };
+  return { chatMsgs, clearedTs, clearedId, loadChat, clearChatDisplay, resetChatInflight };
 }

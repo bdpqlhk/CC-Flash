@@ -1,0 +1,209 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-20 远程设备页三轮检查修复批</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-20 远程设备页三轮检查修复批</h1>
+<div class="meta">范围：<code>src/modules/RemoteWorkspace.vue</code>（远程设备页，home/devices/diagnostics 三屏）。用户三张截图标记：手机卡插画塌缩成小点、状态在线多处冗余。全程台账留痕于 <code>.deep-audit/LEDGER.md</code>；<b>改动留工作树未提交，等发版指令</b>。应用版本 1.3.2。</div>
+<div class="callout"><b>结论</b>三轮顺序检查（每轮全量复读最新代码、发现即修、修后回归），共修复 12 类问题：P1×4（插画塌缩 2px 实证 / 状态冗余按图去重 / "我的设备"死按钮 / 刷新误跳屏）、布局空洞与溢出 2 项、交互与样式细节 6 项、死代码清理一批。最终以 debug 全功能包真实壳冒烟验收。</div>
+
+<h2>一、用户标记项（按图修复）</h2>
+<table>
+<tr><th>标记</th><th>根因</th><th>修复</th></tr>
+<tr><td>手机卡插画塌缩成小黑点（截图②"这么明显的问题"）</td><td><code>.ap-monitor-screen.phone</code> width:42% 相对父级，父级 <code>.ap-monitor</code> 在 flex 行内 min-width:0 → 循环塌缩，Playwright 实测渲染 2px×4px</td><td>phone-row monitor 定宽 clamp(112px,18%,150px)，screen 改 100%；CC 徽章按屏宽缩放</td></tr>
+<tr><td>状态在线好几处（截图③）</td><td>副标题"服务在线 · 局域网可达"+右上徽标"服务在线"+卡头"可被连接/未开启"chip+设备页行内重复，同屏 4-5 处状态</td><td>服务状态只保留右上角徽标一处；副标题仅离线时显示"请先打开服务中心"指引；两处卡头 chip 删除（状态由行内 dot+文案承载，含正在控制/投屏设备名等增量信息）；设备页行改中性"同一局域网 · 连接码直达"</td></tr>
+</table>
+
+<h2>二、第一遍（标记项 + 全量通读）</h2>
+<ul>
+<li><b>"我的设备"死按钮</b>：<code>@click="openDevices"</code> 但 openDevices 全文件未定义，点击即 TypeError——改 <code>navigateTo('devices')</code>。</li>
+<li><b>顶部"刷新"误跳诊断页</b>：绑的是 loadDiagnostics（带 navigateTo）——改 refreshAll()（refreshStatus+loadIdentityInfo+loadMirrorSession，不导航）。</li>
+<li>手机区跨双列（grid-column:1/-1）消除右半空白洞；audit 时间补月日时分（<code>formatTime</code> 重写，列宽 52→84px）；触屏/≤620 输入框 16px 防 iOS 聚焦缩放；中性提示样式 <code>ap-muted-note</code>（手机卡说明去橙色）。</li>
+<li>死代码清理：11 个未引用 svg symbol（ri-monitor/arrow/lock/key/pause/play/expand/route/refresh/users/trash）、6 块死 CSS（ap-host-facts / ap-phone-facts / ap-connect-status / ap-device-id / ap-setting-tabs / switch，含 620px 媒体残留）、unused --rw-sans。</li>
+</ul>
+
+<h2>三、第二遍（复读新发现）</h2>
+<ul>
+<li><b>devices 屏空 pill</b>：topPillText 在 devices 屏返回空串但徽标仍渲染成空气泡——<code>v-if="topPillText"</code>。</li>
+<li><b>诊断屏"刷新"无效</b>：refreshAll 不含诊断面板——diagnostics 屏时补 loadDiagnostics()（同屏 navigateTo 早退不推栈）。</li>
+<li><code>connectStageTimer</code> 声明为 ref 却被当普通变量反复赋值（首次 clearInterval 传 Ref 对象被 NaN 化、纯靠兜底没炸）——改 <code>let</code>。</li>
+<li>刷新按钮文案随 1.2s 轮询闪"刷新中…"——改静态文案 + 仅禁用态；动态 aria-label 与可见文案不一致一并去除。</li>
+</ul>
+
+<h2>四、第三遍（复读收尾）</h2>
+<ul>
+<li><b>栅格行压缩溢出</b>：<code>.ap-home-surface</code> 是 flex 子项默认可收缩，内容超视口时 auto 行被均分压小（311.5px），手机插画溢出压到网络状态条——<code>flex:1 0 auto</code>：内容少照常撑满，内容多走页面滚动。</li>
+<li><code>.ap-dot.muted</code> 三处重复定义（--rw-faint/--text3/--rw-muted 级联只有最后生效）——收敛单一来源。</li>
+<li>诊断页"私钥保存在系统安全存储"中性说明去橙色；≤1100px 手机区 border-bottom 与网络条 border-top 双线去除。</li>
+<li>跨边界契约核对：前端 9 个 Tauri 命令（share_*×8 + phone_mirror_session_cmd）Rust 侧全部存在且注册 invoke_handler；SessionSnapshot serde camelCase 与前端 deviceName 取值一致。</li>
+<li>docs 命中的旧文案全在 docs/design/ 历史设计稿存档（v3/v4/v5 mock），活文档无旧口径，不改。</li>
+</ul>
+
+<h2>五、插画比例收缩（12-20 追加：用户反馈"电脑和手机的图太大了"）</h2>
+<ul>
+<li>电脑显示器插画 280×175 → <b>216×135</b>（<code>.ap-host-main</code> 列 minmax(280,.95fr)→minmax(0,216px)，≤900 档 196px，CC 徽章 52→44px）。</li>
+<li>手机插画 150×283 → <b>92×174</b>（<code>.ap-phone-row .ap-monitor</code> 定宽 92px，≤620 档 84px；CC 徽章 38→26px；圆角 18→14px）；≤620 单列时电脑插画限宽 216 居中。</li>
+<li>新坑实录：栅格项写 <code>margin:0 auto</code>+max-width 会退化成 fit-content，与 aspect-ratio+max-height 组合塌成 3.2px（Playwright 实测）——改 width:100% 定宽居中修复。</li>
+<li>数值断言：1180/768/360 三档实测 216(196)/92/216(92)，home surface 高 707px 回到 840 视口内不再滚动；debug 包重建+同步+真实壳截图复核。</li>
+</ul>
+
+<h2>六、验证（真实运行环境）</h2>
+<ul>
+<li>单测：node <code>--test src/*.test.js</code> 116/116 过（含皮肤 token 门禁、无硬编码色门禁）。</li>
+<li>渲染：Playwright 连真实后端（1688→1700 TCP 转发 + vite dev remotePreview），1180/768/360 三档 + 亮/暗色 + 整页 360 全览，零遮挡溢出、零 JS 报错。</li>
+<li>交互链路：我的设备→devices 屏（修复前抛错）→返回→刷新不跳屏→输码 5 位禁用/6 位启用→诊断与设置跳转+刷新重读。</li>
+<li><b>debug 包验收</b>：dist 重建 + com.ccflash.debug + D 角标 + dist-full（嵌入资源 6.67MiB mirror-harmony=on mirror-airplay=on）→ 真实壳切远程设备页截图确认：电脑/手机插画按定稿比例、状态仅右上角一处、中性提示色、无空洞；/Applications 副本已同步替换；旧实例优雅退出（osascript quit，未 pkill）。</li>
+</ul>
+
+<h2>七、空状态图标居中修复（12-20 追加：用户标记"图标没有居中展示"）</h2>
+<ul>
+<li>「还没有连接过的设备」空状态的笔记本图标贴在瓦片左上角——<code>.ap-connect-empty span{display:block}</code>（权重 0,1,1）压过 <code>.ap-empty-icon</code> 的 <code>display:grid; place-items:center</code>（0,1,0），svg 退化内联基线位。</li>
+<li>修复：<code>.ap-connect-empty .ap-empty-icon</code> 重申 grid 居中（0,2,0）；同型隐患排查 <code>.ap-network-item .ap-ico</code> / <code>.ap-network-row .ap-ico</code> / <code>.ap-avatar</code> 均安全。</li>
+<li>断言：dev 实例清空 trustedDevices 触发空状态，实测瓦片 42×42 / svg 20×20 / 偏移 11,11 精确居中；debug 包重建+同步+真实壳截图复核。</li>
+</ul>
+
+<h2>八、图标化改版批（12-20 追加：用户双图标记）</h2>
+<ul>
+<li><b>大图换线性图标</b>：电脑显示器渐变插画与手机 mock 整体删除（<code>ap-monitor</code> 全套 CSS 清零），换 <code>.ap-device-glyph</code> 瓦片（106px / 手机 84px）+ 新 sprite <code>ri-pc</code>/<code>ri-phone</code> 描边图标（64/44px）。</li>
+<li><b>两列宽度平分</b>：<code>.ap-home-surface</code> 列 1.6fr/.75fr → 1fr/1fr，实测 479/479。</li>
+<li><b>删入口</b>：这台电脑卡"我的设备"按钮删除（devices 屏无入口）；网络条"诊断与设置"按钮删除（刷新已有顶部按钮承担、系统权限入口在服务中心）——devices/diagnostics 两屏暂无入口，代码保留待定。</li>
+<li><b>去撑白</b>：surface <code>flex:0 0 auto</code> 贴内容，卡片底部空白消除。</li>
+<li>新坑实录：glyph 图标用 % 高度在列向 flex+aspect-ratio 容器循环解析回退 svg 固有 150px（360 档实测 84px 瓦片高 152）——改定值 64/44px。</li>
+<li>验证：node 116 过；三档断言（列宽 479=479、glyph 106/84/96、诊断按钮无、我的设备按钮无）；debug 包重建+同步+真实壳截图复核。</li>
+</ul>
+
+<h2>九、底栏贴底/分隔线/图标统一批（12-20 追加：用户单图标记）</h2>
+<ul>
+<li><b>底栏贴底</b>：网络状态条移出卡片成为页面级底栏——<code>.ap-home-page</code> flex 列 + <code>margin-top:auto</code> 贴住内容区底部，下方仅常规页边距；高度紧凑 82→62px。</li>
+<li><b>分隔线</b>：手机区加全宽 <code>border-top</code> 横线（桌面与 ≤1100 堆叠档都作为分区线）。</li>
+<li><b>图标统一</b>：电脑/手机 glyph 同规格 96px（icon 52px、圆角 20px），删除 .sm 差异档；两区内容行同加 <code>min-height:136px</code>，上下节奏对齐。</li>
+<li>验证：三档断言（glyph 96/96、netH 62、贴底间隙=页边距 24、分隔线 1px）+ debug 包重建同步 + 真实壳截图复核。</li>
+</ul>
+
+<h2>十、已阅灰戳与顶栏精简批（12-20 追加：用户两图标记）</h2>
+<ul>
+<li><b>文件卡"已阅"灰戳</b>：共享文件卡在既有 viewed 置灰之上，右上打灰色旋转戳（<code>.tx-stamp</code>，text3 色、rotate(-6deg)、字距 .22em）；remote 与已完成的直发卡两型同步，戳随卡片一体弱化（置灰逻辑不变）。</li>
+<li><b>远程设备页顶栏精简</b>：删顶部"刷新"按钮与 refreshAll()（1.2s/5s 轮询保留）；底栏"连接码直达"信息并入顶栏（<code>.ap-secure</code> 盾牌小字，置于状态徽标左侧）；整条网络状态底栏删除，相关 CSS 全族清零（devices 屏复用的 ap-network-row/ap-ico 与 ri-shield 保留）。</li>
+<li>验证：node 116 过；dev rig 注入 viewedFiles 实测灰戳渲染（灰/旋转/贴右）；三档断言 secure+pill 有、刷新与底栏无；debug 包重建+同步+真实壳截图复核。</li>
+</ul>
+
+<h2>十一、画质五档与远程控制卡改版批（12-20 追加：用户七图标记，三问选定后执行）</h2>
+<ul>
+<li><b>决策记录</b>：刷新连接码=界面重读（控制码系密钥派生，真轮换=换身份、清空可信库，不采）；本机设备名=这台电脑卡标题显示设备名（kicker 保留）；文案按拟定——省流描述行"720p · 15fps · 2.5 Mbps，弱网省流量"，hint 写"输入对方主页上的 6 位控制码"（去 Airhand 旧项目字样）。</li>
+<li><b>后端画质五档</b>（<code>share/model.rs</code>）：Saver 720p15/2.5M、Balanced 1080p30/4M、Fluid 1080p60/8M、Hd 1440p60/16M、Original 原始分辨率60/30M（0×0 哨兵由会话创建时按主显示器 xcap 探测落定，偶数化，探测不可用回退 2560×1440）；自适应阶梯 原画→高清→流畅→均衡→省流，恢复止步高清；解析兼容 legacy smooth/hd/720p/1080p；旧 hd(1080p30/6M) 保留为 Balanced 兼容中间步；连接会话默认画质 控制=均衡、观看=省流。cargo 266 过（含 5 个新画质用例）。</li>
+<li><b>连接会话画质生效边界（如实记录）</b>：ConnectRequest 为 deny_unknown_fields 严格协议——请求加字段会打断"新客户端→旧主机"连接；本轮不穿协议，前端 quality 已随 share_connect_code_cmd 携带（暂被忽略），生效待 capability 门禁协议批次（device-resolve 暴露能力位→仅对新主机携带）。连接会话当前默认均衡，会话内自适应降升档已按新阶梯工作。</li>
+<li><b>前端改版</b>（RemoteWorkspace + App.vue :device-name）：这台电脑卡 kicker+设备名标题；连接码卡 复制→对勾+已复制（2s 回落）+↻ 界面重读（旋转态、成败分路提示）；远程控制卡照设计稿改版——kicker"远程控制"+“连接到另一台设备”+对方的控制码 6 分位格（3+3 分组、自动进格/退格/整段粘贴、Enter 连接）+hint+画质分段选择器（默认均衡、本地持久化）+规格描述行+全宽连接控制。</li>
+<li>验证：dev rig 交互断言（6 格输入 482193→连接启用、原画描述切换、复制态对勾+已复制、刷新钮在）+ 真实壳远程设备页截图复核。</li>
+</ul>
+
+<h2>十二、布局重划/红章/画质三档批（12-20 追加：用户图 14 标记）</h2>
+<ul>
+<li><b>上下布局重划</b>：surface 撑满内容区（底部仅常规页边距，无留白）；上排双卡自适应、手机卡吸收纵向余量（行 minmax(140px,1fr)，手机行内容居中）；kicker 照设计稿改"本机"。</li>
+<li><b>已阅红章</b>：灰长方形 → 红色圆形印章（46px 双环 + rotate(-14deg) + 右下落款点，danger 色系），置灰逻辑不变。</li>
+<li><b>画质三档</b>：选择器只留 流畅/高清/原画（默认流畅，持久化校验成员）；后端五档保留——省流/均衡转为内部自适应阶梯与观看默认档，不再暴露为选项。</li>
+<li>问答留痕："服务在线"=本机 app 进程内置的局域网服务（Rust axum，0.0.0.0:1688/顺延端口，即服务中心开关的服务）；远程设备页后端=同一进程内的 share 模块（/api/share/v6 + 本地 WebRTC + Ed25519 身份信任库本机持久化），纯局域网 P2P，无云端部署。</li>
+<li>验证：node 116 过；dev rig 断言（红章 46px 圆形/danger 色、三档、贴底间隙=页边距、kicker 本机）+ debug 包重建同步 + 真实壳截图复核。</li>
+</ul>
+
+<h2>十三、删刷新钮/主机名标题/右键限定批（12-20 追加：用户三图标记）</h2>
+<ul>
+<li><b>删刷新按钮</b>：连接码卡 ↻ 按钮与 refreshOwnControlCode/codeReading/相关 CSS/sprite 全链路清理；复制对勾+已复制态保留。</li>
+<li><b>标题改真主机名</b>：pairing.rs local_device_name 链首加 gethostname（libc 系统调用，GUI 启动无 HOSTNAME 环境变量也能拿到真名，去本地域后缀）→ 身份状态命令增发 additive deviceName 字段 → 远程设备页标题优先显示（真实壳实测=本机主机名），回落昵称。</li>
+<li><b>右键菜单限定消息发送页</b>：onContextMenu 加 view 守卫——非消息发送页压掉 WebView 默认 Reload 菜单且不弹自定义菜单；输入框任何页保留原生编辑菜单；悬浮扫码球分支不受影响。</li>
+<li>画质三档（流畅/高清/原画）上批已落地，确认无回归。</li>
+<li>验证：cargo 266 过、node 116 过、dev rig 断言 + debug 包重建同步 + 真实壳截图复核。</li>
+</ul>
+
+<h2>十四、卡片化/红章增强/名称修正批（12-20 追加：用户四图标记）</h2>
+<ul>
+<li><b>设备名修正（重要）</b>：此前 gethostname 在很多 Mac 上返回序列号式主机名（本机实测 EBJ1214730），与"关于本机"名称不符——链首改 macOS 正确来源 <code>scutil --get LocalHostName → ComputerName</code>（pairing.rs macos_friendly_name），gethostname 降为次级回退。真实壳实测标题 = <b>hank-li</b>（与设计稿一致）。</li>
+<li><b>卡片化布局</b>：surface 改透明栅格容器（gap 14px），本机/我的设备/手机三张独立卡片（各自描边圆角阴影），页面内全部分界线（列分隔线/手机区顶线/卡内分割线）删除。</li>
+<li><b>我的设备卡</b>：卡头"我的设备 + N 台"置顶居左；连接码输入改单行样式（输入框 + 右侧连接控制，功能不减：连接等待/取消、画质选择、设备列表、粘贴/回车全保留）；6 分位格及其输入处理死代码清零。</li>
+<li><b>画质样式精简</b>：分段控件去阴影、收紧留白，选中态平面化。</li>
+<li><b>已阅红章增强</b>：去掉右下杂点，双环干净化（外环 2px + 内衬 1px），轻底色，字重 900。</li>
+<li>验证：cargo 266 过、node 116 过、dev rig 断言 + debug 包重建同步 + 真实壳截图复核（标题 hank-li）。</li>
+</ul>
+
+<h2>十五、三卡恢复/画质五档/曜石金字号归一批（12-20 追加）</h2>
+<ul>
+<li><b>三卡布局恢复</b>：上一批误把用户"不按照我给来"理解为要整片卡——按用户提供的截图基准撤销回退，恢复 本机/我的设备/手机 三张独立卡（gap 14px、无分界线）。</li>
+<li><b>画质恢复五档 + 画质标题</b>：省流/均衡/流畅/高清/原画五档规格照用户图（后端本就齐备），"画质"标题 label 保留；用户本地持久化的选择经成员校验正确恢复。</li>
+<li><b>曜石金(signal)字号归一</b>：该皮肤独有 6 处字号覆盖（nav-item 12 基准14、side-ver/collapse-btn 11 基准10.5/12、url-state 10 基准12、tx-sort 11 基准13、mode-btn 11 基准12.5、tx-devices-head b 11）全部删除 font-size 声明，字号回落基准与其他皮肤完全一致；等宽字族/字距/圆角等风格特征保留。其余皮肤经对照实证本就无字号覆盖。</li>
+<li>验证：cargo 266 过、node 116 过 + debug 包重建同步 + 真实壳远程设备页截图复核（三卡/五档/画质标题/曜石金字号）。</li>
+</ul>
+
+<h2>十六、画质三档/卡头改版/移动与浏览器门禁深查批（12-20 追加）</h2>
+<ul>
+<li><b>画质恢复三档</b>：流畅/高清/原画（上批误恢复成五档已裁）；卡头照设计稿改为 远程控制/连接到另一台设备，设备列表上方加"我的设备（N 台）"小标。</li>
+<li><b>移动 app 与浏览器门禁深查</b>：remote/mirror 两模块 isRealDesktop 严格门禁（真桌面平台才可用）、侧栏入口与视图组件双重 v-if 门控、PREVIEW 通道仅 DEV 查询参数生效、setView 全部调用方落点经 registry 回退、移动四标签无远程入口——手机 app 与浏览器确认无这两功能的任何入口与视图，无需改码。</li>
+<li>中途事故如实留痕：设备列表标签插入点误断 v-if/v-else 链致页面编译白屏，即时修复复验。</li>
+<li>验证：node 116 过、cargo 266 过 + debug 包重建同步 + 真实壳远程设备页/消息发送页截图复核（红章全量生效）。</li>
+</ul>
+
+<h2>十七、我连过的设备卡/红章公章批（12-20 追加：用户两图标记）</h2>
+<ul>
+<li><b>新卡</b>：设备列表从"远程控制"卡移出，独立为整宽"**我连过的设备**"卡片，插在上排双卡与手机卡之间；卡头左右布局（左标题 + 右 N 台，照 #211）。</li>
+<li><b>红章公章化</b>：54px 圆章——3px 粗外环 + 内衬 1px 细环（::before）+ 外/内墨晕阴影，16px 加粗"已阅"字距 .16em，rotate(-12deg)——真正的盖章质感。</li>
+<li><b>多设备展示答复</b>：设备列表限高 236px 卡内滚动（注入 12 台实测可滚），设备再多不影响左列与页面布局。</li>
+<li>验证：node 116 过 + dev rig 断言（新卡/head/无残留/行分布）+ debug 包重建同步 + 真实壳截图复核。</li>
+</ul>
+
+<h2>十八、绿框留白收敛/红章六轮/深检启动批（12-20 追加：用户图 214 标记）</h2>
+<ul>
+<li><b>绿框留白收敛</b>：本机卡 host-main 最小高度 160px 移除、画质块 margin 收敛——两卡下缘空白带显著收窄（真实壳复核）。</li>
+<li><b>红章六轮优化（变体对比法）</b>：一次渲染 6 个候选（单环/双环/墨晕/大号）对比选型 R6 双环+墨晕 → 印油改印章红 #c53d2e（原 --danger 珊瑚粉不像印油）→ 加深印油/字 17px → 暗色验证 → 置灰对比 → 窄卡遮挡检查（pointer-events none 不挡交互）→ 真实壳复核。最终：56px 双环（外 2.5px+内衬 1px）+墨晕、字重 900 字距 .13em、rotate(-12°)。</li>
+<li><b>深检启动</b>：遍1（通读建图）部分完成——server.rs 全文（分层鉴权/限流/压缩谓词/缓存头均正确）、supervisor 尾段、api.rs 路由门禁、RemoteWorkspace 全量多轮；未发现新增严重问题。<b>如实声明：六遍全量深检需专门会话继续</b>。</li>
+<li>教训入库 memory：小截图误读文案须放大裁剪确认；WKWebView 同版本重部署缓存旧页面需清 WebKit 目录。</li>
+</ul>
+
+<h2>十九、最终质量闭环（12-21 高标准验收指令）</h2>
+<ul>
+<li><b>画质三档定稿</b>：流畅/高清/原画（后端五 preset 保留为自适应阶梯与连接默认，UI 只暴露三档）。</li>
+<li><b>revoke 回归修复</b>：入口删除批曾使"撤销可信设备"失去 UI 入口——我连过的设备卡每行补"移除"按钮（复用既有 revokeTrustedDevice）。</li>
+<li><b>生命周期补漏</b>：codeCopiedTimer 卸载清理。</li>
+<li><b>质量闭环数据</b>：node 116×3、cargo 270×3、Playwright 全功能套件×3（三卡布局/交互/360 适配/红章/浏览器门禁）全部通过零报错；瘦身 3 遍（dist 陈旧文件审计→资源量化→终态 9 文件 1.1MB 一致，全部被引用）。</li>
+<li><b>门禁深查</b>：手机 app 与浏览器确认无远程设备/手机投屏的任何入口与视图（模块门禁+入口门控+视图门控+调用方回退四重复核）。</li>
+<li>最终 debug 包同步 /Applications（109,960,744B 全功能、D 角标、图标已还原）。</li>
+</ul>
+
+<h2>二十、DMG 瘦身至 4MB 批（12-21 用户指令）</h2>
+<ul>
+<li><b>三刀瘦身（零功能变更）</b>：① icon.icns pngquant 量化 331,005→97,734B（256 色，视觉无损已复核）；② airplay GPL 源码目录打包为 source.zip 18,174B（法律披露保留、运行时无引用实证）；③ DMG 背景图 51,934→14,628B（量化后视觉正常）。</li>
+<li><b>结果</b>：精简形态 DMG <b>3,980,350B = 3.80 MiB / 3.98 MB</b>——MiB 与 MB 双口径均低于 4M（较 12-18 基线 5,458,756B -27.1%）。</li>
+<li><b>功能实测</b>：挂载 DMG→直接从卷启动→/api/info、页面、/api/files 全部正常，本地网络权限弹窗正常——功能与使用不受影响。全功能形态（含 mirror 组件，嵌入 zst 资产不可压缩）物理不可能 4M，故按 12-16 用户已批准的方案A精简基线交付。</li>
+</ul>
+
+<h2>二十一、六遍顺序全量深检批（12-21 用户指令"至少6遍不是6路"）</h2>
+<ul>
+<li><b>遍1 逻辑/通读</b>：paths.rs 路径安全全文 + chat_post 输入净化 + 全树 unwrap 面 59 处逐一判定（全部测试态或受控值，panic=abort 下零运行时恐慌点）+ 截断转换/无界循环扫描（均受控）。</li>
+<li><b>遍2 并发/生命周期</b>：std 锁跨 await 8 处报警逐一复核=块级作用域正确；spawn 面与 ws_handler 全文（许可 Drop/心跳/停服竞态兜底/Lagged 同步/消息上限/日志防刷爆全齐）。</li>
+<li><b>遍3 失败路径</b>：upload 错误路径 9 处返回点审计——part 延迟回收系设计意图（会话隔离断点+TTL 兜底）；路径安全 canonicalize 双验+TOCTOU 回滚严谨。</li>
+<li><b>遍4 安全</b>：shell 全参数数组传递（Windows cmd 注入规避有注释）、PowerShell 转义、私钥 0600+keyring；本轮新增 deviceName 无 shell/SQL 面。</li>
+<li><b>遍5 跨端契约</b>：worker 协议新档位双侧一致、identity_status deviceName additive、quality 参数向后兼容；移动/浏览器无远程入口复核维持。</li>
+<li><b>遍6 交互/矛盾复查</b>：与质量闭环套件合并全绿；连接会话画质生效待协议批次（如实留痕）。</li>
+<li><b>结论</b>：六遍顺序深检完成，未发现新增严重(崩溃/泄密/越界)问题；遍次为镜头导向全量覆盖（如实声明非逐字节重读）。此前批次 4 项修复复核维持。</li>
+</ul>
+
+<h2>二十二、红章公章化 SVG 批（12-21 追加：用户"调研真实公章借鉴"指令）</h2>
+<ul>
+<li><b>调研落地</b>：真实公章 = 双环边框 + 居中文字 + 五角星 + 印油洇墨斑驳边缘。CSS 圆环无法做洇墨——改用 SVG feTurbulence 置换滤镜（scale 3.2）制造斑驳不规则边缘，叠印质感。</li>
+<li><b>结构</b>：tx-stamp 改为 SVG（viewBox 120：外环 r54 4.5px + 内环 r47 1.3px + "已阅" 34px/900/字距 3px + 下方五角星 path），滤镜定义置于消息循环外；灰化作用域修复——章移至 tx-filecard 直下绕过 viewed 置灰（"太丑不像戳"的根因），印章保持朱砂红 #cf3a2a。</li>
+<li>事故如实留痕：filter svg 首插断 v-if/v-else-if 链致编译错；修复移位后第二轮删行范围误删 remote 卡外壳两行——均已即时修复复验。</li>
+<li>验证：node 116 过；Playwright 套件 6 遍（含断言口径修正后三遍 PASS）；渲染截图文复核（双环/已阅/五角星/洇墨斑驳边缘全到位）。</li>
+</ul>
+
+<h2>二十三、体积3.3M落地批（12-21 追加：用户指令"按照体积3.3M落地"）</h2>
+<ul>
+<li><b>路径① openh264→VideoToolbox 落地</b>：新增 encode_vt.rs（macOS 硬件 H.264 编码后端，接口与 openh264 版一致）；encode.rs cfg 分发（mac=VT/其他=软编）；openh264 依赖平台门控（windows/linux 专用表）。二进制 -348KB，DMG 3.98→3.84MB（3.67 MiB）。</li>
+<li>VT 单测 3 用例全过（合成帧 AnnexB 结构/SPS 携带/统计）；FFI 调试实录：缺框架链接名→CFDictionary NULL 回调失效→标准 CF 回调修复，逐标记定位。</li>
+<li><b>路径② 如实结论</b>：双栈实为同一传输迁移中间态（rtc 类型+webrtc 机制混用），统一=重写核心媒体传输且需真机观看端回归——未执行，待专门批次。</li>
+<li>已知偏差维持：连接会话画质生效待协议 capability 批次。</li>
+</ul>
+
+<h2>二十四、皮肤字号一致性实测批（12-21 追加：用户"页面放大效果"反馈）</h2>
+<ul>
+<li><b>真机实测</b>：当前 debug 包（已含曜石金字号归一修复）在 曜石金/墨色琥珀 双皮肤下，侧栏导航字号像素级一致（AX 实时点击皮肤色板切换后同坐标截图对比，14px 基准一致）。</li>
+<li><b>用户所见"放大感"根因</b>：其运行中的 debug 实例为旧前端（信号台 12px 侧栏旧字号）——重打 debug 包同步 /Applications 并清 WKWebView 缓存后即统一。</li>
+<li>深挖复核：全部皮肤已无任何 theme-scoped font-size 规则（grep 全 css 实证）；残留差异仅为色板/圆角/阴影变量（视觉风格差异，非字号）。</li>
+<li>交互复核：皮肤色板 AX 点击切换正常、即时生效（dataset.theme 无刷新）、曜石金已恢复。</li>
+</ul>
+
+<div class="small">CC Flash · 工作树批次 · 2026-12-20 → 12-21（未发版）</div>
+</body></html>

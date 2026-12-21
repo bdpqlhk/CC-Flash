@@ -12,8 +12,8 @@
 // 字段名与各服务旧文件完全一致; 值为空字符串/缺失 = 该服务未配置。
 // 测试进程不读写真实用户文件(与 voice.rs/paths.rs 同纪律)。
 
-use std::path::PathBuf;
 use serde_json::Value;
+use std::path::PathBuf;
 
 const CLOUD_FILE: &str = ".ccflash-cloud.json";
 const LEGACY_XFYUN_FILE: &str = ".ccflash-xfyun.json";
@@ -77,7 +77,11 @@ fn str_field(sec: &Value, key: &str) -> Option<String> {
 /// 讯飞三元组(app_id, api_key, api_secret)。
 pub(crate) fn xfyun() -> Option<(String, String, String)> {
     let sec = service_section("xfyun", LEGACY_XFYUN_FILE)?;
-    Some((str_field(&sec, "app_id")?, str_field(&sec, "api_key")?, str_field(&sec, "api_secret")?))
+    Some((
+        str_field(&sec, "app_id")?,
+        str_field(&sec, "api_key")?,
+        str_field(&sec, "api_secret")?,
+    ))
 }
 
 /// 百度 OCR 二元组(api_key, secret_key)。

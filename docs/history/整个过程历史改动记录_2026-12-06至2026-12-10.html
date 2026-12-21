@@ -1,0 +1,46 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-06 至 12-10 语音/扫码/云端识别与五连发版批</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-06 至 12-10 语音/扫码/云端识别与五连发版批</h1>
+<div class="meta">范围：2026-12-06 → 2026-12-10 全部改动（补历史断档；内容与 CHANGELOG 对应版本条目一致）。期间连发 v1.3.2.1 → v1.3.2.5 五个版本：语音输入接入、扫码/图中识码、云端文字识别（百度智能云）、两轮全量深检修复批、发版基建加固。</div>
+<div class="callout"><b>结论</b>本段主线是三条新功能线落地（讯飞语音输入、扫码与图中二维码识别、云端文字识别）与两轮全量深检（合计 200+ 项修复），并把发版链路补成带门禁的流水线（发布红线、体积门禁、Release 说明自动成稿、官网部署进脚本）。应用版本保持 1.3.2，以 1.3.2.x 补丁序列发布。</div>
+
+<h2>一、v1.3.2.1（12-06）：深检修复 + 语音 + 扫码 + 架构优化</h2>
+<ul>
+<li><b>六路并行全量深查</b>（服务端 15 模块全文 / App.vue 7,000 行 / composables / 平台配置 / 跨层一致性）：修复 P0×2（<code>resetSessionState</code> 悬空引用 <code>loadingFiles</code> 致移动端停止/重启/重试必崩——useFiles 导出 <code>resetFilesInflight()</code>；语音结果契约断裂——useXfyunVoice 按 <code>data.cn.st.rt</code>/msg_type 重写解析）、P1×5（语音 WS 四层防护、讯飞 Ping 显式回 Pong、apiBase/voiceWsUrl、听写状态机、v6 收包线程 CANCEL）、P2×8（chat_delete 锁外序列化、flush 序号协调、stop 超时恢复 DISCOVERY_CANCEL、CI 测试 glob 显式列出 src/app/ 子目录等）。</li>
+<li><b>语音输入接入讯飞「实时语音转写（大模型版）」</b>：服务端代理 <code>/api/voice/iat</code> WS（HmacSHA1 签名握手、音频二进制直传、<code>{"end":true}</code> 收尾、type 0/1 确定与中间帧）；凭证只存服务端（环境变量或 <code>~/.ccflash-xfyun.json</code> 600，热读取），绝不进前端；未配置/鉴权失败自动回落 Web Speech。关键修复：rustls 缺 provider 致首次 TLS 握手 panic 杀整 App（显式 ring provider）；讯飞网关 Ping 需显式回 Pong（否则静默断开）。壳权限补齐（NSMicrophoneUsageDescription / RECORD_AUDIO）。</li>
+<li><b>扫码入口与图中二维码识别</b>：扫码入口裁剪到仅手机浏览器并换扫描框图标；图片文件右键（桌面）/长按（手机 App）后台识别二维码，命中才显示菜单项、点击复制——jsQR 1.4.0 动态 import 独立 chunk（130KB 不进主包），1200px 缩放上限、竞态令牌防慢解码覆盖。</li>
+<li><b>架构优化（A 组 + B1/B2/B3/B4）</b>：类型化契约 contracts.rs + 前端 runtime.js 归一化器；模块注册表/视图路由/生命周期；WS 事件总线（ws-bus.js）；弹层注册表（layers.js，Esc 22 层与 chatCovered 合一）；聊天域读写分离（useSeenWatermark/useChat）；文件列表读侧拆分（useFiles）；契约防漂移测试 contracts-sync.test.js；端能力命名表 capabilities.js；服务端 LifecycleState 与 service_port() 收拢。</li>
+</ul>
+
+<h2>二、v1.3.2.2（12-07）：UI 修复批 + 发版基建加固</h2>
+<ul>
+<li>文件列表复选框遮挡修复、新增「删除所有」按钮、语音入口按端裁剪、摄像头扫码入口修复。</li>
+<li><b>发布红线</b>：release.yml 声明草稿→正式唯一入口是 publish 作业（desktop+android 双绿门禁 + 资产 allowlist 断言）；新增 Release 完整性巡检 workflow（每次发版 + 每日校验资产完整性，缺 APK/桌面包报红）。背景：v1.3.2.2 首发时 android 作业因 GitHub 账户限额未启动，草稿被提前公开出现缺 APK 残缺版。</li>
+<li>release.sh 并入 docs/README 与官网版本同步（check-docs 门禁）、官网部署、CI 监控与 Release 说明自动写入。</li>
+</ul>
+
+<h2>三、v1.3.2.3（12-07 + 12-07 晚重发）：下载体验、依赖安全与 OCR 重构</h2>
+<ul>
+<li>README 下载区重做：下载量徽章、分平台下载表、macOS 一键安装脚本（经 releases/latest 重定向解析最新 tag，零维护）。</li>
+<li>共享文件删除交互三态合一（未选=删除所有 / 部分选中=删除选中 / 选中即全部=删除全部）；设备昵称后缀 A-Z → A-H。</li>
+<li>手机浏览器 HTTP 环境摄像头不可用 → 自动降级「系统相机拍照 → jsQR 识别」；HTTPS/localhost 仍实时取景。</li>
+<li>serde_json 1.0.154 → 1.0.157（RUSTSEC-2026-0649，本项目零实际暴露）。</li>
+<li>重发补丁：<b>OCR 引擎重构</b>——移除 tesseract 本地引擎（源资产 -16.5MB），文字识别改百度智能云通用文字识别（服务端代理，凭证 <code>~/.ccflash-baidu-ocr.json</code> 600 或环境变量，识别需联网）；六遍全量深查修复 P0×2（OCR 资产 URL 双斜杠折叠、剪贴板上行注入键名错位）/ P1×3（官网下载文件名 404 断言、release.sh 版本正则泛化、FORCE 重发竞态）/ P2×12 / P3×16。</li>
+</ul>
+
+<h2>四、v1.3.2.4（12-08）：云端识别 + 稳定性与体验深检</h2>
+<ul>
+<li>文字识别正式落百度智能云（未配置时扫码仍识别二维码并给配置指引）；tesseract 移除使安装包显著瘦身。</li>
+<li>全量六遍深查修复 44 项：P1×2（百度凭证错误脱敏、OCR 401 误清配对令牌）/ P2×7（移动端 10 个持久化点、OCR 频控、body 闸旋钮、stop 超时 STOPPING 悬挂、并行测试 flaky、语音 stop 兜底、flush 同锁取号）/ P3×35。</li>
+<li>macOS 图片复制重构为 NSImage 双风味（微信/QQ/办公全可粘贴出图片）；悬浮码拖拽上传体验优化（外环放大、扩容、过渡动画）；「同一 Wi-Fi」口径全量统一为「同一局域网」。</li>
+</ul>
+
+<h2>五、12-09 六遍深检批（工作树）→ v1.3.2.5（12-10）随版发布</h2>
+<ul>
+<li><b>六遍全量深检 76 项</b>（P2×20/P3×56）：应用凭据/配置目录/Safari 数据纳入导出与导入黑名单；语音端点强制本机来源（防局域网盗刷讯飞计费）；chat_delete 锁内取号；favorites 300ms 合并+写锁；主题/昵称先读 pref 再写；语音全链 5s 超时 + getUserMedia 代际取消 + 页面隐藏停采集；control_status 单飞+缓存；网卡黑名单双侧对齐。</li>
+<li><b>v1.3.2.5 三轮全量深检 122 项修复</b>（六端全部功能点，无 P0/P1 遗留）+ 发版基建：体积预算门禁 check-size.sh 接入巡检；DMG 压缩改 ULMO(LZMA)；Release 说明固定模版。交互补齐：桌面「粘贴」双数据源（共享剪贴板槽直取）；设备离线 3 分钟自动隐藏；输入框清除叉号。</li>
+<li>代码卫生：诊断计数按钮移除、tesseract 残留清理、未用依赖与死代码清零、文档口径全量对齐。</li>
+</ul>
+
+<div class="small">CC Flash · v1.3.2.1–v1.3.2.5 · 2026-12-06 → 2026-12-10</div>
+</body></html>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>CC Flash 保姆级使用说明 - 同一局域网 就能互传 - 零登录、零公网、开箱即用</title>
-<meta name="description" content="CC Flash 局域网高速文件互传保姆级使用说明（网易UU远程官网布局版，适用于 v1.3.0 / tag v1.3.0）：三步上手、桌面端/手机端教程、应用内预览、悬浮码、附近设备、常见问题与安全须知。零登录、零公网，速度就是路由器的速度。" />
+<meta name="description" content="CC Flash 局域网高速文件互传保姆级使用说明（网易UU远程官网布局版，适用于 v1.3.3 / tag v1.3.3）：三步上手、桌面端/手机端教程、应用内预览、悬浮码、附近设备、常见问题与安全须知。零登录、零公网，速度就是路由器的速度。" />
 <!--
   布局与风格对位: https://uuyc.163.com/ (网易UU远程官网)
   区块骨架: top-bar(logo+左簇导航·特色功能下拉·移动端汉堡)
@@ -463,7 +463,7 @@ img,svg{display:block}
       <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 2c1.7 0 3.3.5 4.6 1.4L5.4 16.6A8 8 0 0112 4zm0 16a8 8 0 01-4.6-1.4L18.6 7.4A8 8 0 0112 20z"/></svg><span>浏览器</span>
     </a>
   </div>
-</header><div class="doc-status" style="max-width:1200px;margin:16px auto 0;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.2 · 2026-12-05</span></div><p style="margin:0 0 4px">已按最新代码校对。最近更新：<b>2026-12-05</b> 结构手术与六遍深查修复（服务端按功能域拆 13 模块、前端 13 个 composable、发现报文纯函数化 + 18 个对抗单测、gzip 下载回归修复、Esc 层级修复、昵称缓存 LRU）；此前 <b>2026-12-04</b> 官网 logo 统一为最新品牌 logo、二维码品牌样式（中央 logo + H 级纠错）、浏览器文件卡「预览」后增加「下载」并置灰、分享只出纯链接、手机刷新动效、附近设备顺序稳定与入口计数、桌面品牌区直达官网；更早的 三次全量审查修复 + 二次三遍复审修复（v4-mapped 连接桶、20 万字符气泡、引用直发/截断/删除、浏览器更新 CSP、发送方 pref、文件卡归属、票据预算、移动服务启停、安装窗应用目录/卷图标）；此前桌面增强六项、全量审查修复与安装包瘦身见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-12-05</b> 结构与质量批：服务端拆分、前端 composable 化、发现可测化、gzip 流式下载回归修复、Esc 层级修复；自测 3 轮 177 项、端上交互深审 28 项、瘦身 3 遍均通过。</li><li><b>2026-12-04</b> 设备与传输 UI 批次：附近设备顺序稳定（收藏置顶→在线→昵称）、入口计数、名单行省略、多选隐藏动作；浏览器文件卡「预览」后增加「下载」并置灰；分享只出纯链接；手机刷新动效；二维码品牌样式与提示移除；品牌区直达官网；官网 logo 保持品牌 logo。详见 <a href="../history/整个过程历史改动记录_2026-12-03.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">2026-12-03 记录</a>。</li><li><b>2026-12-02 ~ 12-03</b> 附近设备发现增强：默认自动 /16 网段扫描（跨 VLAN）、收藏即地址簿、#短代码与 IP 单播探测、可达性确认与「无法连接」状态、发现日志诊断、全仓六轮深查修复。</li><li><b>2026-11-29</b> 二次三遍复审：v4-mapped 连接桶、20 万字符气泡限高、直发引用标记/截断、浏览器更新 CSP、发送方 pref、文件卡归属、票据复用预算、移动服务启停、安装窗应用目录与卷图标等；详见 2026-11-29 记录。</li><li><b>2026-11-28</b> 安装窗与品牌统一（界面/文档 CC Flash、安装窗应用名 CC-Flash.app（显示名 CC Flash））；三遍全量深查修复：发版链路与 Android versionName、20 万字符上限、消息归属、传输历史落盘、跨站投递/引用伪造/票据重放、iPad 输入与 iPhone 下载等；详见 2026-11-28 记录。</li><li><b>2026-11-27</b> 拍板项执行：v1.2.9.2 恢复 prerelease、CFBundleVersion 三段映射、CI 测试门禁与钉 1.99.1、单来源连接上限、幂等账本落盘、空目录剪枝、测试临时目录隔离、悬浮球主题实时跟随。</li><li><b>2026-11-27</b> 二轮三遍深查修复：设备重启 10 分钟发现黑洞、悬浮球导入完整性标记、上传 size=0 绕检、诊断脱敏补删除/票据、Esc 确认框挂起、平板宽屏行操作、关闭剪贴板同步清槽、发布门禁与私钥守卫加固。</li><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="../history/整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div>
+</header><div class="doc-status" style="max-width:1200px;margin:16px auto 0;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.3 · 2026-12-11</span></div><p style="margin:0 0 4px">已按最新代码校对。最近更新：<b>2026-12-16</b>（工作树批次，待发版）：包体积方案A双形态（精简/全功能）、六遍深检与健壮性修复、架构落地批；最近发布 <b>v1.3.3（2026-12-11）</b>：直发回执崩溃修复、设备卡全端重排、输入框语音+扫码按钮、未读小红点；v1.3.2.1–v1.3.2.5（12-06→12-10）：语音输入（讯飞）、扫码与图中二维码识别、云端文字识别、发版基建。详见 <a href="../history/整个过程历史改动记录_2026-12-12至2026-12-16.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">12-12→12-16 记录</a>；此前 <b>2026-12-05</b> 结构手术与六遍深查修复（服务端按功能域拆 13 模块、前端 13 个 composable、发现报文纯函数化 + 18 个对抗单测、gzip 下载回归修复、Esc 层级修复、昵称缓存 LRU）；此前 <b>2026-12-04</b> 官网 logo 统一为最新品牌 logo、二维码品牌样式（中央 logo + H 级纠错）、浏览器文件卡「预览」后增加「下载」并置灰、分享只出纯链接、手机刷新动效、附近设备顺序稳定与入口计数、桌面品牌区直达官网；更早的 三次全量审查修复 + 二次三遍复审修复（v4-mapped 连接桶、20 万字符气泡、引用直发/截断/删除、浏览器更新 CSP、发送方 pref、文件卡归属、票据预算、移动服务启停、安装窗应用目录/卷图标）；此前桌面增强六项、全量审查修复与安装包瘦身见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-12-05</b> 结构与质量批：服务端拆分、前端 composable 化、发现可测化、gzip 流式下载回归修复、Esc 层级修复；自测 3 轮 177 项、端上交互深审 28 项、瘦身 3 遍均通过。</li><li><b>2026-12-04</b> 设备与传输 UI 批次：附近设备顺序稳定（收藏置顶→在线→昵称）、入口计数、名单行省略、多选隐藏动作；浏览器文件卡「预览」后增加「下载」并置灰；分享只出纯链接；手机刷新动效；二维码品牌样式与提示移除；品牌区直达官网；官网 logo 保持品牌 logo。详见 <a href="../history/整个过程历史改动记录_2026-12-03.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">2026-12-03 记录</a>。</li><li><b>2026-12-02 ~ 12-03</b> 附近设备发现增强：默认自动 /16 网段扫描（跨 VLAN）、收藏即地址簿、#短代码与 IP 单播探测、可达性确认与「无法连接」状态、发现日志诊断、全仓六轮深查修复。</li><li><b>2026-11-29</b> 二次三遍复审：v4-mapped 连接桶、20 万字符气泡限高、直发引用标记/截断、浏览器更新 CSP、发送方 pref、文件卡归属、票据复用预算、移动服务启停、安装窗应用目录与卷图标等；详见 2026-11-29 记录。</li><li><b>2026-11-28</b> 安装窗与品牌统一（界面/文档 CC Flash、安装窗应用名 CC-Flash.app（显示名 CC Flash））；三遍全量深查修复：发版链路与 Android versionName、20 万字符上限、消息归属、传输历史落盘、跨站投递/引用伪造/票据重放、iPad 输入与 iPhone 下载等；详见 2026-11-28 记录。</li><li><b>2026-11-27</b> 拍板项执行：v1.2.9.2 恢复 prerelease、CFBundleVersion 三段映射、CI 测试门禁与钉 1.99.1、单来源连接上限、幂等账本落盘、空目录剪枝、测试临时目录隔离、悬浮球主题实时跟随。</li><li><b>2026-11-27</b> 二轮三遍深查修复：设备重启 10 分钟发现黑洞、悬浮球导入完整性标记、上传 size=0 绕检、诊断脱敏补删除/票据、Esc 确认框挂起、平板宽屏行操作、关闭剪贴板同步清槽、发布门禁与私钥守卫加固。</li><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="../history/整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div>
 
 <!-- ================= section-kv: 设备大图带 ================= -->
 <section class="section-kv" id="kv">
@@ -515,7 +515,7 @@ img,svg{display:block}
                 <div class="ln"><b>拖拽上传</b>　文件/整个文件夹进虚线框，目录结构原样保留</div>
                 <div class="ln"><b>粘贴截图</b>　Cmd/Ctrl + V 直接传</div>
                 <div class="ln"><b>同名改名</b>　报告(1).zip 依次顺延，永不覆盖</div>
-                <div class="ln"><b>分享链接</b>　带温馨提示，开令牌仅授权单文件</div>
+                <div class="ln"><b>分享链接</b>　纯链接直发，开令牌仅授权单文件</div>
               </div>
             </div>
           </div>
@@ -630,7 +630,7 @@ img,svg{display:block}
             <div class="mrow"><b>③ 传文件</b>点上传选照片，进度条实时走<span class="tag ok">sync</span></div>
             <div class="mrow"><b>④ 预览与消息</b>点缩略图预览，Markdown 与多行输入<span class="tag warn">preview</span></div>
           </div>
-          <p class="fn-cap"><b>Android 用户</b>——Releases 里按 CPU 选 <b>arm64-v8a</b> 装 APK；App 是独立本机节点，始终开放局域网并自动生成本机访问令牌；电脑换 IP 不影响手机。</p>
+          <p class="fn-cap"><b>Android 用户</b>——Releases 下载 <b>arm64-v8a</b> 的 APK（单包）；App 是独立本机节点，始终开放局域网并自动生成本机访问令牌；电脑换 IP 不影响手机。</p>
         </div>
       </div>
     </div>
@@ -651,11 +651,11 @@ img,svg{display:block}
   <h2 class="big-title" style="padding-top:1.06667rem">最近更新要点</h2>
   <div class="news-wrap">
     <a class="news-big" href="https://github.com/bdpqlhk/CC-Flash/releases" target="_blank" rel="noopener">
-      <div class="news-cover" style="background:linear-gradient(135deg,#3a7bfc,#8632e7)"><span class="ver">v1.2.4.x</span><span class="dt">2026-11-19</span></div>
+      <div class="news-cover" style="background:linear-gradient(135deg,#3a7bfc,#8632e7)"><span class="ver">v1.3.3</span><span class="dt">2026-12-11</span></div>
       <div class="nb">
-        <h3>手机 App 独立节点 + 附近设备</h3>
-        <span class="dt">2026-11-18</span>
-        <p>Android App 作为独立节点运行本机文件服务与聊天，始终开放局域网并自动生成本机访问令牌；不再提供「连接电脑」入口；同一局域网 的 CC Flash 节点通过 UDP 多播/广播自动出现在「附近设备」，点击即可投递消息或文件；下载增加 ETag/If-Range 防续传拼坏，上传清理不再让半截文件转正，访问令牌增加公网全局失败预算，分享票据随文件删除/重传失效；Android 前台服务保活，macOS 11+ 本地网络权限声明。</p>
+        <h3>直发回执崩溃修复 + 设备卡全端重排</h3>
+        <span class="dt">2026-12-11</span>
+        <p>直发文件/文字后必现的「界面遇到一个问题」已根治（文件其实已送达，崩溃发生在写回执）；设备卡全端重排：收藏/传输历史纵排、卡片密度与滚动条统一、宽屏侧栏 224px、手机设备页铺满；手动发送面板跟随手机键盘上移；输入框内新增语音输入与扫码按钮、收起侧栏未读小红点；Debug 验证包独立数据目录。更早版本见下。</p>
       </div>
     </a>
     <div class="news-part">
@@ -744,7 +744,7 @@ img,svg{display:block}
     </div>
   </div>
   <div class="footer-ft b-content-wrap" style="max-width:17.06667rem">
-    <span>Copyright © 2026-Present 李航坤 · Licensed under the MIT License · CC Flash（曹操是快😂） · 适用于 v1.3.0（tag v1.3.0）</span>
+    <span>Copyright © 2026-Present 李航坤 · Licensed under the MIT License · CC Flash（曹操是快😂） · 适用于 v1.3.3（tag v1.3.3）</span>
     <span>布局与风格参考 网易UU远程官网</span>
   </div>
 </footer>
@@ -765,7 +765,7 @@ var QA=[
  ["🟢","小球外圈绿点是什么？","","有新文件或新消息时出现；打开主窗口后自动消失，平时完全隐藏。"],
  ["🗂","同名文件会覆盖吗？","","绝不覆盖——自动改名 报告(1).zip、(2) 依次顺延。"],
  ["⏳","上传到一半断了会坏吗？","","中断即整份重传，半截文件服务端即时清理，目录不残留残缺文件。"],
- ["📱","安卓手机怎么装？",""," Releases 按 CPU 选 arm64-v8a 的 APK 直接安装。默认是本机独立节点，始终开放局域网并自动生成本机访问令牌；要浏览电脑文件用手机浏览器打开电脑地址。"],
+ ["📱","安卓手机怎么装？",""," Releases 下载 arm64-v8a 的 APK（单包）直接安装。默认是本机独立节点，始终开放局域网并自动生成本机访问令牌；要浏览电脑文件用手机浏览器打开电脑地址。"],
  ["👁","能直接预览文件吗？","新增","图片 / PDF / 文本 / 音视频点缩略图或「预览」全屏查看，Esc 或右上角关闭；桌面/手机壳的 PDF 交系统浏览器。Office / 压缩包需下载。"],
  ["✍️","聊天支持 Markdown 吗？","","支持标题 / 列表 / 引用 / 代码块 / 粗体 / 链接；桌面 Enter 发送、Shift+Enter 换行，手机 Enter 换行点发送。"],
  ["🗃","共享文件列表在哪？","","桌面右侧「共享文件」抽屉，手机顶部文件夹或「＋ → 共享文件」；每页 10 条，可排序、全选、批量删除。"],
@@ -854,7 +854,7 @@ function qaHTML(q){return '<div class="qa-card"><div class="qh"><span class="av"
 })();
 </script>
 
-<section id="v123-update" style="max-width:920px;margin:40px auto;padding:22px 24px;border:1px solid #2a6b58;border-radius:14px;background:#0f2a24;color:#e8fff8;font:15px/1.8 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+<section id="v123-update" style="max-width:920px;margin:40px auto;padding:22px 24px;border:1px solid #dfe3ea;border-radius:14px;background:#f7f8fa;color:#1f2430;font:15px/1.8 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
 <h2 style="margin:0 0 10px;font-size:20px;color:#8ff3d0">v1.2.9 变化（2026-11-23 复审修复）</h2>
 <ul style="margin:0;padding-left:20px">
 <li><b>2026-11-20/21 复审收尾</b>：移动端开启访问令牌后对所有来源（含本机 Wi-Fi IP）强制校验；WS 半开看门狗、响应体完整超时、手动发送可取消且失败保留草稿；下载许可看门狗回收、聊天/文件并发闸；聊天历史改为借用序列化；浏览器不提供跨设备直发；CSP 增加 <code>wss:</code>；Android 7.0+ / minSdk 24；发布链路仅 404 视为 missing、Actions 固定 SHA、构建后复核签名。</li>
@@ -882,7 +882,7 @@ function qaHTML(q){return '<div class="qa-card"><div class="qh"><span class="av"
 
 <div id="cc-v129-delta" style="max-width:920px;margin:26px auto;padding:0 18px;color:#1f2430;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;line-height:1.75">
 <h2 style="font-size:20px;border-bottom:2px solid #4f8af7;padding-bottom:7px">v1.2.9.1 · 桌面增强与审查修复（2026-11-26）</h2>
-<p style="color:#5a6474;font-size:13.5px;margin:10px 0 14px">本段为最新代码增量，优先于文档中较早版本的描述。</p>
+<p style="color:#5a6474;font-size:13.5px;margin:10px 0 14px">以下为 v1.2.9.1 的历史增量记录（留档；正文与文档状态已含此后全部更新）。</p>
 <table style="width:100%;border-collapse:collapse;font-size:13px;background:#fff">
 <tr><th style="border:1px solid #dfe3ea;padding:8px;text-align:left;background:#eef1f6">能力</th><th style="border:1px solid #dfe3ea;padding:8px;text-align:left;background:#eef1f6">最新行为</th></tr>
 <tr><td style="border:1px solid #dfe3ea;padding:8px"><b>文件搜索</b></td><td style="border:1px solid #dfe3ea;padding:8px">文件页按文件名/上传者即时过滤，显示匹配计数；清空恢复；搜索/翻页会清空已选，避免删除隐藏文件。</td></tr>

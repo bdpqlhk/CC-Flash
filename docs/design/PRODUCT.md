@@ -42,6 +42,8 @@ CC Flash runs the transfer service on the user's own device and uses the browser
 - macOS and Windows release artifacts are currently unsigned; the landing page must disclose the first-open caveat.
 - iOS has no native package at this version and uses Safari against a computer or another local node.
 - Linux is available from source; there is no official prebuilt Linux package in the current release.
+- A design-only v5 extension explores browser-based desktop viewing and remote control on trusted
+  LAN/Tailnet paths. It is not part of the current `1.3.2` runtime and must not be presented as shipped.
 - Do not invent customer counts, transfer benchmarks, awards, testimonials, cloud sync, native iOS delivery, or paid plans.
 
 ## Brand Commitments

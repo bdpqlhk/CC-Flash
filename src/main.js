@@ -39,8 +39,18 @@ try {
     localStorage.setItem("wft-signal-theme-v1", "1");
     localStorage.setItem(LS.theme, t);
   }
+  // 浏览器/移动壳首帧用上次服务端下发的配色缓存(遍6中4, 与 useTheme 决策一致,
+  // 否则预上色 signal/dark 后 useTheme 切缓存值产生可见首帧闪变)
+  if (typeof window !== "undefined" && !window.__TAURI_INTERNALS__) {
+    const cachedTheme = localStorage.getItem("wft-ui-theme");
+    if (cachedTheme) t = cachedTheme;
+  }
   if (t && t !== "default") document.documentElement.dataset.theme = t;
-  const m = localStorage.getItem(LS.mode) || "dark";
+  let m = localStorage.getItem(LS.mode) || "dark";
+  if (typeof window !== "undefined" && !window.__TAURI_INTERNALS__) {
+    const cachedMode = localStorage.getItem("wft-ui-mode");
+    if (cachedMode) m = cachedMode;
+  }
   const dark = m === "system"
     ? window.matchMedia("(prefers-color-scheme: dark)").matches
     : m === "dark";

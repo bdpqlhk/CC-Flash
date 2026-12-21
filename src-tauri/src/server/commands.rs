@@ -83,7 +83,11 @@ pub(crate) fn write_secret_atomic(path: &Path, data: &[u8]) -> std::io::Result<(
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    write_secret(&tmp, data)?;
+    if let Err(e) = write_secret(&tmp, data) {
+        // tmp 已建后的失败路径必须清理残留(遍3缓办): 半截 tmp 不会被 rename 消费
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = std::fs::rename(&tmp, path) {
         // Windows 目标已存在时部分环境 rename 不替换。旧实现先删目标再重试,
         // 第二次 rename 仍失败时会把唯一副本删掉(PIN/聊天历史静默丢失)。
@@ -199,5 +203,3 @@ pub(crate) fn access_pin() -> &'static Mutex<Option<String>> {
         Mutex::new(saved)
     })
 }
-
-

@@ -39,6 +39,9 @@ test("legacy views and unavailable views resolve without losing the active modul
   router.setView("settings");
   assert.equal(router.view.value, "settings");
   assert.equal(router.viewTitle.value, "CC设置");
+  router.setView("mirror");
+  assert.equal(router.view.value, "mirror");
+  assert.equal(router.viewTitle.value, "手机投屏");
 });
 
 test("browser settings and service entries fall back to transfer", () => {

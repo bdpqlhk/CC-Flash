@@ -1,0 +1,54 @@
+name: Share performance
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * 1"
+
+jobs:
+  hd-encode:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: macos-apple-silicon
+          - os: macos-15-intel
+            platform: macos-intel
+          - os: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: share-perf-${{ matrix.platform }}
+      - name: 1080p30 continuous encoder benchmark
+        run: >
+          cargo test
+          --manifest-path src-tauri/Cargo.toml
+          --release
+          --features share-v6
+          --lib
+          hd_1080p30_encode_benchmark
+          --
+          --ignored
+          --nocapture
+
+      - name: Build release worker binary
+        continue-on-error: true
+        shell: bash
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin CC-Flash --features share-v6
+
+      - name: Real screen first-frame benchmark (best effort)
+        continue-on-error: true
+        shell: bash
+        run: >
+          python scripts/share-encode-smoke.py
+          --binary src-tauri/target/release/CC-Flash
+          --quality hd
+          --duration 10
+          --max-first-frame-ms 5000
+          --max-encode-us 200000

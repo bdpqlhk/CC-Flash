@@ -18,13 +18,23 @@
   },
   "bundle": {
     "active": true,
+    "resources": [
+      "resources/scrcpy-server.LICENSE.txt",
+      "resources/scrcpy-server.NOTICE.txt",
+      "resources/hosscrcpy.LICENSE.txt",
+      "resources/phone-components.NOTICE.txt",
+      "resources/unpack200.LICENSE.txt",
+      "resources/unpack200.ASSEMBLY_EXCEPTION.txt",
+      "resources/airplay/NOTICE.md",
+      "resources/airplay/source.zip"
+    ],
     "macOS": {
       "minimumSystemVersion": "11.0",
       "infoPlist": "Info.plist",
-      "bundleVersion": "1.3.206"
+      "bundleVersion": "1.3.300"
     },
     "android": {
-      "versionCode": 10300206
+      "versionCode": 10300300
     },
     "windows": {
       "webviewInstallMode": {

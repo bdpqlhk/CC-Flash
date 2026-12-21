@@ -1,0 +1,133 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 局域网内操作远程手机图文指南</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f5f6f8;color:#1f2430;line-height:1.75}
+.layout{display:flex;max-width:1280px;margin:0 auto;gap:0;align-items:flex-start}
+nav.toc{position:sticky;top:0;width:230px;flex:0 0 230px;background:#eef0f3;min-height:100vh;padding:28px 18px;box-sizing:border-box}
+nav.toc h2{font-size:15px;margin:0 0 12px;color:#5a6474}
+nav.toc a{display:block;font-size:13px;color:#3a4553;text-decoration:none;padding:5px 8px;border-radius:6px;margin-bottom:2px}
+nav.toc a:hover{background:#e2e6ec}
+nav.toc a.sec{font-weight:700;color:#1f2430;margin-top:10px}
+main{flex:1;min-width:0;padding:34px 34px 60px;max-width:1280px;box-sizing:border-box}
+h1{font-size:26px;margin:6px 0 4px}
+h2{font-size:21px;border-bottom:2px solid #d7dce3;padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin:26px 0 10px}
+.meta{color:#5a6474;font-size:13px;margin:10px 0 18px}
+.doc-status{border-left:4px solid #4f8af7;padding:10px 14px;background:#fff;border-radius:6px;font-size:13px;margin:14px 0 20px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:#fff}
+td,th{border:1px solid #dfe3ea;padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.callout{border-left:4px solid #f2b441;background:#fff7e6;padding:10px 14px;border-radius:6px;margin:14px 0;font-size:13.5px}
+.callout.blue{border-left-color:#4f8af7;background:#f0f5ff}
+.callout.gray{border-left-color:#8a94a6;background:#f2f3f5}
+/* 图文示意：步骤卡与界面模拟 */
+.step{display:flex;gap:14px;margin:16px 0;align-items:flex-start}
+.step-num{flex:0 0 34px;height:34px;border-radius:50%;background:#4f8af7;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:16px}
+.step-body{flex:1;min-width:0}
+.step-body b.t{font-size:15px}
+.step-body p{margin:4px 0 0}
+.shot{margin:12px 0 4px;background:#fff;border:1px solid #dfe3ea;border-radius:10px;padding:16px;font-size:12.5px}
+.shot .bar{height:26px;background:#eef1f6;border-radius:6px;display:flex;align-items:center;padding:0 10px;color:#5a6474;font-weight:600;margin-bottom:12px}
+.shot .pill{display:inline-block;padding:2px 10px;border-radius:10px;background:#e6f7ef;color:#0f9d6a;font-weight:600;font-size:11.5px}
+.shot .pill.amber{background:#fff4e0;color:#b97a12}
+.shot .row{display:flex;gap:16px;align-items:flex-start}
+.shot .card{flex:1;border:1px solid #e5e9ef;border-radius:10px;padding:12px}
+.shot .card h4{margin:0 0 6px;font-size:13px}
+.shot .code-big{font-family:ui-monospace,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:6px;background:#f4fbf7;border:1px solid #d8ecd f;border-radius:8px;padding:8px 14px;display:inline-block}
+.shot .code-big{border-color:#d8ecdf}
+.shot .btn{display:inline-block;padding:6px 14px;border-radius:8px;background:#4f8af7;color:#fff;font-weight:600;font-size:12px}
+.shot .btn.ghost{background:#eef1f6;color:#3a4553}
+.shot .phone-frame{width:74px;margin:0 auto;border:2px solid #35b98a;border-radius:14px;padding:5px;background:#e9f7f1}
+.shot .phone-frame .scr{height:96px;border-radius:9px;background:linear-gradient(160deg,#d9f2e6,#c6e9db);display:flex;align-items:center;justify-content:center;color:#2f8f6a;font-weight:700}
+.shot .arrow-cta{color:#4f8af7;font-weight:700;margin:10px 0}
+.small{color:#5a6474;font-size:12.5px}
+@media (max-width:1080px){nav.toc{display:none}.layout{display:block}}
+@media (max-width:720px){.shot .row{flex-direction:column}}
+</style></head><body>
+<div class="layout">
+<nav class="toc">
+<h2>目录</h2>
+<a href="#s1" class="sec">一、场景与准备</a>
+<a href="#s2" class="sec">二、宿主端：连接手机并开启共享</a>
+<a href="#s3" class="sec">三、控制端：打开链接并取得控制</a>
+<a href="#s4" class="sec">四、操作远程手机</a>
+<a href="#s5" class="sec">五、常见问题</a>
+<a href="#s6" class="sec">六、能力边界</a>
+</nav>
+<main>
+<h1>局域网内操作远程手机 · 图文指南</h1>
+<div class="meta">CC Flash · 手机投屏远程操控（局域网版）· 2026-12-18</div>
+<div class="doc-status">
+<b>场景</b>：家里/办公室的 Mac 连着手机（安卓/鸿蒙/iPhone），你在<b>同一局域网</b>的另一台电脑上，直接操作这台手机——点按、滑动、打字，就像手机摆在你面前。全程局域网直连，不经过任何外部服务器。
+</div>
+
+<h2 id="s1">一、场景与准备</h2>
+<pre>
+【宿主 Mac】──USB/WiFi──▶ 手机        【控制端电脑】（同一 Wi-Fi）
+  CC Flash 开启投屏 + 共享  ◀──局域网直连──▶  浏览器打开宿主链接
+  （手机的画面与操控经局域网传给控制端）
+</pre>
+<table>
+<tr><th style="width:22%">设备</th><th>要求</th></tr>
+<tr><td>宿主 Mac（连手机）</td><td>CC Flash 已安装；手机已连接（USB 数据线或同 Wi-Fi 无线）</td></tr>
+<tr><td>控制端电脑</td><td>同一 Wi-Fi/网段的任意电脑（Mac/Windows 均可），有浏览器即可</td></tr>
+<tr><td>组件（自动）</td><td>首次使用某平台投屏时，宿主自动下载对应组件（安卓 0.7M / 鸿蒙 4.1M / iPhone 无线 1.7M），一次性</td></tr>
+</table>
+
+<h2 id="s2">二、宿主端：连接手机并开启共享</h2>
+<div class="step"><div class="step-num">1</div><div class="step-body"><b class="t">重启 CC Flash</b><p>彻底退出（Cmd+Q）后重新打开，确保运行最新版本。</p></div></div>
+<div class="step"><div class="step-num">2</div><div class="step-body"><b class="t">连接手机并开始投屏</b><p>进入「手机投屏」页 → 选择你的手机（如 iPhone 17 Hank）→ 点「开始投屏」。画面出现后<b>保持会话开启</b>。</p>
+<div class="shot"><div class="bar">CC Flash · 手机投屏</div>
+<span class="pill">已连接</span> iPhone 17 Hank · iOS 26.1 · USB 有线
+<div class="arrow-cta">点「开始投屏」→ 实时画面出现 ✓</div>
+</div></div></div>
+<div class="step"><div class="step-num">3</div><div class="step-body"><b class="t">开启共享，复制本机链接</b><p>打开「远程设备」页 → 开启共享 → 复制页面上显示的<b>本机访问链接</b>（形如 <code>http://192.168.1.8:1688/share/?ticket=…</code>）。这个链接只含局域网地址，发给同一 Wi-Fi 下的控制端即可。</p>
+<div class="shot"><div class="row">
+<div class="card"><h4>这台电脑</h4><span class="pill">可被连接</span><br>本机连接码 640146<br><span class="small">同一局域网内用连接码或左下角链接接入</span></div>
+<div class="card"><h4>本机访问链接</h4><code>http://192.168.1.8:1688<br>/share/?ticket=…</code><br><span class="small">发给同一 Wi-Fi 的控制端</span></div>
+</div></div></div></div>
+<div class="callout blue">手机卡片会显示「可被远程操作」——表示这台手机的画面与操控已就绪，等待控制端接入。</div>
+
+<h2 id="s3">三、控制端：打开链接并取得控制</h2>
+<div class="step"><div class="step-num">4</div><div class="step-body"><b class="t">打开宿主链接</b><p>在控制端电脑的浏览器（Safari/Chrome 均可）打开链接 → 点「开始控制」。</p></div></div>
+<div class="step"><div class="step-num">5</div><div class="step-body"><b class="t">取得控制权</b><p>宿主的 Mac 画面出现在浏览器里 → 在画面上<b>点击一次</b>完成控制接管（控制已批准的会话自动生效）。</p></div></div>
+<div class="step"><div class="step-num">6</div><div class="step-body"><b class="t">打开「手机投屏」面板</b><p>页面下方找到<b>手机投屏面板 → 点「启动手机画面」</b>。手机实时画面出现在面板中——到此 setup 完成。</p>
+<div class="shot"><div class="bar">控制端浏览器</div>
+<div class="row"><div class="card"><h4>Mac 桌面画面</h4><span class="small">取得控制权后的宿主屏幕</span></div>
+<div class="card"><h4>手机投屏面板</h4><span class="pill">已连接</span><br><div class="phone-frame"><div class="scr">手机画面</div></div><span class="small">点按/拖动/滚轮直接操控</span></div></div></div></div>
+
+<h2 id="s4">四、操作远程手机</h2>
+<table>
+<tr><th style="width:28%">你想做的</th><th>怎么操作</th></tr>
+<tr><td>点击手机上的按钮/图标</td><td>在手机画面上<b>单击</b>对应位置（点哪打哪）</td></tr>
+<tr><td>滑动列表 / 拖动</td><td><b>按住左键拖动</b></td></tr>
+<tr><td>长按</td><td>按住左键不动</td></tr>
+<tr><td>滚动列表/网页</td><td>鼠标<b>滚轮</b></td></tr>
+<tr><td>输入英文/数字/快捷键</td><td>直接用键盘打字（Ctrl/Cmd 组合键可注入）</td></tr>
+<tr><td>输入中文</td><td>在手机上直接用输入法打字（或手机侧复制粘贴）</td></tr>
+</table>
+<div class="callout blue"><b>体验提示</b>：安卓与鸿蒙为「点哪打哪」的绝对坐标操控；缩放手势（双指捏合）不支持，可用手机侧辅助功能替代。</div>
+
+<h2 id="s5">五、常见问题</h2>
+<table>
+<tr><th style="width:32%">现象</th><th>处理</th></tr>
+<tr><td>控制端打不开链接</td><td>确认两台设备在同一 Wi-Fi、宿主共享已开启、宿主防火墙允许 1688 端口入站</td></tr>
+<tr><td>首次启动某平台投屏时提示下载组件</td><td>点允许——这是该平台投屏运行时（一次性，之后离线可用）</td></tr>
+<tr><td>手机投屏面板没有出现</td><td>确认已在桌面画面取得控制权（先点击一次画面），面板按钮才会生效</td></tr>
+<tr><td>操控延迟明显</td><td>局域网内通常 &lt;0.1 秒；若明显卡顿，检查 Wi-Fi 信号强度或改用 USB 连接手机</td></tr>
+<tr><td>跨公网（不在同一 Wi-Fi）想远程</td><td>不支持：远程设备仅限同一局域网内直连，不提供公网中继</td></tr>
+</table>
+
+<h2 id="s6">六、能力边界（如实说明）</h2>
+<table>
+<tr><th style="width:30%">能力</th><th>状态</th></tr>
+<tr><td>点按 / 滑动 / 拖动 / 长按 / 滚轮 / 键盘</td><td>安卓 ✓ · 鸿蒙 ✓（绝对坐标直达）</td></tr>
+<tr><td>iPhone 触控</td><td>取决于操控通道：装 Arcflow Connect 或 ESP32 硬件桥可用；无注入通道时仅观看</td></tr>
+<tr><td>双指捏合 / 多指手势</td><td>不支持（可用手机侧辅助功能替代）</td></tr>
+<tr><td>中文文本直发</td><td>建议在手机侧直接用输入法</td></tr>
+</table>
+
+<div class="meta">CC Flash · 局域网内操作远程手机图文指南 · 2026-12-18 · 配套功能：手机投屏远程操控（局域网直连版）</div>
+</main>
+</div>
+</body></html>

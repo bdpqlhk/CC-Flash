@@ -8,11 +8,47 @@ use super::*;
 // 前端静态资源(嵌入 ../dist, 由 vite build 产出)
 // ---------------------------------------------------------------- //
 
-#[derive(RustEmbed)]
+#[cfg(test)]
+#[derive(rust_embed::RustEmbed)]
 #[folder = "../dist"]
 pub(crate) struct Frontend;
 
+#[cfg(not(test))]
+static FRONTEND_RESOLVER: OnceLock<tauri::AssetResolver<tauri::Wry>> = OnceLock::new();
+
 pub(crate) const FAVICON: &[u8] = include_bytes!("../../assets/favicon.png");
+
+/// 生产构建只嵌入一份前端资源: Tauri 自定义协议与本机 HTTP 服务共用
+/// AssetResolver 返回的同一份字节, 避免 dist 在二进制中出现两次。
+pub(crate) fn install_frontend_resolver(
+    resolver: tauri::AssetResolver<tauri::Wry>,
+) -> Result<(), &'static str> {
+    #[cfg(test)]
+    {
+        let _ = resolver;
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        FRONTEND_RESOLVER
+            .set(resolver)
+            .map_err(|_| "frontend asset resolver already installed")
+    }
+}
+
+fn frontend_asset(path: &str) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    {
+        Frontend::get(path).map(|asset| asset.data.into_owned())
+    }
+    #[cfg(not(test))]
+    {
+        FRONTEND_RESOLVER
+            .get()?
+            .get_for_scheme(path.to_string(), false)
+            .map(|asset| asset.bytes)
+    }
+}
 
 pub(crate) async fn favicon_handler() -> Response {
     (
@@ -84,12 +120,8 @@ pub(crate) async fn static_handler(uri: axum::http::Uri) -> Response {
     } else {
         "no-store"
     };
-    match Frontend::get(path) {
-        Some(f) => (
-            static_headers(mime_for_path(Path::new(path)), cache),
-            f.data,
-        )
-            .into_response(),
+    match frontend_asset(path) {
+        Some(data) => (static_headers(mime_for_path(Path::new(path)), cache), data).into_response(),
         None => {
             // 资源文件(带扩展名或 /assets/)缺失必须 404, 不能 SPA 兜底成 index.html:
             // 升级后旧页面/Service Worker 请求已删除的 /assets/old-hash.js 会拿到
@@ -99,12 +131,10 @@ pub(crate) async fn static_handler(uri: axum::http::Uri) -> Response {
             if path.starts_with("assets/") || last.contains('.') {
                 return err(StatusCode::NOT_FOUND, "Not Found");
             }
-            match Frontend::get("index.html") {
-                Some(f) => (
-                    static_headers("text/html; charset=utf-8", "no-store"),
-                    f.data,
-                )
-                    .into_response(),
+            match frontend_asset("index.html") {
+                Some(data) => {
+                    (static_headers("text/html; charset=utf-8", "no-store"), data).into_response()
+                }
                 None => err(
                     StatusCode::NOT_FOUND,
                     "前端资源未构建(先执行 npm run build)",
@@ -113,5 +143,3 @@ pub(crate) async fn static_handler(uri: axum::http::Uri) -> Response {
         }
     }
 }
-
-

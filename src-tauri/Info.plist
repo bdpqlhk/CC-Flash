@@ -2,15 +2,24 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   与 Tauri 生成的默认 Info.plist 合并(不会覆盖 CFBundle* 等必需键)。
-  macOS 15 (Sequoia) 起访问本地网络需要隐私授权并展示此用途说明;
+  macOS 11 (Big Sur) 起访问本地网络需要隐私授权并展示此用途说明;
   缺少该键时首次局域网监听/多播可能被系统拦截或提示文案为空。
 -->
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>语音输入需要使用麦克风，将您的语音实时转写为文字（仅在本机与配对设备间使用）。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>CC Flash 使用系统 iPhone 屏幕采集设备读取手机画面，不会打开 Mac 摄像头。</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>CC Flash 需要访问本地网络，以便同一 Wi-Fi 下的手机、平板和电脑发现并连接本机的文件传输服务。</string>
+    <string>CC Flash 需要访问本地网络，以便同一 Wi-Fi 下的手机、平板和电脑发现并连接本机的文件传输服务，发现 Android 无线调试设备，并接收 iPhone AirPlay 屏幕镜像。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_adb-tls-pairing._tcp</string>
+        <string>_adb-tls-connect._tcp</string>
+        <string>_airplay._tcp</string>
+        <string>_raop._tcp</string>
+    </array>
     <!-- 启动台/程序坞显示名: 覆盖 productName 生成的 "CC-Flash"(2026-11-28 需求)。
          macOS 程序坞标题仍取 .app 文件名，因此安装窗必须把构建产物复制为
          "CC Flash.app"（见 scripts/rebuild-dmg.sh），仅设置本键不够。 -->

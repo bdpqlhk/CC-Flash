@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 远程设备技术实现方案 v6</title>
+<link rel="stylesheet" href="v6-doc.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="#top"><span class="orb">CC</span><span>Flash · V6 技术方案</span></a>
+  <nav aria-label="页面导航">
+    <a class="primary" href="#architecture">架构</a>
+    <a href="#sequence">链路</a>
+    <a href="#modules">模块</a>
+    <a href="#protocol">协议</a>
+    <a href="#deploy">部署</a>
+    <a href="#verify">验证</a>
+    <a href="CC-Flash-远程设备需求设计方案-v6.html">需求方案</a>
+    <a href="CC-Flash-远程设备UI设计稿-v6.html">UI 设计稿</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="kicker">Engineering Specification / V6.0 Self-hosted Relay</div>
+    <h1>一个中继桥，复用一条已经验证的远控会话链。</h1>
+    <p class="lead">架构选择不是“再写一套远控服务”，而是把公网连接能力放在现有本机会话边界之外：Relay Bridge 只做 claim 转发和文字帧透明桥接，Supervisor、worker、WebRTC、输入门控和本地停止全部保持原职责。</p>
+    <div class="callout ok"><strong>V6.4 当前实现：</strong>控制端只输入被控端固定的 6 位连接码。relay 返回已签名设备描述，控制端验证设备 ID、公钥和连接码后发送 <code>control-code</code> 签名请求；宿主自动创建控制会话，不再等待人工批准。CC Flash 内部原生 WebView 打开远程桌面，不再调用系统浏览器，也不再生成二维码或邀请链接。完整媒体能力通过 <code>share-v6</code> feature 显式启用。</div>
+    <figure class="hero-media">
+      <img src="../assets/diagrams/v6/relay-sequence.svg" alt="V6 浏览器、中继、宿主桥与本机会话的时序图">
+      <figcaption>claim 通过中继转发，但由本机 Supervisor 最终消费；桥接层不持有第二套授权状态。</figcaption>
+    </figure>
+  </section>
+
+  <section class="section" id="architecture">
+    <div class="kicker">01 / 架构决策</div>
+    <h2>控制面留在本机，公网只承担路由。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>选择：出站中继桥</b>
+        <p>宿主启动共享后，桥主动连接 <code>wss://relay/ws/host/:room</code>。用户的 NAT、路由器和防火墙不需要新增入站规则，公网端也拿不到宿主控制命令。</p>
+      </article>
+      <article class="card">
+        <b>拒绝：复制 Supervisor</b>
+        <p>中继不维护第二套批准、lease 或 worker 状态。所有 claim、WebRTC 信令、telemetry 和 viewer 消息最终仍进入本机既有 <code>/api/share/v5/claim</code> 与 <code>/ws/share</code>。</p>
+      </article>
+      <article class="card">
+        <b>选择：信令与媒体分离</b>
+        <p>relay 业务进程只处理 WebSocket 控制帧；WebRTC 媒体走 P2P 或 coturn。中继既不终结 SRTP，也不解码视频。</p>
+      </article>
+      <article class="card">
+        <b>拒绝：自研打洞协议</b>
+        <p>使用 WebRTC ICE、STUN/TURN 与成熟 webrtc-rs/coturn。CC Flash 只负责获取 ICE 配置、协商 SDP 和呈现路径诊断。</p>
+      </article>
+    </div>
+
+    <div class="code"><span class="key">CC Flash Host</span>
+  Tauri UI ──IPC──&gt; share_create_cmd
+                 │
+                 ├─ ShareSupervisor（唯一会话写入者）
+                 ├─ Existing local HTTP / WS service
+                 └─ RelayBridge
+                       ├─ WSS host registration
+                       ├─ local loopback claim
+                       ├─ local /ws/share bridge
+                       └─ bounded reconnect loop
+
+<span class="key">Public Relay</span>
+  Caddy ──&gt; ccflash-relay
+                ├─ Host bearer authentication
+                ├─ One-time room / claim relay
+                ├─ Resume map (120 s)
+                ├─ Viewer ↔ Host text frame bridge
+                └─ TURN REST credential endpoint
+
+<span class="key">Browser</span>
+  HTTPS /share ──&gt; claim cookie ──&gt; WSS /ws/share
+                              └─&gt; WebRTC P2P or coturn</div>
+
+    <h3 style="margin-top:20px">模块所有权</h3>
+    <table>
+      <thead><tr><th>模块</th><th>拥有</th><th>不拥有</th><th>故障行为</th></tr></thead>
+      <tbody>
+        <tr><td><b>Tauri UI</b></td><td>创建、批准、暂停、撤销、结束和诊断展示</td><td>直接修改 Supervisor 内存</td><td>命令失败显示错误，不伪造成功状态</td></tr>
+        <tr><td><b>ShareSupervisor</b></td><td>ticket 摘要、viewer、批准、lease、epoch、安全码、审计</td><td>公网连接和 TURN 服务器</td><td>进入 Ended 前执行 release-all 并销毁凭证</td></tr>
+        <tr><td><b>Relay Bridge</b></td><td>relay WebSocket、本机回环 claim、viewer 子连接、重连状态</td><td>批准和控制状态</td><td>桥断开时自动重连，本机会话保持原状态</td></tr>
+        <tr><td><b>ccflash-relay</b></td><td>短期房间、claim 转发、resume 映射、来源限流</td><td>画面、输入、授权决定</td><td>重启清空内存；宿主桥自动重建房间但旧 viewer 需新链接</td></tr>
+        <tr><td><b>coturn</b></td><td>SRTP 媒体中转、TURN allocation</td><td>会话状态与身份</td><td>中转失败时 ICE 协商失败，不回退明文</td></tr>
+        <tr><td><b>Existing local service</b></td><td>文件、聊天、PIN、票据、HTTP 生命周期</td><td>公网宿主管理动作</td><td>关闭共享 feature 时行为不变</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="sequence">
+    <div class="kicker">02 / 加入与桥接</div>
+    <h2>一次 claim，随后只做透明帧转发。</h2>
+    <div class="timeline">
+      <div class="timeline-row"><time>1 / create</time><div><b>宿主创建本机会话</b><small>Supervisor 生成会话、一次性 ticket、安全码与 viewer 状态；UI 获得本机分享地址。</small></div><span class="status done">本机</span></div>
+      <div class="timeline-row"><time>2 / register</time><div><b>Relay Bridge 注册房间</b><small>塔带宿主 Token 连接 <code>/ws/host/:room</code>；中继只保存 host sender、epoch 和房间有效状态。</small></div><span class="status done">公网 WSS</span></div>
+      <div class="timeline-row"><time>3 / claim</time><div><b>浏览器提交 ticket</b><small>中继转发 claim request 到桥；桥 POST 本机回环 claim，并取回 session 与 Set-Cookie。</small></div><span class="status done">一次性</span></div>
+      <div class="timeline-row"><time>4 / resume</time><div><b>中继设置 resume Cookie</b><small>Cookie 为 HttpOnly + SameSite=Strict；只保存会话到房间的 5 分钟映射，不是控制凭证。</small></div><span class="status done">5 分钟</span></div>
+      <div class="timeline-row"><time>5 / open</time><div><b>观看 WebSocket 打开</b><small>中继向桥发送 viewer-open；桥带 Cookie 打开本机 <code>/ws/share</code>，双方只转发文字帧。</small></div><span class="status done">双层桥</span></div>
+      <div class="timeline-row"><time>6 / media</time><div><b>WebRTC 独立协商</b><small>浏览器和 worker 读取 ICE 配置；优先 P2P，失败时使用短期 TURN 凭证。</small></div><span class="status done">加密媒体</span></div>
+    </div>
+    <div class="callout warning"><strong>有意不做 claim 缓存：</strong>V6.0 不允许第二次使用同一 ticket 取回第一次的 resume。响应在网络中丢失时，重新创建共享比允许链接重放更安全。</div>
+  </section>
+
+  <section class="section" id="modules">
+    <div class="kicker">03 / 代码结构</div>
+    <h2>新增面与既有面保持清晰边界。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>新增文件</b>
+        <ul class="clean">
+          <li><code>relay/</code>：独立 Rust 二进制与部署资产。</li>
+          <li><code>src-tauri/src/share/relay_bridge.rs</code>：宿主侧桥。</li>
+          <li><code>src-tauri/src/share/ice.rs</code>：浏览器与 rtc 共用的 ICE 配置。</li>
+          <li><code>docs/assets/diagrams/v6/</code>：V6 架构与时序图。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>有限改动</b>
+        <ul class="clean">
+          <li><code>share/commands.rs</code> 在创建时启动桥、结束时停止，并下发 relay 状态。</li>
+          <li><code>share/api.rs</code> 增加 <code>/api/share/v5/ice</code>，其它 viewer 协议保持。</li>
+          <li><code>RemoteWorkspace.vue</code> 增加中继状态、诊断和网络文案。</li>
+          <li><code>viewer.html</code> 在建立 PeerConnection 前拉取 ICE 配置。</li>
+        </ul>
+      </article>
+    </div>
+
+    <div class="code"><span class="key">src-tauri/src/share/</span>
+relay_bridge.rs   <span class="str">// public WSS ↔ local claim + /ws/share</span>
+ice.rs            <span class="str">// TURN REST credential / rtc ICE</span>
+commands.rs       <span class="str">// create, stop, status, diagnostics</span>
+api.rs            <span class="str">// existing viewer API + ICE endpoint</span>
+supervisor.rs     <span class="str">// unchanged authorization owner</span>
+webrtc_transport.rs <span class="str">// consumes rtc_ice_servers()</span>
+
+<span class="key">relay/src/main.rs</span>
+RelayState        <span class="str">// in-memory rooms + sessions</span>
+claim             <span class="str">// authenticated forwarding, rate limit</span>
+host_ws           <span class="str">// host bearer auth + outbound queue</span>
+viewer_ws         <span class="str">// resume cookie + bounded viewer bridge</span>
+ice               <span class="str">// short-lived TURN credentials</span></div>
+  </section>
+
+  <section class="section" id="protocol">
+    <div class="kicker">04 / 协议与状态</div>
+    <h2>公网协议只包裹既有分享协议，不重新解释业务消息。</h2>
+    <table>
+      <thead><tr><th>方向</th><th>消息</th><th>关键字段</th><th>约束</th></tr></thead>
+      <tbody>
+        <tr><td>Host ↔ Relay</td><td><code>claim</code></td><td><code>requestId</code>, <code>ticket</code></td><td>只在已认证宿主房间内发送</td></tr>
+        <tr><td>Host → Relay</td><td><code>claim-result</code></td><td><code>ok</code>, <code>session</code>, <code>resumeToken</code></td><td>失败也必须返回对应 requestId</td></tr>
+        <tr><td>Relay → Host</td><td><code>viewer-open</code></td><td><code>sessionKey</code>, <code>resumeToken</code></td><td>同 resume 新连接淘汰旧桥</td></tr>
+        <tr><td>Host ↔ Relay</td><td><code>viewer-frame</code></td><td><code>sessionKey</code>, <code>data</code></td><td>仅文字帧；浏览器方向每秒 120 条上限</td></tr>
+        <tr><td>Host ↔ Relay</td><td><code>viewer-close</code></td><td><code>sessionKey</code></td><td>关闭对应观看桥，不结束本机会话</td></tr>
+        <tr><td>Host ↔ Relay</td><td><code>device-heartbeat / device-heartbeat-ack</code></td><td><code>atMs</code></td><td>30 秒心跳；客户端 75 秒无入站帧主动重连，识别代理半开连接</td></tr>
+        <tr><td>Browser</td><td><code>claim</code> / Cookie</td><td><code>ticket</code> → <code>ccshare_v5</code></td><td>ticket 单次；Cookie HttpOnly / Strict</td></tr>
+        <tr><td>Browser ↔ Host</td><td>既有分享消息</td><td>approval, SDP, ICE, telemetry, input</td><td>语义完全由 CC Flash Supervisor / worker 决定</td></tr>
+      </tbody>
+    </table>
+
+    <div class="grid-3" style="margin-top:14px">
+      <article class="card"><b>房间生命周期</b><p>宿主 WebSocket 连接期间房间不因固定时间误清理；宿主断开后保留 10 分钟供桥重连。过期房间对应 resume 映射一并回收。</p></article>
+      <article class="card"><b>观看生命周期</b><p>同一 resume 同时只允许一个 viewer bridge。新连接替换旧连接，避免两个页面共享视频帧或输入状态。</p></article>
+      <article class="card"><b>控制生命周期</b><p>仍由 Supervisor 管理：批准控制只签发短期 lease，输入还需 worker 心跳、能力和 epoch/revision 同时成立。</p></article>
+    </div>
+  </section>
+
+  <section class="section" id="security">
+    <div class="kicker">05 / 安全实现</div>
+    <h2>每个公网入口都有明确的所有者和上限。</h2>
+    <table>
+      <thead><tr><th>风险</th><th>控制</th><th>证据</th></tr></thead>
+      <tbody>
+        <tr><td>任意人注册宿主房间</td><td>宿主 WebSocket 要求 Bearer Token，长度至少 32，常量时间比较。</td><td><code>authorized_host</code>、<code>constant_time_eq</code></td></tr>
+        <tr><td>ticket 被重放</td><td>首次 claim 后才返回 session；中继不缓存 claim 响应供二次领取。</td><td>relay 端到端重复 claim 测试</td></tr>
+        <tr><td>Caddy 后限流失真</td><td>只在 <code>CCFLASH_RELAY_TRUST_PROXY_HEADERS=true</code> 时读取 XFF，并取 Caddy 写入的最后合法 hop。</td><td><code>request_client_ip</code> 测试</td></tr>
+        <tr><td>慢 viewer 导致内存增长</td><td>host/viewer 队列容量 256；viewer 消息大小 64 KiB；每秒 120 条。</td><td>有界 mpsc + MessageBudget</td></tr>
+        <tr><td>日志泄漏房间秘密</td><td>桥接错误写入日志前替换完整 room ticket，并限制错误长度。</td><td><code>sanitize_relay_error</code> 测试</td></tr>
+        <tr><td>TURN 成为开放中继</td><td>只签发短期 REST 凭证，coturn 开启 auth-secret、user quota 和 total quota。</td><td>HMAC-SHA1 测试 + Compose 命令</td></tr>
+        <tr><td>跨站读取 claim 响应</td><td>不开放 CORS；Cookie HttpOnly、SameSite=Strict；链路只从本站分享页发起。</td><td>CSP、Cookie 属性与同源 API</td></tr>
+      </tbody>
+    </table>
+    <div class="callout bad"><strong>仍需运维负责：</strong>宿主 Token 是自部署网络的根凭证。泄露后攻击者可注册房间，但不能直接越过宿主批准。发现泄露应立即轮换 Token，并重启 CC Flash 与 relay。</div>
+  </section>
+
+  <section class="section" id="deploy">
+    <div class="kicker">06 / 部署</div>
+    <h2>Ubuntu / Debian 公网主机，一条 Compose 命令启动。</h2>
+    <div class="code">cd relay
+cp .env.example .env
+
+<span class="key"># 编辑 .env</span>
+CCFLASH_RELAY_DOMAIN=remote.example.com
+CCFLASH_TURN_EXTERNAL_IP=203.0.113.10
+CCFLASH_RELAY_HOST_TOKEN=&lt;openssl rand -base64 48&gt;
+CCFLASH_TURN_SECRET=&lt;independent random secret&gt;
+
+docker compose up -d --build
+curl https://remote.example.com/healthz</div>
+    <div class="grid-2" style="margin-top:14px">
+      <article class="card">
+        <b>公网端口</b>
+        <ul class="clean">
+          <li>TCP 80：Caddy 证书签发与跳转。</li>
+          <li>TCP 443：分享页、claim、WebSocket。</li>
+          <li>TCP / UDP 3478：TURN 控制。</li>
+          <li>UDP 49160-49200：TURN 媒体转发。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>CC Flash 端环境变量</b>
+        <ul class="clean">
+          <li><code>CCFLASH_RELAY_URL</code>：桥连接的公网基址。</li>
+          <li><code>CCFLASH_RELAY_PUBLIC_URL</code>：生成分享链接的基址。</li>
+          <li><code>CCFLASH_RELAY_HOST_TOKEN</code>：与服务端一致。</li>
+          <li>以上参数也可写入 App 数据目录的 <code>share-relay-config.json</code>（权限 0600）；环境变量优先，文件配置让 Finder/DMG 启动无需 shell 环境。</li>
+          <li><code>CCFLASH_TURN_URLS / SECRET / TTL</code>：与 relay 一致。</li>
+          <li><code>CCFLASH_ICE_TRANSPORT_POLICY=relay</code>：仅测试或隐私强制模式；默认允许直连和 TURN。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout warning"><strong>透明代理参数：</strong>Compose 已为 relay 设置 <code>CCFLASH_RELAY_TRUST_PROXY_HEADERS=true</code>。如果把 relay 直接暴露到公网而不经过受信代理，必须关闭此项，防止伪造 X-Forwarded-For 绕过限流。</div>
+  </section>
+
+  <section class="section" id="recovery">
+    <div class="kicker">07 / 故障恢复</div>
+    <h2>恢复顺序固定：撤销输入、保留观看、重新协商、必要时重建链接。</h2>
+    <div class="timeline">
+      <div class="timeline-row"><time>bridge</time><div><b>Relay Bridge 断开</b><small>状态变为 retrying，2 秒后重连；不会重建 Supervisor 会话。状态通过诊断呈现。</small></div><span class="status done">自动</span></div>
+      <div class="timeline-row"><time>viewer</time><div><b>观看 WebSocket 断开</b><small>本机立即 release-control；5 分钟内 resume Cookie 可重建连接，控制按会话创建时的可信策略恢复。</small></div><span class="status done">续看</span></div>
+      <div class="timeline-row"><time>media</time><div><b>ICE / DTLS 中断</b><small>worker 与 UI 进入 Reconnecting；输入被释放，恢复后回到只读。</small></div><span class="status done">只读恢复</span></div>
+      <div class="timeline-row"><time>relay</time><div><b>公网中继进程重启</b><small>内存房间与 resume 清空；旧观看页失效，桥自动重连后需要新链接。</small></div><span class="status next">需新链接</span></div>
+      <div class="timeline-row"><time>host</time><div><b>宿主服务停止</b><small>生命周期结束控制会话，中继桥停止，连接码目录离线和恢复凭证全部清理。</small></div><span class="status blocked">不可恢复</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="verify">
+    <div class="kicker">08 / 验证矩阵</div>
+    <h2>从库级测试到浏览器回归，至少三层证据。</h2>
+    <table>
+      <thead><tr><th>层级</th><th>命令 / 场景</th><th>通过标准</th><th>本轮</th></tr></thead>
+      <tbody>
+        <tr><td>Relay 单元与 E2E</td><td><code>cargo test --manifest-path relay/Cargo.toml</code></td><td>合法 room、一次 claim、转发、限流、清理、TURN HMAC 全通过</td><td><span class="status done">8 / 8</span></td></tr>
+        <tr><td>Relay Bridge</td><td><code>cargo test --no-default-features --features share-v6 --lib share::relay_bridge::tests</code></td><td>mock 本机 claim、WS 文字帧、状态和错误遮蔽通过</td><td><span class="status done">5 / 5</span></td></tr>
+        <tr><td>Rust 构建</td><td><code>--no-default-features</code>、<code>--no-default-features --features share-v6</code></td><td>轻量构建和完整 V6 构建均无错误；设备密钥库不进入默认包</td><td><span class="status done">通过</span></td></tr>
+        <tr><td>Rust / 设备身份测试</td><td><code>share-v6</code> 完整 lib、共享模块、macOS Keychain 往返</td><td>完整 162 passed / 2 ignored；共享 58 passed / 1 ignored；Keychain 1 passed</td><td><span class="status done">全部通过</span></td></tr>
+        <tr><td>前端构建</td><td><code>npm run build</code></td><td>Vue 模板与动态模块正常产出</td><td><span class="status done">通过</span></td></tr>
+        <tr><td>浏览器回归</td><td>桌面与移动视口访问 <code>?remotePreview=1</code></td><td>无溢出、无遮挡、中继状态与诊断正确</td><td><span class="status done">连续 2 轮</span></td></tr>
+        <tr><td>WebRTC smoke</td><td><code>python3 -B scripts/share-webrtc-smoke.py</code></td><td>SDP、DTLS、SCTP、单 <code>cc-control</code>、视频轨与 telemetry</td><td><span class="status done">通过</span></td></tr>
+        <tr><td>公网 TURN</td><td><code>share-webrtc-smoke.py --relay-url ... --capture</code></td><td>双端 relay-only、selected pair 为 relay-relay、真实采集帧 decoded &gt; 0</td><td><span class="status done">通过</span></td></tr>
+        <tr><td>Compose</td><td>腾讯云 Docker Compose 实际部署</td><td>relay、Caddy、coturn 运行；Docker systemd 已启用</td><td><span class="status done">已部署</span></td></tr>
+        <tr><td>Relay 运行态</td><td>release 二进制启动后请求 <code>/healthz</code> 与 <code>/share</code></td><td>health 返回版本/协议，分享页返回 200 与安全响应头</td><td><span class="status done">通过</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><strong>真实发布建议：</strong>当前公网 HTTP 验收、claim、WebSocket、TURN TCP/UDP 和真实视频中转已通过。正式分发前仍需切换已备案域名 HTTPS，并完成手机蜂窝网络和弱网长稳 smoke。</div>
+  </section>
+
+  <section class="section" id="limits">
+    <div class="kicker">09 / 已知边界</div>
+    <h2>V6.0 清楚结束在哪里。</h2>
+    <div class="callout ok"><strong>V6.2 可信设备主动连接已落地：</strong>Ed25519 设备密钥进入 macOS Keychain / Windows Credential Manager / Linux Secret Service；设备 ID 和控制码由公钥稳定派生。relay 已提供签名 presence、固定码目录、配对和连接请求转发。可信控制设备点击“连接”后，会重新校验撤销、公钥、权限和请求签名，然后自动创建会话并签发 5 分钟回执；对端验签后直接打开中继页面。普通临时会话选择允许控制后，也只需批准观看一次。</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>对象</th><th>存储 / 通道</th><th>关键约束</th></tr></thead>
+        <tbody>
+          <tr><td><strong>设备私钥</strong></td><td>系统安全存储，服务名 `com.ccflash.app.remote-device.v1`</td><td>32 字节 Ed25519 seed；安全随机失败即拒绝生成；没有通用签名命令</td></tr>
+          <tr><td><strong>身份元数据</strong></td><td>`remote-device-identity-v1.json`，0600</td><td>设备 ID、控制码必须与公钥重新计算一致；私钥丢失禁止静默换身份</td></tr>
+          <tr><td><strong>可信设备库</strong></td><td>`remote-trusted-devices-v1.json`，0600</td><td>最多 128 台；同 ID 必须同公钥；撤销后清除权限并禁止静默重加</td></tr>
+          <tr><td><strong>配对邀请</strong></td><td>`ccflash-pair-v1.` + 签名 Base64URL JSON</td><td>5 分钟 TTL；宿主签名覆盖 URL、设备、控制码、challenge 和有效期</td></tr>
+          <tr><td><strong>设备 presence</strong></td><td>`/ws/device/:device_id`</td><td>宿主 Bearer Token；签名注册；90 秒 heartbeat；固定码在线唯一；最多 256 台</td></tr>
+          <tr><td><strong>固定码定位</strong></td><td>`POST /api/share/v6/devices/resolve`</td><td>只返回在线设备的已签名描述；固定码用于定位，并在自部署 relay 模型中作为控制凭证</td></tr>
+          <tr><td><strong>公网邀请请求</strong></td><td>`POST /api/share/v6/pair/offer`</td><td>按来源 10 次/分钟；relay 转发给目标宿主；宿主按需生成一次性签名邀请</td></tr>
+          <tr><td><strong>连接码控制请求</strong></td><td>`POST /api/share/v6/connect/request`</td><td>schema v2 签名绑定宿主、发起设备、连接码、控制级别和 60 秒时间窗；单次请求 ID 防重放；验证后自动创建控制会话</td></tr>
+          <tr><td><strong>可信连接状态</strong></td><td>`POST /api/share/v6/connect/status`</td><td>签名轮询 pending / approved / denied；批准回执 5 分钟有效；分享 URL 必须同源且为 `/share#t=...`</td></tr>
+          <tr><td><strong>内置控制窗口</strong></td><td>Tauri `remote-control` WebView</td><td>只接受 HTTP(S) `/share#t=` 票据；锁定同源导航、私密会话、独立窗口，不经系统浏览器</td></tr>
+          <tr><td><strong>宿主就绪确认</strong></td><td>`host-ready`</td><td>room 登记后才发送；客户端校验协议版本和 room，未确认前不显示已连接</td></tr>
+          <tr><td><strong>队列与代际</strong></td><td>内存运行态</td><td>pending / claim / viewer-open 有全局上限；服务停止递增代际，晚到请求和审批失败关闭</td></tr>
+          <tr><td><strong>配对 claim</strong></td><td>`POST /api/share/v6/pair/claim`</td><td>16 KiB 上限；10 次/分钟/来源；验证成功只进入 pending，宿主批准后才落库</td></tr>
+          <tr><td><strong>配对状态</strong></td><td>`POST /api/share/v6/pair/status`</td><td>32 字节随机状态令牌，只存摘要；返回 pending / approved / denied；对端验证宿主批准签名并对称写入可信库</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid-2">
+      <article class="card">
+        <b>本轮未实现</b>
+        <ul class="clean">
+          <li>无感断线重连和原生 peer 角色切换。</li>
+          <li>连接码控制等同持有钥匙；不支持第三方不受信中继。</li>
+          <li>设备密钥主动轮换与恢复 UI。</li>
+          <li>中继多副本、共享状态和全局容量调度。</li>
+          <li>文件拖拽、声音、剪贴板、多屏、多会话、手柄、WOL 与终端。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>进入下一阶段的前置条件</b>
+        <ul class="clean">
+          <li>Windows Credential Manager 与 Linux Secret Service 的实机验收；macOS Keychain 已完成。</li>
+          <li>补齐连接码轮换、设备密钥恢复和无感断线重连。</li>
+          <li>正式 HTTPS、手机蜂窝网络和弱网长稳验收。</li>
+          <li>中继数据模型升级后仍保留最小改动和 fail-closed。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <p class="footer">CC Flash V6.0 · 技术实现方案 · 与 <code>relay/README.md</code>、代码和测试同步维护</p>
+</main>
+</body>
+</html>

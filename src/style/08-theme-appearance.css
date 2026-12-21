@@ -141,6 +141,8 @@
     padding: 28px 30px 32px;
 }
 .intro-overlay .cards .card:nth-child(odd) { border-right: 1px solid var(--card-border); }
+/* 卡片总数为奇数时末卡独占整行(去右分隔线), 避免右下角空格子 */
+.intro-overlay .cards .card:last-child:nth-child(odd) { grid-column: 1 / -1; border-right: 0; }
 .intro-overlay .cards .card:hover { background: rgba(255,255,255,0.025); transform: none; box-shadow: none; border-color: var(--card-border); }
 .intro-overlay .cards .card h3 {
     font: 700 17px/1.35 var(--sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);

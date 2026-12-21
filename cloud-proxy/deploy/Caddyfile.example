@@ -1,0 +1,9 @@
+# 若 Caddy 直接跑在宿主机上：替换域名后把本文件内容并入现有 Caddyfile（或单独站点块）。
+# Caddy 会自动申请/续期 TLS 证书，并原生支持 WebSocket 反向代理。
+cloud.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+
+# 若 Caddy 跑在 Docker Compose 的另一个容器里，127.0.0.1 指 Caddy 容器自身，需改为
+# 让 Caddy 与 cloud-proxy 处于同一 Docker 网络后使用容器名：reverse_proxy cloud-proxy:8000
+# 并确保该网络与 cloud-proxy/docker-compose.yml 的网络互通（例如把两者放进同一外部网络）。

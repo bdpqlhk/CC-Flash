@@ -1,0 +1,45 @@
+# 放到 Nginx 的 http {} 块内（通常 /etc/nginx/conf.d/ 会 include 到 http 上下文，可直接使用）
+# WebSocket 升级：有 Upgrade 时转发 upgrade，否则使用普通 close
+map $http_upgrade $ccflash_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name cloud.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name cloud.example.com;
+
+    # 换成你的证书路径（腾讯云 SSL 证书下载的 Nginx 版，或 certbot 生成的文件）
+    ssl_certificate     /etc/nginx/ssl/cloud.example.com.crt;
+    ssl_certificate_key /etc/nginx/ssl/cloud.example.com.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # 比应用层 8 MiB 上限略大，让超限请求由 Flask 返回 JSON 413（也可调成 8m 由 Nginx 直接拒绝）
+    client_max_body_size 9m;
+
+    location / {
+        # cloud-proxy/docker-compose.yml 只把容器 8000 映射到宿主机 127.0.0.1:8787
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket（/cloud/iflytek）必需
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $ccflash_connection_upgrade;
+
+        # 语音会话可持续数十秒；长读取超时避免反代提前断开 WS
+        proxy_read_timeout  3600s;
+        proxy_send_timeout  3600s;
+        proxy_buffering     off;
+    }
+}

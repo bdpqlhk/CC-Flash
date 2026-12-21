@@ -278,7 +278,10 @@
 .tx-radar-self svg { display: block; }
 .tx-radar-self.phone { border-radius: 9px; }
 .tx-radar-dot {
-    position: absolute; z-index: 3; width: 11px; height: 11px; padding: 0; border-radius: 50%;
+    /* 直径与图例点(.tx-dev-legend i, 7px)一致; content-box 让 7px 恒指填充直径,
+       带 2px 白边的主题 border 向外扩, 不挤占填充 */
+    position: absolute; z-index: 3; width: 7px; height: 7px; padding: 0; border-radius: 50%;
+    box-sizing: content-box;
     border: 2px solid var(--panel); background: var(--success); cursor: pointer;
     transform: translate(-50%, -50%); transition: transform .15s, box-shadow .15s;
 }
@@ -514,10 +517,10 @@
 /* 侧栏：窄模块，不是圆角卡片 */
 [data-theme="signal"] .sidebar { background: rgba(8,11,9,0.94); border-right-color: var(--card-border); }
 [data-mode="light"][data-theme="signal"] .sidebar { background: rgba(241,239,231,0.94); }
-[data-theme="signal"] .nav-item { border-radius: 3px; font-size: 12px; letter-spacing: .04em; }
+[data-theme="signal"] .nav-item { border-radius: 3px; letter-spacing: .04em; }
 [data-theme="signal"] .nav-item:hover { background: rgba(242,180,65,0.055); }
 [data-theme="signal"] .nav-item.active { background: rgba(242,180,65,0.12); border-color: rgba(242,180,65,0.38); }
-[data-theme="signal"] .side-ver, [data-theme="signal"] .collapse-btn { font-family: "SF Mono",Menlo,monospace; font-size: 11px; letter-spacing: .05em; }
+[data-theme="signal"] .side-ver, [data-theme="signal"] .collapse-btn { font-family: "SF Mono",Menlo,monospace; letter-spacing: .05em; }
 
 /* 顶栏：一块细线读数条 */
 [data-theme="signal"] .topbar { border-bottom: 1px solid var(--card-border); padding-bottom: 10px; }
@@ -526,7 +529,7 @@
 [data-theme="signal"] .url-box { border-radius: 3px; background: rgba(11,15,12,0.78); }
 /* 纸面亮色下顶栏 URL 盒必须跟着变浅: 沿用深色底会让「运行中」深绿字几乎不可读 */
 [data-mode="light"][data-theme="signal"] .url-box { background: rgba(255,253,247,0.9); }
-[data-theme="signal"] .url-state { font-family: "SF Mono",Menlo,monospace; font-size: 10px; letter-spacing: .06em; }
+[data-theme="signal"] .url-state { font-family: "SF Mono",Menlo,monospace; letter-spacing: .06em; }
 
 /* ---------- 摄像头扫码(手机浏览器) ---------- */
 .qr-scan-overlay {

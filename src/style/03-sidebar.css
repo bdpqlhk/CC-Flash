@@ -429,9 +429,9 @@
 [data-mode="light"] ::-webkit-scrollbar-thumb:hover { background: rgba(15,23,42,0.28); }
 
 /* toast 文字原为浅色系, 亮底下换深色保证可读 */
-[data-mode="light"] .toast-success { background: rgba(52,201,124,0.14); color: #0e7a44; }
+[data-mode="light"] .toast-success { background: #0f9d6a; color: #ffffff; }
 
-[data-mode="light"] .toast-error { background: rgba(242,89,107,0.12); color: #c0263d; }
+[data-mode="light"] .toast-error { background: #d1435b; color: #ffffff; }
 
 
 /* 主题模式分段选择(皮肤设置卡): 与文件页排序器同款的分段控制器, 不再是三块独立大按钮 */

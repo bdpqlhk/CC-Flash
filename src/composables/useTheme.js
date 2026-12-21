@@ -102,6 +102,11 @@ export function useTheme({
       // 同步原生控件(滚动条/自动填充/表单)的明暗, 否则系统深色 + 应用浅色时
       // 会画出突兀的深色原生控件(index.html 的 meta 只是 JS 运行前的兜底)
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      // Android 壳/浏览器: 系统栏颜色跟随明暗模式(遍6中5)
+      try {
+        document.querySelector('meta[name="theme-color"]')
+          ?.setAttribute("content", dark ? "#0b0e0d" : "#f4f5f7");
+      } catch (e) { /* 无 meta 时忽略 */ }
   }
   function setThemeMode(m) {
       themeMode.value = m;

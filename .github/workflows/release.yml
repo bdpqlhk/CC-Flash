@@ -140,10 +140,12 @@ jobs:
         run: npm ci
       - name: 前端生产构建
         run: npm run build
-      - name: Rust clippy（零警告门禁，与 ci.yml 同口径）
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
-      - name: Rust 单测
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
+      # 发版日门禁跑全功能组合(dist-full): default 是精简形态, mirror-* 门控模块
+      # 只有带该参数才编译测试——发版闸门必须覆盖实际随包分发的全部组件。
+      - name: Rust clippy（全功能组合, 零警告门禁）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- -D warnings
+      - name: Rust 单测（全功能组合, 串行）
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- --test-threads=1
       - name: 前端纯函数单测
         run: node --test src/*.test.js scripts/*.test.mjs && python3 scripts/test_release_history.py
       - name: 文档一致性校验(版本/下线特性/历史数字)
@@ -166,7 +168,9 @@ jobs:
             target: x86_64-apple-darwin
             arch: x64
           - os: windows-latest
-            args: --bundles nsis --config src-tauri/target/windows-version/config.json
+            # mirror-* 仅 macOS 门控生效(airplay/harmony 模块 cfg(target_os = "macos"));
+            # Windows 带上是为了与全功能组合保持一致占位, 非 Windows 实际不会编译进包
+            args: --features share-v6,phone-mirror,mirror-harmony,mirror-airplay --bundles nsis --config src-tauri/target/windows-version/config.json
             arch: x64-win
     runs-on: ${{ matrix.os }}
     env:

@@ -96,6 +96,6 @@ docs/                   # 需求、技术、使用说明、设计、规划、历
 
 见 [BUILDING.md](BUILDING.md)、[TESTING.md](TESTING.md)、[RELEASING.md](RELEASING.md)。
 
-- Rust 自检 `cargo test --lib`：**105 项（104 过 / 1 忽略）**，其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
+- Rust 自检 `cargo test --lib`：**精简组合 242 项（242 过 / 7 忽略）/ 全功能组合（`--features dist-full`）251 项（251 过 / 7 忽略）**——default 是精简发行形态，鸿蒙/AirPlay 门控模块的用例只在全功能组合出现（方案A，2026-12-16）；其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
 - 前端单测 `node --test src/*.test.js scripts/*.test.mjs`：**101 项（86 前端 + 15 scripts）**（时间线合并、票据缓存、直发身份、下载等）。
 - 脚本化自测：三轮 p1/p2/p3（桌面浏览器 / 手机+iPad 视口 / API 边界）、八档视口 UX、三遍瘦身，见 [TESTING.md](TESTING.md)。

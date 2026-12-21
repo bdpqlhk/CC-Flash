@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 共享桌面技术实现方案 v5</title>
+<link rel="stylesheet" href="assets/v5-docs.css">
+</head>
+<body>
+<a class="skip-link" href="#main">跳到正文</a>
+<header class="site-head">
+  <div class="head-inner">
+    <a class="brand" href="#top"><span class="brand-orb">CC</span><span><b>CC Flash</b><small>SHARE TECH / V5</small></span></a>
+    <nav class="head-nav" aria-label="页面导航">
+      <a href="#baseline">基线</a>
+      <a href="#architecture">架构</a>
+      <a href="#session">会话</a>
+      <a href="#transport">传输</a>
+      <a href="#input">输入</a>
+      <a href="#security">安全</a>
+      <a href="#delivery">交付</a>
+    </nav>
+    <div class="head-links">
+      <a href="CC-Flash-共享桌面功能设计方案-v5.html">功能方案</a>
+      <a class="primary" href="CC-Flash-桌面共享UI设计稿-v5.html">UI 设计稿</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <h1>一条会话链，<br><span>两个进程边界。</span></h1>
+    <p class="hero-lead">v5 以最小改动的工程方式接入：主进程只持有会话状态、批准、租约和停止路径；媒体 worker 只处理采集、编码、WebRTC 和输入注入。现有 HTTP / WS 文件与消息服务继续独立运行。</p>
+    <div class="callout green"><strong>代码落地状态：</strong>v5 已完成会话控制面、同可执行文件 worker、心跳看门狗、64 条 InputGate、脱敏审计、显示器与窗口采集、OpenH264、webrtc-rs 媒体运行时、完整 SDP answer、DTLS/SRTP、单一 `cc-control` DataChannel、视频轨和 Enigo 输入适配。连接码和设备签名负责对端认证，控制权限在会话建立后直接启用，不再因本地代码签名状态降级为观看。画质仍支持 smooth/hd 和自适应降级。锁屏/休眠进入 Suspended，媒体异常进入 30 秒 Reconnecting。<a href="CC-Flash-共享桌面-v5代码落实现状.md">查看代码落实现状</a></div>
+    <div class="hero-meta">
+      <span class="chip blue">webrtc-rs / Transport Adapter</span>
+      <span class="chip green">有界队列</span>
+      <span class="chip yellow">Tauri 宿主控制面</span>
+      <span class="chip coral">worker 故障不拖垮主服务</span>
+    </div>
+    <figure class="hero-visual">
+      <img src="../assets/diagrams/v5/architecture.svg" alt="CC Flash 桌面共享 v5 进程与传输架构">
+      <figcaption class="hero-caption">控制面独立、媒体面隔离、文件面复用；传输差异被限制在 MediaEngine / Transport Adapter 内部。</figcaption>
+    </figure>
+  </section>
+
+  <section id="baseline">
+    <div class="section-head">
+      <h2>先明确不能破坏什么。</h2>
+      <p class="section-intro">当前代码基线为 `4993e56 / v1.3.2`。文件服务是 Tauri 2 + Rust axum HTTP/1.1 + WebSocket，已经有请求闸门、PIN 防爆破、一次性下载票据、服务生命周期和托盘停止入口。</p>
+    </div>
+    <div class="grid-2">
+      <article class="panel green">
+        <span class="panel-label">必须保留</span>
+        <h3>现有服务纪律</h3>
+        <ul class="list green">
+          <li>现有 `/api/files`、`/api/upload`、`/api/download`、`/api/share-ticket` 不改协议。</li>
+          <li>`/ws` 继续只承载文件、消息、状态和现有事件，不承载屏幕流。</li>
+          <li>`/api/control/*` 的本机限制、Origin 校验、body gate、连接上限和 PIN 失败预算照旧。</li>
+          <li>移动端构建不编译桌面采集、输入注入和 WebRTC 宿主依赖。</li>
+          <li>关闭共享 feature 后，桌面与移动端的现有功能行为不变。</li>
+        </ul>
+      </article>
+      <article class="panel coral">
+        <span class="panel-label">必须避免</span>
+        <h3>高权限链路常见错误</h3>
+        <ul class="list coral">
+          <li>把创建/批准/结束接口直接暴露在局域网 HTTP。</li>
+          <li>依赖浏览器 `crypto.subtle`，但观看页运行在局域网 HTTP。</li>
+          <li>使用一次性 ticket 后无法重连，或为了重连偷偷复用 ticket。</li>
+          <li>编码器崩溃导致主进程、文件服务或本地停止一起失效。</li>
+          <li>输入迟到后补发，恢复网络时在远端重放一串旧操作。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout blue"><strong>浏览器环境事实：</strong>CC Flash 当前观看页是 `http://局域网IP`。Chrome 在该上下文里 `isSecureContext=false`、`crypto.subtle` 不可用，但 `RTCPeerConnection` 可用。v5 因此不使用浏览器 WebCrypto 作长期设备身份。</div>
+  </section>
+
+  <section id="architecture">
+    <div class="section-head">
+      <h2>主进程掌握状态，worker 掌握像素。</h2>
+      <p class="section-intro">会话只存在内存中。worker 按需启动、按会话持有媒体资源，退出后主进程仍能结束共享、保持文件服务可用并写审计。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>区域</th><th>拥有</th><th>不拥有</th><th>故障行为</th></tr></thead>
+        <tbody>
+          <tr><td><strong>主应用进程</strong></td><td>Session、ticket、approval、lease、resume、audit、Tauri 命令、托盘停止</td><td>像素帧、编码器缓冲、键鼠注入</td><td>退出即销毁全部会话；重启不恢复共享</td></tr>
+          <tr><td><strong>ShareSupervisor</strong></td><td>单一写入者状态机，所有命令和 worker 事件顺序处理</td><td>具体 WebRTC/平台细节</td><td>进入 Ended 前执行 release-all 和媒体关闭</td></tr>
+          <tr><td><strong>cc-share-host</strong></td><td>采集、编码、WebRTC、DataChannel、输入注入、心跳</td><td>持久化会话、宿主 UI、文件目录</td><td>心跳丢失 3 次即终止；控制立即失效，主服务不受影响</td></tr>
+          <tr><td><strong>现有 HTTP / WS</strong></td><td>文件、聊天、剪贴板、状态、票据、PIN、生命周期</td><td>屏幕媒体、控制租约</td><td>共享 feature 关闭时继续正常工作</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid-2" style="margin-top:18px">
+      <article class="panel">
+        <span class="panel-label">进程模型</span>
+        <h3>同一可执行文件子进程</h3>
+        <p>`CC-Flash --share-host` 通过 stdin/stdout NDJSON 接收命令、上报事件和 2 秒心跳。stdout 只用于协议，日志走 stderr。主进程持有 pid、会话句柄、有限命令通道和看门狗。</p>
+      </article>
+      <article class="panel">
+        <span class="panel-label">为什么先不拆 sidecar</span>
+        <h3>打包与 TCC 归属更直接</h3>
+        <p>macOS 屏幕录制和辅助功能权限更容易归属到同一签名应用。若 Phase 0 证明子进程无法稳定继承 TCC 权限，再拆独立 helper，内部协议保持不变。</p>
+      </article>
+    </div>
+
+    <div class="code"><span class="key">src-tauri/src/share/</span>
+  mod.rs             <span class="str">// share-desktop feature gate</span>
+  supervisor.rs      <span class="str">// single writer event loop</span>
+  session.rs         <span class="str">// ticket / approval / lease / epoch</span>
+  viewer.rs          <span class="str">// claim / resume / ws protocol</span>
+  api.rs             <span class="str">// /share, claim, ws/share</span>
+  audit.rs           <span class="str">// metadata only, JSONL + rotation</span>
+  worker/
+    mod.rs           <span class="str">// spawn / heartbeat / kill</span>
+    protocol.rs      <span class="str">// bounded NDJSON</span>
+    capture.rs
+    encode.rs
+    webrtc.rs
+    input.rs
+    platform/
+      macos.rs
+      windows.rs
+      linux.rs</div>
+  </section>
+
+  <section id="session">
+    <div class="section-head">
+      <h2>会话内核只允许一个写入者。</h2>
+      <p class="section-intro">API、WebSocket、Tauri 命令、托盘和 worker 事件都只能向 Supervisor 发命令，不能直接改 Session。</p>
+    </div>
+    <div class="code"><span class="key">enum</span> Command {
+  Create { source, level, ttl },
+  ClaimTicket { digest, viewer },
+  Approve { request_id, level },
+  RequestControl { viewer, revision },
+  GrantControl { request_id },
+  RevokeControl { reason },
+  ReleaseAll { reason },
+  Pause, Resume, End,
+  WorkerEvent(WorkerEvent),
+}
+
+<span class="key">enum</span> State {
+  Idle, Preparing, WaitingApproval, Negotiating,
+  ViewOnly, ControlRequested, ControlGranted, InputActive,
+  Suspended, Reconnecting, Ended,
+}</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>迁移</th><th>守卫</th><th>副作用</th></tr></thead>
+        <tbody>
+          <tr><td>Preparing → WaitingApproval</td><td>采集权限可用、worker 启动、ticket 摘要建立</td><td>生成链接与安全码；不采集画面</td></tr>
+          <tr><td>WaitingApproval → Negotiating</td><td>宿主批准 view/control；viewer 已 claim</td><td>worker 建立 PeerConnection；发送 SDP/ICE</td></tr>
+          <tr><td>Negotiating → ViewOnly</td><td>DTLS/SRTP 建立，首帧到达</td><td>开放视频；记录首帧</td></tr>
+          <tr><td>ViewOnly → ControlRequested</td><td>viewer 显式请求控制</td><td>宿主 UI 展示第二批准</td></tr>
+          <tr><td>ControlRequested → ControlGranted</td><td>宿主明确批准，单控制器可用</td><td>签发 lease，递增 epoch</td></tr>
+          <tr><td>ControlGranted → InputActive</td><td>viewer 点击开始，worker 输入通道 ready</td><td>开始接受输入</td></tr>
+          <tr><td>InputActive → ViewOnly</td><td>撤销、空闲、暂停、锁屏、换路、断线</td><td>release-all；清按键；epoch++</td></tr>
+          <tr><td>任意 → Suspended</td><td>锁屏、休眠、切换用户、宿主暂停</td><td>停止采集，保留短期 resume；控制不可用</td></tr>
+          <tr><td>任意 → Reconnecting</td><td>WebSocket/ICE/心跳异常</td><td>释放输入，保留观看恢复窗口</td></tr>
+          <tr><td>任意 → Ended</td><td>宿主结束、ticket 过期未 claim、worker 不可恢复</td><td>按固定关闭顺序销毁</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout yellow"><strong>票据与恢复分开：</strong>claim ticket 只用于首次加入；claim 成功后服务端设置会话级 resume Cookie。页面重连和刷新只使用 resume Cookie，ticket 永不复活。</div>
+  </section>
+
+  <section id="entry-api">
+    <div class="section-head">
+      <h2>宿主控制面只走 Tauri，观看面只走 viewer 协议。</h2>
+      <p class="section-intro">这是 v5 相比 v3 最重要的安全修正。局域网 HTTP 只承认真实 viewer 所需的 claim 和 WS，不承认真实宿主的管理动作。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>入口</th><th>调用方</th><th>用途</th><th>约束</th></tr></thead>
+        <tbody>
+          <tr><td>`invoke share_create_cmd`</td><td>Tauri 桌面 UI</td><td>创建会话与 ticket</td><td>仅桌面主窗口；返回链接，不返回局域网 HTTP 控制能力</td></tr>
+          <tr><td>`invoke share_approve_cmd`</td><td>Tauri 桌面 UI</td><td>批准观看/控制或拒绝</td><td>只接受 sessionId + requestId；写审计，安全码不落盘</td></tr>
+          <tr><td>`invoke share_control_cmd`</td><td>Tauri 桌面 UI/托盘</td><td>暂停、恢复、撤销、结束</td><td>本地停止不走网络，不等待 viewer ack</td></tr>
+          <tr><td>`GET /share`</td><td>浏览器</td><td>静态观看页</td><td>无宿主管理动作；CSP 同源</td></tr>
+          <tr><td>`POST /api/share/v5/claim`</td><td>观看页 JS</td><td>消费一次性 ticket</td><td>body ≤ 4KB；ticket 摘要匹配；成功后设置 resume Cookie</td></tr>
+          <tr><td>`GET /ws/share`</td><td>浏览器</td><td>SDP、ICE、状态、输入</td><td>首包必须带 sessionId；resume Cookie 或 claim 后短期 grant；Origin 校验</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="code"><span class="key">POST</span> /api/share/v5/claim
+{
+  <span class="key">"ticket"</span>: <span class="str">"b64url-256"</span>
+}
+
+<span class="key">200 OK</span>
+  Set-Cookie: ccshare_v5=&lt;random&gt;;
+  HttpOnly; SameSite=Strict; Path=/
+{
+  <span class="key">"sessionId"</span>: <span class="str">"sh_01..."</span>,
+  <span class="key">"safetyCode"</span>: <span class="str">"7C4A-91D2"</span>,
+  <span class="key">"state"</span>: <span class="str">"waiting-approval"</span>
+}</div>
+    <div class="callout coral"><strong>不依赖 Secure Cookie：</strong>v5 观看页运行在局域网 HTTP，因此 resume Cookie 只能使用 HttpOnly + SameSite=Strict，不能承诺 Secure。产品明确限定可信局域网或用户自己的 Tailnet，不把公网裸 HTTP 作为支持路径。</div>
+  </section>
+
+  <section id="transport">
+    <div class="section-head">
+      <h2>WebRTC 负责首发兼容，媒体纪律负责稳定。</h2>
+      <p class="section-intro">浏览器不需要安装，宿主通过同一可执行文件的 worker 发送 H.264 视频和两个 DataChannel。QUIC 不进入 v5.0 正式包，只保留 Transport Adapter。</p>
+    </div>
+    <div class="grid-2">
+      <article class="panel">
+        <span class="panel-label">媒体</span>
+        <h3>H.264 + 浏览器 video</h3>
+        <ul class="list">
+          <li>默认 1280x720、15fps、2.5Mbps；可选 1920x1080、30fps、6Mbps。H.264 Constrained Baseline，高清只作为显式档位。</li>
+          <li>OpenH264 软件编码作为唯一基线；硬件编码仅在收益、包体和跨平台验证明确后评估。</li>
+          <li>视频轨道 sendonly；浏览器 answer；不调用 `getUserMedia`。</li>
+          <li>每个会话由编码管线每 2 秒主动要求关键帧，不依赖接收端反馈。</li>
+        </ul>
+      </article>
+      <article class="panel">
+        <span class="panel-label">数据</span>
+        <h3>一条控制通道，遥测走 WebSocket</h3>
+        <ul class="list">
+          <li>`cc-control`：可靠、有序，承载输入、控制请求、release-all、状态。</li>
+          <li>`/ws/share`：承载 SDP answer 与每秒聚合 telemetry；失败不影响控制面授权。</li>
+          <li>输入与帧确认不排在视频帧后，也不共用文件/剪贴板通道。</li>
+          <li>所有消息带 `v=5`；未知版本拒绝，未知可选字段忽略。</li>
+        </ul>
+      </article>
+    </div>
+
+    <figure class="diagram">
+      <img src="../assets/diagrams/v5/media-flow.svg" alt="最新帧、编码、输入和反馈数据流">
+      <figcaption>媒体与输入数据流：单槽最新帧优先；输入经过独立 InputGate；反馈只影响码率、FPS 和恢复，不放宽权限。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>路径</th><th>优先级</th><th>原因</th></tr></thead>
+        <tbody>
+          <tr><td>LAN / Tailnet host candidate</td><td>首选</td><td>同一局域网或用户自己的私网，无需新增云中继依赖</td></tr>
+          <tr><td>ICE 直连</td><td>第二</td><td>复用 DTLS/SRTP，不暴露明文控制面</td></tr>
+          <tr><td>失败关闭</td><td>兜底</td><td>没有可用加密路径就暂停画面并释放控制</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout blue"><strong>v5.0 不承诺公网穿透：</strong>不自带账号、STUN/TURN 或托管中继。用户通过 LAN 或自己的 Tailnet 打开 CC Flash 地址；公网中转、多人观看和设备墙进入后续独立方案。</div>
+  </section>
+
+  <section id="qos">
+    <div class="section-head">
+      <h2>只编最新帧，延迟不排队。</h2>
+      <p class="section-intro">输入队列只保留有界高频事件，释放事件永远优先；媒体只在画质档位边界内运行，并用编码耗时与浏览器聚合 telemetry 做保守、可回退的降级。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><span class="panel-label">采集</span><h3>单槽 LatestFrame</h3><p>采集回调只复制最近一帧并替换旧帧；编码线程取最新帧。处理慢时旧帧直接丢弃，不按时间补帧。</p></article>
+      <article class="panel"><span class="panel-label">发送</span><h3>档位内 Pacer</h3><p>smooth 按 66ms、hd 按 33ms 限流并交给 WebRTC 发送；不维护逐帧 ACK、在途帧窗口或无限档位。</p></article>
+      <article class="panel"><span class="panel-label">反馈</span><h3>编码与弱网双信号</h3><p>单帧编码持续超过 28ms，或排队、RTT、实际码率连续 3 个样本越过阈值时先降帧率，再降码率，最后降分辨率。</p></article>
+    </div>
+    <div class="code"><span class="str">// 目标值不是实测值</span>
+fps: smooth 15, hd 30, hd fallback 20 then 15
+bitrate: smooth 2.5 Mbps, hd 6 Mbps, hd fallback 4.5 then 2.5
+resolution: 1280x720 -> 1920x1080 only by explicit hd
+degrade: 3 bad samples; fps -> bitrate -> resolution
+recover: 8 good samples; reverse order
+encoder budget: 28ms per 1080p frame
+keyframe interval: 2s
+input UI: 60Hz coalesced; 120Hz hard cap</div>
+    <div class="callout yellow"><strong>故障顺序：</strong>编码失败立即停止媒体并释放输入；WebRTC 断开释放控制并进入 60 秒 Reconnecting；恢复后按会话创建时的共享策略重建控制。</div>
+  </section>
+
+  <section id="input">
+    <div class="section-head">
+      <h2>每条输入都能回答：谁、哪次、哪个 epoch。</h2>
+      <p class="section-intro">输入不进入 Session 状态机的高频路径。Supervisor 只建租约和授权，worker 负责消息校验、队列合并和平台注入。</p>
+    </div>
+    <div class="code"><span class="key">struct</span> InputFrame {
+  session_id: Uuid,
+  controller_id: Uuid,
+  epoch: u64,
+  seq: u64,
+  source_revision: String,
+  client_sent_at_us: u64,
+  event: InputEvent,
+}
+
+<span class="key">enum</span> InputEvent {
+  PointerMove { x: f32, y: f32 },
+  PointerDelta { dx: i32, dy: i32 },
+  PointerButton { button: MouseButton, down: bool },
+  Wheel { dx: i32, dy: i32 },
+  Key { code: String, down: bool },
+  Text { text: String },
+  ReleaseAll,
+}</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>规则</th><th>实现</th><th>失败行为</th></tr></thead>
+        <tbody>
+          <tr><td>无租约</td><td>worker 对照 Supervisor 下发能力范围</td><td>丢弃并增加拒绝计数</td></tr>
+          <tr><td>旧 epoch / 重复 seq</td><td>每会话单调检查；换路、撤销、暂停递增 epoch</td><td>丢弃，不注入</td></tr>
+          <tr><td>输入太旧</td><td>`client_sent_at_us` 与基准差 > 1s</td><td>执行 release-all，丢弃后续批次</td></tr>
+          <tr><td>队列满</td><td>最多 64 条；移动合并到 60Hz</td><td>丢旧移动；`key.up`、`pointer.up`、release-all 永不丢</td></tr>
+          <tr><td>源分辨率变化</td><td>sourceRevision 变化</td><td>暂停控制，重新确认后发新关键帧</td></tr>
+          <tr><td>高权限窗口</td><td>UAC / 锁屏 / 安全桌面 / 提升权限窗口</td><td>默认拒绝注入并提示</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout green"><strong>关闭顺序：</strong>撤销租约 → epoch++ → worker release-all → 停止采集 → 关闭 PeerConnection/DataChannel → 销毁 ticket/resume → 写审计。任何一步超时都继续本地停止，必要时直接 kill worker。</div>
+  </section>
+
+  <section id="security">
+    <div class="section-head">
+      <h2>安全模型只承诺可以验证的事实。</h2>
+      <p class="section-intro">v5.0 的浏览器身份是“服务端为这次会话创建的 viewer”，不是跨会话可信设备。安全码来自 DTLS 证书指纹，ticket 和 resume 凭证职责分离。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><span class="panel-label">Ticket</span><h3>一次性加入</h3><p>256-bit 随机，链接 fragment 携带，服务端只保存摘要；claim 后立即消费，10 分钟未 claim 失效。</p></article>
+      <article class="panel"><span class="panel-label">Resume</span><h3>短期观看恢复</h3><p>claim 成功后签发 256-bit Cookie，只用于同一 viewer 重连；断线后 5 分钟内有效。不能新建会话，不能提升权限，结束即作废。</p></article>
+      <article class="panel"><span class="panel-label">Host approval</span><h3>每次权限都经本机</h3><p>观看、控制分别批准；host 命令只从 Tauri IPC 进入。可信设备不进入 v5.0 的浏览器承诺。</p></article>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>威胁</th><th>对策</th><th>边界</th></tr></thead>
+        <tbody>
+          <tr><td>链接泄露</td><td>ticket 一次性 + TTL + 宿主批准</td><td>攻击者可进入等待批准，但看不到画面、不能控</td></tr>
+          <tr><td>ticket 被扫描/预览消费</td><td>claim 只在 JS 主动点击后执行；页面加载不自动 claim</td><td>链接应用内预览不应消费票据</td></tr>
+          <tr><td>中间人改 SDP</td><td>DTLS/SRTP + 双方显示证书指纹末 8 位安全码</td><td>需要用户比对；不记录安全码</td></tr>
+          <tr><td>重放输入</td><td>epoch + seq + 租约 + sourceRevision</td><td>旧输入丢弃并触发释放</td></tr>
+          <tr><td>浏览器本地存储被清</td><td>resume Cookie 失效，回到 claim 或重新创建链接</td><td>不静默生成新的可信身份</td></tr>
+          <tr><td>宿主控制接口被局域网调用</td><td>宿主动作仅 Tauri IPC；viewer HTTP 无 approve/create/end</td><td>网络来源看不到宿主控制面</td></tr>
+          <tr><td>系统权限缺失</td><td>没有屏幕录制或输入辅助权限时明确报错</td><td>不伪造控制成功</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout coral"><strong>审计脱敏：</strong>只记录 sessionId、平台、审批级别、路径、错误码、时间和结果。不记录 ticket、resume secret、安全码、按键正文、画面或剪贴板。</div>
+  </section>
+
+  <section id="platform">
+    <div class="section-head">
+      <h2>平台差异限制在适配器里。</h2>
+      <p class="section-intro">v5.0 的宿主平台是 Windows 10/11 与 macOS 13+。Linux 保持可构建，但不作为控制 GA 平台。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>平台</th><th>采集</th><th>编码</th><th>输入</th><th>权限降级</th></tr></thead>
+        <tbody>
+          <tr><td><strong>macOS 13+</strong></td><td>ScreenCaptureKit</td><td>OpenH264</td><td>CGEvent</td><td>缺屏幕录制或辅助功能只开观看</td></tr>
+          <tr><td><strong>Windows 10/11</strong></td><td>Windows Graphics Capture</td><td>Media Foundation H.264</td><td>SendInput</td><td>UAC/安全桌面拒绝注入；安全策略失败只观看</td></tr>
+          <tr><td><strong>Linux</strong></td><td>PipeWire / X11</td><td>VAAPI / 软件 feature</td><td>libei / XTest</td><td>可构建但 v5.0 不承诺控制 GA</td></tr>
+          <tr><td><strong>浏览器</strong></td><td>不采集</td><td>接收 H.264</td><td>只发送输入</td><td>不支持 WebCrypto 时不影响会话身份</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout yellow"><strong>系统门槛：</strong>macOS 必须授予屏幕录制和辅助功能权限；Windows 必须允许输入注入。应用自身不再按代码签名状态阻断控制。</div>
+  </section>
+
+  <section id="resilience">
+    <div class="section-head">
+      <h2>故障时多做停止，少做猜测。</h2>
+      <p class="section-intro">所有超时都由主进程看门狗处理，不把“没有响应”当作“还可以继续操作”。</p>
+    </div>
+    <div class="grid-2">
+      <article class="panel">
+        <span class="panel-label">固定关闭顺序</span>
+        <ol class="list">
+          <li>撤销 controller lease，epoch++。</li>
+          <li>向 worker 发 ReleaseAll，最多等待 250ms。</li>
+          <li>停止采集并清空编码缓冲。</li>
+          <li>关闭 PeerConnection 和 DataChannel。</li>
+          <li>销毁 ticket、resume secret 和会话密钥材料。</li>
+          <li>写脱敏审计事件；超时则 kill worker。</li>
+        </ol>
+      </article>
+      <article class="panel">
+        <span class="panel-label">看门狗</span>
+        <ul class="list green">
+          <li>worker 每 2 秒心跳；3 次丢失 = 6 秒后终止。</li>
+          <li>viewer WebSocket 30 秒无消息 → 进入 Reconnecting 并释放控制；5 分钟无 resume 才结束 viewer。</li>
+          <li>viewer telemetry 超过 20 秒 → 结束共享而不是永久冻结。</li>
+          <li>媒体 worker 崩溃 → 会话 Ended；文件/聊天继续可用。</li>
+          <li>编码失败 → 画面暂停，输入立即不可用。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="code"><span class="key">worker heartbeat</span>
+{ <span class="key">"v"</span>: 5, <span class="key">"type"</span>: <span class="str">"heartbeat"</span>, <span class="key">"sessionId"</span>: <span class="str">"sh_..."</span>,
+  <span class="key">"seq"</span>: 17, <span class="key">"state"</span>: <span class="str">"streaming"</span> }
+
+<span class="key">supervisor stop</span>
+ReleaseAll → StopCapture → ClosePeer → DestroySecrets → Audit</div>
+  </section>
+
+  <section id="delivery">
+    <div class="section-head">
+      <h2>实现清单按可回滚边界切分。</h2>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>阶段</th><th>范围</th><th>退出条件</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Phase 0 · 验证（已实现）</strong></td><td>webrtc-rs 浏览器互通、H.264 采集编码、SCK/WGC、Enigo 输入注入、签名/TCC、包体基线</td><td>能完成“采集 → 编码 → 浏览器观看 → 点击”，并记录首帧、延迟、CPU、包体</td></tr>
+          <tr><td><strong>Phase 1 · 观看（已实现）</strong></td><td>Supervisor、ticket、claim、resume Cookie、WS 信令、宿主批准、只读观看</td><td>未批准看不到画面；断线可用 resume 恢复；文件服务不受影响</td></tr>
+          <tr><td><strong>Phase 2 · 控制（已实现）</strong></td><td>control request、lease、InputGate、DataChannel、release-all、诊断</td><td>未批准输入零副作用；任何异常先释放输入；本地停止始终可用</td></tr>
+          <tr><td><strong>Phase 3 · 灰度</strong></td><td>Windows/macOS 分批开放、指标、崩溃恢复、文档与回滚演练</td><td>首帧、延迟、崩溃率、撤销率和长稳达标；关闭 feature 可立即终止会话</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid-2" style="margin-top:18px">
+      <article class="panel green">
+        <span class="panel-label">最小改动清单</span>
+        <ul class="list green">
+          <li>新增 `share/` 模块和 `share-desktop` Cargo feature。</li>
+          <li>`server.rs` 只新增 `/share`、claim、`/ws/share` 三条 viewer 入口。</li>
+          <li>`App.vue` 新增远程设备视图的动态 import，不进入首屏 bundle。</li>
+          <li>Tauri 注册共享命令；托盘增加“结束共享”和“紧急停止”。</li>
+          <li>现有文件、聊天、剪贴板、PIN、票据代码不改协议。</li>
+        </ul>
+      </article>
+      <article class="panel coral">
+        <span class="panel-label">主要风险</span>
+        <ul class="list coral">
+          <li>macOS TCC：缺少屏幕录制或辅助功能权限时控制不可用并显示原因。</li>
+          <li>Safari/Firefox H.264 差异：Phase 0 做浏览器能力矩阵。</li>
+          <li>包体膨胀：只选一个 WebRTC 引擎；前端动态 import；共享 feature 移动端不编译。</li>
+          <li>公共 Wi-Fi 中间人：v5.0 只支持可信 LAN/Tailnet，不承诺公网裸 HTTP。</li>
+          <li>输入可见性风险：控制后持续显示宿主控制条和托盘停止入口。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="adr">
+    <div class="section-head">
+      <h2>关键决策记录</h2>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>ADR</th><th>决策</th><th>理由</th><th>回头条件</th></tr></thead>
+        <tbody>
+          <tr><td>ADR-001</td><td>WebRTC 首发，QUIC 仅 Adapter</td><td>浏览器免安装、现有局域网 HTTP 可直接承载观看页；QUIC 不进入首发包体</td><td>原生观看端在延迟、恢复、包体均显著优于 WebRTC</td></tr>
+          <tr><td>ADR-002</td><td>主进程 + 同 exe worker</td><td>打包简单、签名和 TCC 归属更直接；主服务与媒体故障隔离</td><td>macOS TCC 无法归属子进程，或需要独立崩溃域</td></tr>
+          <tr><td>ADR-003</td><td>宿主控制面只走 Tauri IPC</td><td>避免局域网 HTTP 调用 approve/end；减少 Origin/CSRF/认证面</td><td>出现需要远程管理宿主的正式协议，另立安全模型</td></tr>
+          <tr><td>ADR-004</td><td>会话级浏览器身份，不做浏览器 TOFU</td><td>局域网 HTTP 没有 WebCrypto；宿主批准 + DTLS 指纹更可验证</td><td>CC Flash 观看页升级为可信 HTTPS，且产品需要跨会话可信设备</td></tr>
+          <tr><td>ADR-005</td><td>单观看者、单控制器</td><td>降低并发、带宽、授权和 UI 状态组合</td><td>一对一稳定后，再设计多观看者权限和 QoS</td></tr>
+          <tr><td>ADR-006</td><td>不自带云中继</td><td>避免账号、成本和滥用面，与 CC Flash 本地网络定位一致</td><td>有独立容量、计费和滥用防护方案</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="sources">
+    <div class="section-head">
+      <h2>工程依据与许可证</h2>
+      <p class="section-intro">当前仓库为 MIT。以下参考均只采用设计原则；具体代码、依赖或协议片段在采用前逐项审计。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><h3>AirHand</h3><p>MIT · `7a627b0`。最新帧、在途字节、输入过期释放、Noise/SPAKE2、直连选路。</p><a href="https://github.com/sqlpxc/airhand">仓库</a></article>
+      <article class="panel"><h3>CrossDesk</h3><p>GPL-3.0 · `5214e17`。HostOnly ICE、设备身份、有界队列、generation 和首帧重试。</p><a href="https://github.com/kunkundi/crossdesk">仓库</a></article>
+      <article class="panel"><h3>RustDesk</h3><p>AGPL-3.0 · `8a94172`。参考隐私暂停、可信设备凭证和能力分面；不引入多观看者 QoS 复杂度。</p><a href="https://github.com/rustdesk/rustdesk">仓库</a></article>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <p><strong>CC Flash · 共享桌面技术实现方案 v5</strong> · 基线 `4993e56 / v1.3.2` · 2026-12-11</p>
+  <p>配套文档：<a href="CC-Flash-共享桌面功能设计方案-v5.html">功能设计方案 v5</a> · <a href="CC-Flash-桌面共享UI设计稿-v5.html">UI 设计稿 v5</a></p>
+</footer>
+</body>
+</html>

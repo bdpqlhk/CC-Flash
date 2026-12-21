@@ -1,0 +1,1546 @@
+use super::{
+    device_identity::{
+        control_code_from_public_key, decode_public_key, device_id_from_public_key,
+        is_unsafe_display_char, secure_random, valid_control_code, valid_device_id, verify_fields,
+        DeviceIdentity, DeviceIdentityError,
+    },
+    pairing::PairingDevice,
+    trust_store::{TrustLevel, TrustedDeviceStore},
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const CONNECT_SCHEMA_VERSION: u8 = 1;
+const CONNECT_CODE_SCHEMA_VERSION: u8 = 2;
+const CONNECT_REQUEST_TTL: Duration = Duration::from_secs(60);
+const CONNECT_REPLAY_TTL: Duration = Duration::from_secs(2 * 60);
+const CONNECT_REPLAY_MAX: usize = 256;
+const CONNECT_RESPONSE_TTL_SECS: u64 = 5 * 60;
+const CONNECT_PENDING_TTL: Duration = Duration::from_secs(5 * 60);
+const CONNECT_COMPLETION_TTL: Duration = Duration::from_secs(5 * 60);
+/// deciding 状态强制重置阈值(遍2 中低-6): 正常审批为秒级人机交互, 超过 60s 仍在
+/// deciding 视为上次审批流程中断(未 restore), 允许覆盖/重新进入。
+const CONNECT_DECIDING_TIMEOUT_MS: u64 = 60 * 1000;
+const CONNECT_PENDING_MAX: usize = 32;
+const CONNECT_COMPLETION_MAX: usize = 128;
+const CONNECT_OUTGOING_MAX: usize = 32;
+const CONNECT_REQUEST_DOMAIN: &[u8] = b"CCFLASH-CONNECT-REQUEST-V1\0";
+const CONNECT_STATUS_DOMAIN: &[u8] = b"CCFLASH-CONNECT-STATUS-V1\0";
+const CONNECT_RESPONSE_DOMAIN: &[u8] = b"CCFLASH-CONNECT-RESPONSE-V1\0";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConnectLevel {
+    View,
+    Control,
+}
+
+impl ConnectLevel {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "view" => Some(Self::View),
+            "control" => Some(Self::Control),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Control => "control",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConnectRequest {
+    schema_version: u8,
+    host_device_id: String,
+    request_id: String,
+    requester: PairingDevice,
+    level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_control_code: Option<String>,
+    issued_at_ms: u64,
+    signature: String,
+}
+
+impl ConnectRequest {
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub(crate) fn host_device_id(&self) -> &str {
+        &self.host_device_id
+    }
+
+    pub(crate) fn requested_level(&self) -> Option<ConnectLevel> {
+        ConnectLevel::parse(&self.level)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedConnectRequest {
+    pub(crate) request_id: String,
+    pub(crate) host_device_id: String,
+    pub(crate) requester_device_id: String,
+    pub(crate) requester: PairingDevice,
+    pub(crate) level: ConnectLevel,
+    pub(crate) code_authorized: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConnectResponse {
+    schema_version: u8,
+    request_id: String,
+    host_device_id: String,
+    requester_device_id: String,
+    share_url: String,
+    expires_in_sec: u64,
+    issued_at_ms: u64,
+    host_signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConnectStatusRequest {
+    schema_version: u8,
+    host_device_id: String,
+    request_id: String,
+    requester_device_id: String,
+    issued_at_ms: u64,
+    signature: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedConnectStatus {
+    pub(crate) request_id: String,
+    pub(crate) host_device_id: String,
+    pub(crate) requester_device_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingConnect {
+    generation: u64,
+    request_id: String,
+    host_device_id: String,
+    requester: PairingDevice,
+    level: ConnectLevel,
+    code_authorized: bool,
+    created_at_ms: u64,
+    expires_at: Instant,
+    deciding: bool,
+    /// 进入 deciding 的时刻(遍2 中低-6): 审批流程中断未 restore 时, 超过
+    /// CONNECT_DECIDING_TIMEOUT_MS 允许强制重置, 否则该设备在剩余 TTL 内
+    /// 恒报"正在审批中"无法重新发起。
+    deciding_at_ms: Option<u64>,
+}
+
+impl PendingConnect {
+    pub(crate) fn level(&self) -> ConnectLevel {
+        self.level
+    }
+
+    pub(crate) fn requester_device_id(&self) -> &str {
+        &self.requester.device_id
+    }
+
+    pub(crate) fn requester_public_key(&self) -> &str {
+        &self.requester.public_key
+    }
+
+    pub(crate) fn code_authorized(&self) -> bool {
+        self.code_authorized
+    }
+
+    pub(crate) fn verified(&self) -> VerifiedConnectRequest {
+        VerifiedConnectRequest {
+            request_id: self.request_id.clone(),
+            host_device_id: self.host_device_id.clone(),
+            requester_device_id: self.requester.device_id.clone(),
+            requester: self.requester.clone(),
+            level: self.level,
+            code_authorized: self.code_authorized,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ConnectDecision {
+    Approved,
+    Denied,
+}
+
+#[derive(Clone, Debug)]
+struct ConnectCompletion {
+    pending: PendingConnect,
+    decision: ConnectDecision,
+    response: Option<ConnectResponse>,
+    completed_at_ms: u64,
+    expires_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+struct OutgoingConnect {
+    generation: u64,
+    request: ConnectRequest,
+    host_public_key: String,
+    host_url: String,
+    expires_at: Instant,
+}
+
+struct ConnectRuntime {
+    generation: u64,
+    pending: HashMap<String, PendingConnect>,
+    completions: HashMap<String, ConnectCompletion>,
+    outgoing: HashMap<String, OutgoingConnect>,
+}
+
+impl Default for ConnectRuntime {
+    fn default() -> Self {
+        Self {
+            generation: 1,
+            pending: HashMap::new(),
+            completions: HashMap::new(),
+            outgoing: HashMap::new(),
+        }
+    }
+}
+
+pub(crate) fn create_request(
+    identity: &DeviceIdentity,
+    host_device_id: &str,
+    level: ConnectLevel,
+) -> Result<ConnectRequest, DeviceIdentityError> {
+    if !valid_device_id(host_device_id) || host_device_id == identity.device_id() {
+        return Err(DeviceIdentityError::new(
+            "connect-target-invalid",
+            "可信连接目标设备无效",
+        ));
+    }
+    let request_id = random_request_id()?;
+    let issued_at_ms = super::model::unix_ms();
+    let mut request = ConnectRequest {
+        schema_version: CONNECT_SCHEMA_VERSION,
+        host_device_id: host_device_id.into(),
+        request_id,
+        requester: PairingDevice {
+            device_id: identity.device_id().into(),
+            public_key: identity.public_key().into(),
+            control_code: identity.control_code().into(),
+            name: super::pairing::local_device_name(),
+            platform: super::pairing::local_platform().into(),
+        },
+        level: level.as_str().into(),
+        authorization: None,
+        host_control_code: None,
+        issued_at_ms,
+        signature: String::new(),
+    };
+    let issued = request.issued_at_ms.to_string();
+    request.signature = identity.sign_fields(
+        CONNECT_REQUEST_DOMAIN,
+        &[
+            request.host_device_id.as_bytes(),
+            request.request_id.as_bytes(),
+            request.requester.device_id.as_bytes(),
+            request.requester.public_key.as_bytes(),
+            request.requester.control_code.as_bytes(),
+            request.requester.name.as_bytes(),
+            request.requester.platform.as_bytes(),
+            request.level.as_bytes(),
+            issued.as_bytes(),
+        ],
+    );
+    Ok(request)
+}
+
+pub(crate) fn create_code_request(
+    identity: &DeviceIdentity,
+    host_device_id: &str,
+    host_control_code: &str,
+) -> Result<ConnectRequest, DeviceIdentityError> {
+    if !valid_device_id(host_device_id)
+        || host_device_id == identity.device_id()
+        || !valid_control_code(host_control_code)
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-target-invalid",
+            "连接码目标设备无效",
+        ));
+    }
+    let request_id = random_request_id()?;
+    let issued_at_ms = super::model::unix_ms();
+    let mut request = ConnectRequest {
+        schema_version: CONNECT_CODE_SCHEMA_VERSION,
+        host_device_id: host_device_id.into(),
+        request_id,
+        requester: PairingDevice {
+            device_id: identity.device_id().into(),
+            public_key: identity.public_key().into(),
+            control_code: identity.control_code().into(),
+            name: super::pairing::local_device_name(),
+            platform: super::pairing::local_platform().into(),
+        },
+        level: ConnectLevel::Control.as_str().into(),
+        authorization: Some("control-code".into()),
+        host_control_code: Some(host_control_code.into()),
+        issued_at_ms,
+        signature: String::new(),
+    };
+    let issued = request.issued_at_ms.to_string();
+    request.signature = identity.sign_fields(
+        CONNECT_REQUEST_DOMAIN,
+        &[
+            request.host_device_id.as_bytes(),
+            request.request_id.as_bytes(),
+            request.requester.device_id.as_bytes(),
+            request.requester.public_key.as_bytes(),
+            request.requester.control_code.as_bytes(),
+            request.requester.name.as_bytes(),
+            request.requester.platform.as_bytes(),
+            request.level.as_bytes(),
+            request
+                .authorization
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes(),
+            request
+                .host_control_code
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes(),
+            issued.as_bytes(),
+        ],
+    );
+    Ok(request)
+}
+
+pub(crate) fn verify_request(
+    host: &DeviceIdentity,
+    request: ConnectRequest,
+    store: &TrustedDeviceStore,
+) -> Result<VerifiedConnectRequest, DeviceIdentityError> {
+    validate_request_shape(&request, host.device_id())?;
+    let level = ConnectLevel::parse(&request.level)
+        .ok_or_else(|| DeviceIdentityError::new("connect-level-invalid", "可信连接权限无效"))?;
+    let code_authorized = request.schema_version == CONNECT_CODE_SCHEMA_VERSION
+        && request.authorization.as_deref() == Some("control-code")
+        && request.host_control_code.as_deref() == Some(host.access_code());
+    if request.schema_version == CONNECT_CODE_SCHEMA_VERSION
+        && (!code_authorized || level != ConnectLevel::Control)
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-code-authorization-invalid",
+            "连接码控制授权无效",
+        ));
+    }
+    if !code_authorized {
+        let policy = store
+            .peer_policy(&request.requester.device_id)
+            .ok_or_else(|| {
+                DeviceIdentityError::new("connect-trust-denied", "发起设备不在可信设备库中")
+            })?;
+        if policy.public_key != request.requester.public_key {
+            return Err(DeviceIdentityError::new(
+                "connect-public-key-mismatch",
+                "发起设备公钥与可信记录不一致",
+            ));
+        }
+        if level == ConnectLevel::Control && policy.level != TrustLevel::Control {
+            return Err(DeviceIdentityError::new(
+                "connect-control-not-trusted",
+                "发起设备没有可信控制权限",
+            ));
+        }
+    }
+    let issued = request.issued_at_ms.to_string();
+    if code_authorized {
+        verify_fields(
+            &request.requester.public_key,
+            CONNECT_REQUEST_DOMAIN,
+            &[
+                request.host_device_id.as_bytes(),
+                request.request_id.as_bytes(),
+                request.requester.device_id.as_bytes(),
+                request.requester.public_key.as_bytes(),
+                request.requester.control_code.as_bytes(),
+                request.requester.name.as_bytes(),
+                request.requester.platform.as_bytes(),
+                request.level.as_bytes(),
+                request
+                    .authorization
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+                request
+                    .host_control_code
+                    .as_deref()
+                    .unwrap_or_default()
+                    .as_bytes(),
+                issued.as_bytes(),
+            ],
+            &request.signature,
+        )?;
+    } else {
+        verify_fields(
+            &request.requester.public_key,
+            CONNECT_REQUEST_DOMAIN,
+            &[
+                request.host_device_id.as_bytes(),
+                request.request_id.as_bytes(),
+                request.requester.device_id.as_bytes(),
+                request.requester.public_key.as_bytes(),
+                request.requester.control_code.as_bytes(),
+                request.requester.name.as_bytes(),
+                request.requester.platform.as_bytes(),
+                request.level.as_bytes(),
+                issued.as_bytes(),
+            ],
+            &request.signature,
+        )?;
+    }
+    if !remember_request(&request.request_id, Instant::now()) {
+        return Err(DeviceIdentityError::new(
+            "connect-request-replayed",
+            "可信连接请求已使用或重放",
+        ));
+    }
+    let requester_device_id = request.requester.device_id.clone();
+    Ok(VerifiedConnectRequest {
+        request_id: request.request_id,
+        host_device_id: request.host_device_id,
+        requester_device_id,
+        requester: request.requester,
+        level,
+        code_authorized,
+    })
+}
+
+pub(crate) fn create_status_request(
+    identity: &DeviceIdentity,
+    host_device_id: &str,
+    request_id: &str,
+) -> Result<ConnectStatusRequest, DeviceIdentityError> {
+    if !valid_device_id(host_device_id)
+        || host_device_id == identity.device_id()
+        || !valid_request_id(request_id)
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-status-target-invalid",
+            "可信连接状态目标无效",
+        ));
+    }
+    let mut request = ConnectStatusRequest {
+        schema_version: CONNECT_SCHEMA_VERSION,
+        host_device_id: host_device_id.into(),
+        request_id: request_id.into(),
+        requester_device_id: identity.device_id().into(),
+        issued_at_ms: super::model::unix_ms(),
+        signature: String::new(),
+    };
+    let issued = request.issued_at_ms.to_string();
+    request.signature = identity.sign_fields(
+        CONNECT_STATUS_DOMAIN,
+        &[
+            request.host_device_id.as_bytes(),
+            request.request_id.as_bytes(),
+            request.requester_device_id.as_bytes(),
+            issued.as_bytes(),
+        ],
+    );
+    Ok(request)
+}
+
+pub(crate) fn verify_status_request(
+    host: &DeviceIdentity,
+    request: ConnectStatusRequest,
+    store: &TrustedDeviceStore,
+) -> Result<VerifiedConnectStatus, DeviceIdentityError> {
+    let now = super::model::unix_ms();
+    if request.schema_version != CONNECT_SCHEMA_VERSION
+        || request.host_device_id != host.device_id()
+        || !valid_device_id(&request.host_device_id)
+        || !valid_request_id(&request.request_id)
+        || !valid_device_id(&request.requester_device_id)
+        || request.requester_device_id == request.host_device_id
+        || now.abs_diff(request.issued_at_ms) > CONNECT_REQUEST_TTL.as_millis() as u64
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-status-invalid",
+            "可信连接状态请求无效",
+        ));
+    }
+    let policy = store
+        .peer_policy(&request.requester_device_id)
+        .ok_or_else(|| {
+            DeviceIdentityError::new("connect-trust-denied", "发起设备不在可信设备库中")
+        })?;
+    let issued = request.issued_at_ms.to_string();
+    verify_fields(
+        &policy.public_key,
+        CONNECT_STATUS_DOMAIN,
+        &[
+            request.host_device_id.as_bytes(),
+            request.request_id.as_bytes(),
+            request.requester_device_id.as_bytes(),
+            issued.as_bytes(),
+        ],
+        &request.signature,
+    )?;
+    Ok(VerifiedConnectStatus {
+        request_id: request.request_id,
+        host_device_id: request.host_device_id,
+        requester_device_id: request.requester_device_id,
+    })
+}
+
+pub(crate) fn create_response(
+    host: &DeviceIdentity,
+    request: &VerifiedConnectRequest,
+    share_url: &str,
+    expected_host_url: &str,
+) -> Result<ConnectResponse, DeviceIdentityError> {
+    if request.host_device_id != host.device_id() {
+        return Err(DeviceIdentityError::new(
+            "connect-host-mismatch",
+            "可信连接响应宿主不匹配",
+        ));
+    }
+    validate_share_url(share_url, expected_host_url)?;
+    let mut response = ConnectResponse {
+        schema_version: CONNECT_SCHEMA_VERSION,
+        request_id: request.request_id.clone(),
+        host_device_id: host.device_id().into(),
+        requester_device_id: request.requester_device_id.clone(),
+        share_url: share_url.into(),
+        expires_in_sec: CONNECT_RESPONSE_TTL_SECS,
+        issued_at_ms: super::model::unix_ms(),
+        host_signature: String::new(),
+    };
+    let expires = response.expires_in_sec.to_string();
+    let issued = response.issued_at_ms.to_string();
+    response.host_signature = host.sign_fields(
+        CONNECT_RESPONSE_DOMAIN,
+        &[
+            response.request_id.as_bytes(),
+            response.host_device_id.as_bytes(),
+            response.requester_device_id.as_bytes(),
+            response.share_url.as_bytes(),
+            expires.as_bytes(),
+            issued.as_bytes(),
+        ],
+    );
+    Ok(response)
+}
+
+pub(crate) fn verify_response(
+    host_public_key: &str,
+    request: &ConnectRequest,
+    response: ConnectResponse,
+    expected_host_url: &str,
+) -> Result<String, DeviceIdentityError> {
+    validate_response_shape(&response)?;
+    if response.request_id != request.request_id
+        || response.host_device_id != request.host_device_id
+        || response.requester_device_id != request.requester.device_id
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-response-mismatch",
+            "可信连接响应与请求不匹配",
+        ));
+    }
+    let expires = response.expires_in_sec.to_string();
+    let issued = response.issued_at_ms.to_string();
+    verify_fields(
+        host_public_key,
+        CONNECT_RESPONSE_DOMAIN,
+        &[
+            response.request_id.as_bytes(),
+            response.host_device_id.as_bytes(),
+            response.requester_device_id.as_bytes(),
+            response.share_url.as_bytes(),
+            expires.as_bytes(),
+            issued.as_bytes(),
+        ],
+        &response.host_signature,
+    )?;
+    validate_share_url(&response.share_url, expected_host_url)?;
+    Ok(response.share_url)
+}
+
+/// 根据本次 HTTP 请求实际访问的本机网卡，重新签发宿主分享地址。
+pub(crate) fn retarget_status_response(
+    value: &mut serde_json::Value,
+    host: &DeviceIdentity,
+    origin: &str,
+) -> Result<(), DeviceIdentityError> {
+    let Some(raw) = value.get("response").filter(|raw| !raw.is_null()) else { return Ok(()); };
+    let mut response: ConnectResponse = serde_json::from_value(raw.clone()).map_err(|_| {
+        DeviceIdentityError::new("connect-response-invalid", "连接响应格式无效")
+    })?;
+    if response.host_device_id != host.device_id() {
+        return Err(DeviceIdentityError::new("connect-response-mismatch", "连接响应的宿主身份不匹配"));
+    }
+    validate_response_shape(&response)?;
+    let previous_expires = response.expires_in_sec.to_string();
+    let previous_issued = response.issued_at_ms.to_string();
+    verify_fields(host.public_key(), CONNECT_RESPONSE_DOMAIN, &[
+        response.request_id.as_bytes(), response.host_device_id.as_bytes(),
+        response.requester_device_id.as_bytes(), response.share_url.as_bytes(),
+        previous_expires.as_bytes(), previous_issued.as_bytes(),
+    ], &response.host_signature)?;
+    let old = reqwest::Url::parse(&response.share_url).map_err(|_| {
+        DeviceIdentityError::new("connect-share-url-invalid", "连接分享地址无效")
+    })?;
+    let old_origin = old.origin().ascii_serialization();
+    validate_share_url(&response.share_url, &old_origin)?;
+    let ticket = old.fragment().unwrap_or_default();
+    let new_url = format!("{origin}/share#t={}", ticket.strip_prefix("t=").unwrap_or_default());
+    validate_share_url(&new_url, origin)?;
+    response.share_url = new_url;
+    let expires = response.expires_in_sec.to_string();
+    let issued = response.issued_at_ms.to_string();
+    response.host_signature = host.sign_fields(CONNECT_RESPONSE_DOMAIN, &[
+        response.request_id.as_bytes(), response.host_device_id.as_bytes(),
+        response.requester_device_id.as_bytes(), response.share_url.as_bytes(),
+        expires.as_bytes(), issued.as_bytes(),
+    ]);
+    value["response"] = serde_json::to_value(response).map_err(|_| {
+        DeviceIdentityError::new("connect-response-invalid", "连接响应编码失败")
+    })?;
+    Ok(())
+}
+
+pub(crate) fn runtime_generation() -> u64 {
+    runtime().generation
+}
+
+pub(crate) fn enqueue_pending(
+    verified: &VerifiedConnectRequest,
+    expected_generation: u64,
+) -> Result<serde_json::Value, DeviceIdentityError> {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if runtime.generation != expected_generation {
+        return Err(DeviceIdentityError::new(
+            "connect-runtime-stopped",
+            "共享服务已停止，可信连接请求已取消",
+        ));
+    }
+    if runtime.pending.contains_key(&verified.request_id) {
+        return Err(DeviceIdentityError::new(
+            "connect-request-duplicate",
+            "可信连接请求已存在",
+        ));
+    }
+    if let Some((existing_id, existing)) = runtime
+        .pending
+        .iter()
+        .find(|(_, pending)| {
+            pending.requester.device_id.as_str() == verified.requester_device_id.as_str()
+        })
+        .map(|(request_id, pending)| (request_id.clone(), pending.clone()))
+    {
+        if existing.deciding && !deciding_stuck(&existing) {
+            return Err(DeviceIdentityError::new(
+                "connect-pending-busy",
+                "该设备的可信连接正在审批中",
+            ));
+        }
+        runtime.pending.remove(&existing_id);
+    }
+    if runtime.pending.len() >= CONNECT_PENDING_MAX {
+        return Err(DeviceIdentityError::new(
+            "connect-pending-full",
+            "待批准可信连接已达到上限",
+        ));
+    }
+    let pending = PendingConnect {
+        generation: runtime.generation,
+        request_id: verified.request_id.clone(),
+        host_device_id: verified.host_device_id.clone(),
+        requester: verified.requester.clone(),
+        level: verified.level,
+        code_authorized: verified.code_authorized,
+        created_at_ms: super::model::unix_ms(),
+        expires_at: now + CONNECT_PENDING_TTL,
+        deciding: false,
+        deciding_at_ms: None,
+    };
+    let value = pending_json_entry(&pending, now);
+    runtime.pending.insert(pending.request_id.clone(), pending);
+    Ok(value)
+}
+
+pub(crate) fn pending_json() -> serde_json::Value {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    let mut pending = runtime
+        .pending
+        .values()
+        .map(|entry| pending_json_entry(entry, now))
+        .collect::<Vec<_>>();
+    pending.sort_by(|left, right| {
+        right
+            .get("createdAtMs")
+            .and_then(serde_json::Value::as_u64)
+            .cmp(&left.get("createdAtMs").and_then(serde_json::Value::as_u64))
+    });
+    serde_json::json!({
+        "available": true,
+        "pending": pending
+    })
+}
+
+pub(crate) fn begin_pending_decision(
+    request_id: &str,
+) -> Result<PendingConnect, DeviceIdentityError> {
+    if !valid_request_id(request_id) {
+        return Err(DeviceIdentityError::new(
+            "connect-request-id-invalid",
+            "可信连接请求 ID 无效",
+        ));
+    }
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    let pending = runtime.pending.get_mut(request_id).ok_or_else(|| {
+        DeviceIdentityError::new("connect-pending-not-found", "待批准可信连接不存在或已过期")
+    })?;
+    if pending.deciding && !deciding_stuck(pending) {
+        return Err(DeviceIdentityError::new(
+            "connect-pending-busy",
+            "可信连接正在处理中",
+        ));
+    }
+    pending.deciding = true;
+    pending.deciding_at_ms = Some(super::model::unix_ms());
+    Ok(pending.clone())
+}
+
+/// deciding 是否已超龄(审批流程中断且未 restore 的卡死态, 见 CONNECT_DECIDING_TIMEOUT_MS)
+fn deciding_stuck(pending: &PendingConnect) -> bool {
+    pending.deciding_at_ms.is_some_and(|at| {
+        super::model::unix_ms().saturating_sub(at) >= CONNECT_DECIDING_TIMEOUT_MS
+    })
+}
+
+pub(crate) fn restore_pending(mut pending: PendingConnect) {
+    let now = Instant::now();
+    if pending.expires_at <= now {
+        return;
+    }
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if runtime.generation != pending.generation {
+        return;
+    }
+    pending.deciding = false;
+    pending.deciding_at_ms = None;
+    if let Some(existing) = runtime.pending.get_mut(&pending.request_id) {
+        *existing = pending;
+    } else {
+        runtime.pending.insert(pending.request_id.clone(), pending);
+    }
+}
+
+pub(crate) fn complete_pending(
+    pending: PendingConnect,
+    response: ConnectResponse,
+) -> Result<(), DeviceIdentityError> {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if runtime.generation != pending.generation {
+        // 代际已切换(服务停止/重启): 确保残留条目一并清除, 不留在队列里
+        // 变成"正在审批中"占位(遍2 中低-6)
+        runtime.pending.remove(&pending.request_id);
+        return Err(DeviceIdentityError::new(
+            "connect-runtime-stopped",
+            "共享服务已停止，可信连接审批已取消",
+        ));
+    }
+    runtime.pending.remove(&pending.request_id);
+    insert_completion_locked(
+        &mut runtime,
+        pending,
+        ConnectDecision::Approved,
+        Some(response),
+        now,
+    );
+    Ok(())
+}
+
+pub(crate) fn deny_pending(pending: PendingConnect) -> Result<(), DeviceIdentityError> {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if runtime.generation != pending.generation {
+        // 同 complete_pending: 代际切换时确保残留条目被清除(遍2 中低-6)
+        runtime.pending.remove(&pending.request_id);
+        return Err(DeviceIdentityError::new(
+            "connect-runtime-stopped",
+            "共享服务已停止，可信连接审批已取消",
+        ));
+    }
+    runtime.pending.remove(&pending.request_id);
+    insert_completion_locked(&mut runtime, pending, ConnectDecision::Denied, None, now);
+    Ok(())
+}
+
+pub(crate) fn status_json(
+    status: &VerifiedConnectStatus,
+) -> Result<serde_json::Value, DeviceIdentityError> {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if let Some(pending) = runtime.pending.get(&status.request_id) {
+        if pending.host_device_id != status.host_device_id
+            || pending.requester.device_id != status.requester_device_id
+        {
+            return Err(connect_status_not_found());
+        }
+        return Ok(serde_json::json!({
+            "state": "pending",
+            "requestId": status.request_id,
+            "expiresInSec": pending.expires_at.saturating_duration_since(now).as_secs()
+        }));
+    }
+    let Some(completion) = runtime.completions.get(&status.request_id) else {
+        return Err(connect_status_not_found());
+    };
+    if completion.pending.host_device_id != status.host_device_id
+        || completion.pending.requester.device_id != status.requester_device_id
+    {
+        return Err(connect_status_not_found());
+    }
+    let state = match completion.decision {
+        ConnectDecision::Approved => "approved",
+        ConnectDecision::Denied => "denied",
+    };
+    Ok(serde_json::json!({
+        "state": state,
+        "requestId": status.request_id,
+        "completedAtMs": completion.completed_at_ms,
+        "response": completion.response
+    }))
+}
+
+pub(crate) fn register_outgoing(
+    request: ConnectRequest,
+    host_public_key: &str,
+    host_url: &str,
+    expected_generation: u64,
+) -> Result<(), DeviceIdentityError> {
+    let host_key = decode_public_key(host_public_key)?;
+    if device_id_from_public_key(&host_key) != request.host_device_id
+        || request.requested_level().is_none()
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-outgoing-invalid",
+            "待确认可信连接的目标身份无效",
+        ));
+    }
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    if runtime.generation != expected_generation {
+        return Err(DeviceIdentityError::new(
+            "connect-runtime-stopped",
+            "共享服务已停止，可信连接请求已取消",
+        ));
+    }
+    if !runtime.outgoing.contains_key(&request.request_id)
+        && runtime.outgoing.len() >= CONNECT_OUTGOING_MAX
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-outgoing-full",
+            "待确认可信连接已达到上限",
+        ));
+    }
+    let generation = runtime.generation;
+    runtime.outgoing.insert(
+        request.request_id.clone(),
+        OutgoingConnect {
+            generation,
+            request,
+            host_public_key: host_public_key.into(),
+            host_url: host_url.into(),
+            expires_at: now + CONNECT_COMPLETION_TTL,
+        },
+    );
+    Ok(())
+}
+
+pub(crate) fn outgoing_context(
+    request_id: &str,
+) -> Result<(u64, ConnectRequest, String, String), DeviceIdentityError> {
+    if !valid_request_id(request_id) {
+        return Err(DeviceIdentityError::new(
+            "connect-request-id-invalid",
+            "可信连接请求 ID 无效",
+        ));
+    }
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    let outgoing = runtime.outgoing.get(request_id).ok_or_else(|| {
+        DeviceIdentityError::new("connect-outgoing-not-found", "待确认可信连接不存在或已过期")
+    })?;
+    Ok((
+        outgoing.generation,
+        outgoing.request.clone(),
+        outgoing.host_public_key.clone(),
+        outgoing.host_url.clone(),
+    ))
+}
+
+pub(crate) fn outgoing_is_current(request_id: &str, expected_generation: u64) -> bool {
+    let now = Instant::now();
+    let mut runtime = runtime();
+    cleanup(&mut runtime, now);
+    runtime.generation == expected_generation && runtime.outgoing.contains_key(request_id)
+}
+
+pub(crate) fn clear_outgoing(request_id: &str) {
+    runtime().outgoing.remove(request_id);
+}
+
+pub(crate) fn end_for_service_stop() {
+    let mut runtime = runtime();
+    runtime.generation = runtime.generation.saturating_add(1);
+    runtime.pending.clear();
+    runtime.completions.clear();
+    runtime.outgoing.clear();
+    replay_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+}
+
+fn pending_json_entry(pending: &PendingConnect, now: Instant) -> serde_json::Value {
+    serde_json::json!({
+        "requestId": pending.request_id,
+        "device": pending.requester,
+        "level": pending.level.as_str(),
+        "createdAtMs": pending.created_at_ms,
+        "expiresInSec": pending.expires_at.saturating_duration_since(now).as_secs(),
+        "deciding": pending.deciding
+    })
+}
+
+fn insert_completion_locked(
+    runtime: &mut ConnectRuntime,
+    pending: PendingConnect,
+    decision: ConnectDecision,
+    response: Option<ConnectResponse>,
+    now: Instant,
+) {
+    if runtime.completions.len() >= CONNECT_COMPLETION_MAX {
+        if let Some(oldest) = runtime
+            .completions
+            .iter()
+            .min_by_key(|(_, completion)| completion.completed_at_ms)
+            .map(|(request_id, _)| request_id.clone())
+        {
+            runtime.completions.remove(&oldest);
+        }
+    }
+    runtime.completions.insert(
+        pending.request_id.clone(),
+        ConnectCompletion {
+            pending,
+            decision,
+            response,
+            completed_at_ms: super::model::unix_ms(),
+            expires_at: now + CONNECT_COMPLETION_TTL,
+        },
+    );
+}
+
+fn cleanup(runtime: &mut ConnectRuntime, now: Instant) {
+    runtime
+        .pending
+        .retain(|_, pending| pending.expires_at > now);
+    runtime
+        .completions
+        .retain(|_, completion| completion.expires_at > now);
+    runtime
+        .outgoing
+        .retain(|_, outgoing| outgoing.expires_at > now);
+}
+
+fn runtime() -> std::sync::MutexGuard<'static, ConnectRuntime> {
+    static RUNTIME: OnceLock<Mutex<ConnectRuntime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| Mutex::new(ConnectRuntime::default()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn connect_status_not_found() -> DeviceIdentityError {
+    DeviceIdentityError::new("connect-status-not-found", "可信连接状态不存在或已过期")
+}
+
+fn validate_request_shape(
+    request: &ConnectRequest,
+    host_device_id: &str,
+) -> Result<(), DeviceIdentityError> {
+    let now = super::model::unix_ms();
+    let requester = &request.requester;
+    if !matches!(
+        request.schema_version,
+        CONNECT_SCHEMA_VERSION | CONNECT_CODE_SCHEMA_VERSION
+    ) || request.host_device_id != host_device_id
+        || !valid_device_id(&request.host_device_id)
+        || !valid_request_id(&request.request_id)
+        || !valid_device_id(&requester.device_id)
+        || requester.device_id == request.host_device_id
+        || !valid_control_code(&requester.control_code)
+        || requester.name.is_empty()
+        || requester.name.chars().count() > 64
+        || requester.name.chars().any(is_unsafe_display_char)
+        || requester.platform.is_empty()
+        || requester.platform.len() > 32
+        || (request.schema_version == CONNECT_CODE_SCHEMA_VERSION
+            && (request.authorization.as_deref() != Some("control-code")
+                || request
+                    .host_control_code
+                    .as_deref()
+                    .is_none_or(|code| !valid_control_code(code))))
+        || (request.schema_version == CONNECT_SCHEMA_VERSION
+            && (request.authorization.is_some() || request.host_control_code.is_some()))
+        || now.abs_diff(request.issued_at_ms) > CONNECT_REQUEST_TTL.as_millis() as u64
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-request-invalid",
+            "可信连接请求格式或有效期无效",
+        ));
+    }
+    let public_key = decode_public_key(&requester.public_key)?;
+    if requester.device_id != device_id_from_public_key(&public_key)
+        || requester.control_code != control_code_from_public_key(&public_key)
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-request-invalid",
+            "发起设备 ID、控制码与公钥不匹配",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_response_shape(response: &ConnectResponse) -> Result<(), DeviceIdentityError> {
+    let now = super::model::unix_ms();
+    let max_age_ms = response.expires_in_sec.saturating_mul(1000);
+    if response.schema_version != CONNECT_SCHEMA_VERSION
+        || !valid_request_id(&response.request_id)
+        || !valid_device_id(&response.host_device_id)
+        || !valid_device_id(&response.requester_device_id)
+        || !(60..=CONNECT_RESPONSE_TTL_SECS).contains(&response.expires_in_sec)
+        || response.issued_at_ms > now.saturating_add(60_000)
+        || now.saturating_sub(response.issued_at_ms) > max_age_ms
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-response-invalid",
+            "可信连接响应格式或有效期无效",
+        ));
+    }
+    Ok(())
+}
+
+fn random_request_id() -> Result<String, DeviceIdentityError> {
+    let mut bytes = [0u8; 18];
+    secure_random(&mut bytes)?;
+    Ok(format!("cx_{}", URL_SAFE_NO_PAD.encode(bytes)))
+}
+
+fn valid_request_id(value: &str) -> bool {
+    let Some(encoded) = value.strip_prefix("cx_") else {
+        return false;
+    };
+    encoded.len() == 24
+        && encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn validate_share_url(value: &str, expected_host_url: &str) -> Result<(), DeviceIdentityError> {
+    let expected = reqwest::Url::parse(expected_host_url)
+        .map_err(|_| DeviceIdentityError::new("connect-host-invalid", "可信连接局域网地址无效"))?;
+    let actual = reqwest::Url::parse(value)
+        .map_err(|_| DeviceIdentityError::new("connect-share-url-invalid", "连接分享地址无效"))?;
+    if !matches!(expected.scheme(), "http" | "https")
+        || expected.host_str().is_none()
+        || !expected.username().is_empty()
+        || expected.password().is_some()
+        || expected.path() != "/"
+        || expected.query().is_some()
+        || expected.fragment().is_some()
+        || actual.scheme() != expected.scheme()
+        || actual.host_str() != expected.host_str()
+        || actual.port_or_known_default() != expected.port_or_known_default()
+        || !actual.host_str().is_some_and(is_direct_lan_ip)
+        || !expected.host_str().is_some_and(is_direct_lan_ip)
+        || !actual.username().is_empty()
+        || actual.password().is_some()
+        || actual.path() != "/share"
+        || actual.query().is_some()
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-share-url-invalid",
+            "连接分享地址与局域网设备不匹配",
+        ));
+    }
+    let ticket = actual
+        .fragment()
+        .and_then(|fragment| fragment.strip_prefix("t="))
+        .unwrap_or_default();
+    if !(20..=256).contains(&ticket.len())
+        || !ticket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-share-url-invalid",
+            "连接分享票据无效",
+        ));
+    }
+    Ok(())
+}
+
+fn is_direct_lan_ip(host: &str) -> bool {
+    host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+        .is_ok_and(super::api::direct_lan_ip)
+}
+
+fn remember_request(request_id: &str, now: Instant) -> bool {
+    let mut cache = replay_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.retain(|_, seen_at| now.duration_since(*seen_at) < CONNECT_REPLAY_TTL);
+    if cache.contains_key(request_id) {
+        return false;
+    }
+    if cache.len() >= CONNECT_REPLAY_MAX {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, seen_at)| **seen_at)
+            .map(|(request_id, _)| request_id.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(request_id.into(), now);
+    true
+}
+
+fn replay_cache() -> &'static Mutex<HashMap<String, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::share::trust_store::PeerDescriptor;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static STORE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn clear_runtime() {
+        end_for_service_stop();
+    }
+
+    fn store_with_peer(
+        peer: &DeviceIdentity,
+        level: TrustLevel,
+    ) -> (std::path::PathBuf, TrustedDeviceStore) {
+        let path = std::env::temp_dir().join(format!(
+            "ccflash-connect-store-{}-{}-{}",
+            std::process::id(),
+            super::super::model::unix_ms(),
+            STORE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut store = TrustedDeviceStore::load_path(path.clone()).expect("store");
+        store
+            .add_or_update(
+                PeerDescriptor {
+                    device_id: peer.device_id().into(),
+                    public_key: peer.public_key().into(),
+                    control_code: peer.control_code().into(),
+                    name: "Peer".into(),
+                    platform: "macos".into(),
+                },
+                level,
+                super::super::model::unix_ms(),
+            )
+            .expect("trust peer");
+        (path, store)
+    }
+
+    #[test]
+    fn signed_request_is_trusted_once_and_replay_is_rejected() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(41);
+        let peer = DeviceIdentity::from_test_seed(42);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = verify_request(&host, request.clone(), &store).expect("verify");
+        assert_eq!(verified.requester_device_id, peer.device_id());
+        assert_eq!(
+            verify_request(&host, request, &store)
+                .expect_err("replay")
+                .code,
+            "connect-request-replayed"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn control_requires_control_trust() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(43);
+        let peer = DeviceIdentity::from_test_seed(44);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request =
+            create_request(&peer, host.device_id(), ConnectLevel::Control).expect("request");
+        assert_eq!(
+            verify_request(&host, request, &store)
+                .expect_err("control denied")
+                .code,
+            "connect-control-not-trusted"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn connection_code_authorizes_control_without_existing_trust() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(61);
+        let peer = DeviceIdentity::from_test_seed(62);
+        let path = std::env::temp_dir().join(format!(
+            "ccflash-connect-code-store-{}-{}",
+            std::process::id(),
+            STORE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = TrustedDeviceStore::load_path(path.clone()).expect("store");
+        let request = create_code_request(&peer, host.device_id(), host.access_code())
+            .expect("code request");
+        let verified = verify_request(&host, request, &store).expect("code authorization");
+        assert!(verified.code_authorized);
+        assert_eq!(verified.level, ConnectLevel::Control);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn connection_code_authorization_rejects_wrong_host_code() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(63);
+        let peer = DeviceIdentity::from_test_seed(64);
+        let path = std::env::temp_dir().join(format!(
+            "ccflash-connect-code-mismatch-{}-{}",
+            std::process::id(),
+            STORE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = TrustedDeviceStore::load_path(path.clone()).expect("store");
+        let wrong_code = if host.control_code() == "999999" {
+            "999998"
+        } else {
+            "999999"
+        };
+        let request = create_code_request(&peer, host.device_id(), wrong_code).expect("request");
+        assert_eq!(
+            verify_request(&host, request, &store)
+                .expect_err("wrong code")
+                .code,
+            "connect-code-authorization-invalid"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn public_device_code_cannot_authorize_control() {
+        let host = DeviceIdentity::from_test_seed(71);
+        let peer = DeviceIdentity::from_test_seed(72);
+        assert_ne!(host.control_code(), host.access_code());
+        let path = std::env::temp_dir().join(format!("ccflash-public-code-{}", STORE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let store = TrustedDeviceStore::load_path(path.clone()).expect("store");
+        let request = create_code_request(&peer, host.device_id(), host.control_code()).expect("request");
+        assert_eq!(verify_request(&host, request, &store).expect_err("public code must fail").code, "connect-code-authorization-invalid");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn request_rejects_control_code_not_derived_from_public_key() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(51);
+        let peer = DeviceIdentity::from_test_seed(52);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let mut request =
+            create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        request.requester.control_code = if request.requester.control_code == "123456" {
+            "654321".into()
+        } else {
+            "123456".into()
+        };
+        assert_eq!(
+            verify_request(&host, request, &store)
+                .expect_err("control code mismatch")
+                .code,
+            "connect-request-invalid"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn request_rejects_bidi_device_name_spoofing() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(53);
+        let peer = DeviceIdentity::from_test_seed(54);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let mut request =
+            create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        request.requester.name = "Mac\u{202e}evil".into();
+        assert_eq!(
+            verify_request(&host, request, &store)
+                .expect_err("bidi name")
+                .code,
+            "connect-request-invalid"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn signed_response_binds_share_url_and_lan_origin() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(45);
+        let peer = DeviceIdentity::from_test_seed(46);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = VerifiedConnectRequest {
+            request_id: request.request_id.clone(),
+            host_device_id: host.device_id().into(),
+            requester_device_id: peer.device_id().into(),
+            requester: PairingDevice {
+                device_id: peer.device_id().into(),
+                public_key: peer.public_key().into(),
+                control_code: peer.control_code().into(),
+                name: "Peer".into(),
+                platform: "macos".into(),
+            },
+            level: ConnectLevel::View,
+            code_authorized: false,
+        };
+        let share_url = format!("http://192.168.1.20:1688/share#t={}", "a".repeat(43));
+        let response = create_response(&host, &verified, &share_url, "http://192.168.1.20:1688")
+            .expect("response");
+        assert_eq!(
+            verify_response(
+                host.public_key(),
+                &request,
+                response.clone(),
+                "http://192.168.1.20:1688"
+            )
+            .expect("verify response"),
+            share_url
+        );
+        assert!(verify_response(host.public_key(), &request, response.clone(), "http://192.168.1.21:1688").is_err());
+        let mut status = serde_json::json!({"response": response.clone()});
+        retarget_status_response(&mut status, &host, "http://192.168.1.21:1688").expect("retarget");
+        let moved: ConnectResponse = serde_json::from_value(status["response"].clone()).expect("moved response");
+        assert_eq!(verify_response(host.public_key(), &request, moved, "http://192.168.1.21:1688")
+            .expect("verified new origin"), format!("http://192.168.1.21:1688/share#t={}", "a".repeat(43)));
+        assert!(verify_response(host.public_key(), &request, response.clone(), "http://100.64.1.2:1688").is_err());
+        assert!(verify_response(host.public_key(), &request, response.clone(), "http://192.168.1.21:1689").is_err());
+        let mut tampered = response;
+        tampered.share_url = format!("http://192.168.1.20:1688/share#t={}", "b".repeat(43));
+        assert_eq!(
+            verify_response(
+                host.public_key(),
+                &request,
+                tampered,
+                "http://192.168.1.20:1688"
+            )
+            .expect_err("tampered response")
+            .code,
+            "identity-signature-verification-failed"
+        );
+    }
+
+    #[test]
+    fn response_remains_valid_for_its_advertised_lifetime() {
+        let now = super::super::model::unix_ms();
+        let response = ConnectResponse {
+            schema_version: CONNECT_SCHEMA_VERSION,
+            request_id: format!("cx_{}", "a".repeat(24)),
+            host_device_id: format!("dev_{}", "b".repeat(27)),
+            requester_device_id: format!("dev_{}", "c".repeat(27)),
+            share_url: format!("https://192.168.1.20:1688/share#t={}", "d".repeat(43)),
+            expires_in_sec: 300,
+            issued_at_ms: now.saturating_sub(4 * 60 * 1000),
+            host_signature: "signature".into(),
+        };
+        validate_response_shape(&response).expect("five-minute-old receipt");
+    }
+
+    #[test]
+    fn pending_connect_stays_pending_while_deciding_and_reports_denial() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(47);
+        let peer = DeviceIdentity::from_test_seed(48);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = verify_request(&host, request.clone(), &store).expect("verify");
+        enqueue_pending(&verified, runtime_generation()).expect("pending");
+        let status_request =
+            create_status_request(&peer, host.device_id(), &request.request_id).expect("status");
+        let status = verify_status_request(&host, status_request.clone(), &store).expect("verify");
+        assert_eq!(
+            status_json(&status).expect("pending status")["state"],
+            "pending"
+        );
+        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        assert_eq!(
+            status_json(&status).expect("deciding status")["state"],
+            "pending"
+        );
+        deny_pending(pending).expect("deny");
+        assert_eq!(
+            status_json(&status).expect("denied status")["state"],
+            "denied"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn newer_request_replaces_old_pending_from_same_device() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(59);
+        let peer = DeviceIdentity::from_test_seed(60);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let first = create_request(&peer, host.device_id(), ConnectLevel::View).expect("first");
+        let first = verify_request(&host, first, &store).expect("verify first");
+        enqueue_pending(&first, runtime_generation()).expect("first pending");
+        let second = create_request(&peer, host.device_id(), ConnectLevel::View).expect("second");
+        let second = verify_request(&host, second, &store).expect("verify second");
+        enqueue_pending(&second, runtime_generation()).expect("replacement pending");
+        let pending = pending_json();
+        let pending = pending["pending"].as_array().expect("pending list");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["requestId"], second.request_id);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn restoring_failed_decision_clears_deciding_flag() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(49);
+        let peer = DeviceIdentity::from_test_seed(50);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = verify_request(&host, request.clone(), &store).expect("verify");
+        enqueue_pending(&verified, runtime_generation()).expect("pending");
+        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        restore_pending(pending);
+        let pending = begin_pending_decision(&request.request_id).expect("retry begin");
+        deny_pending(pending).expect("deny");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn service_stop_clears_pending_completed_and_outgoing_state() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(55);
+        let peer = DeviceIdentity::from_test_seed(56);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = verify_request(&host, request.clone(), &store).expect("verify");
+        enqueue_pending(&verified, runtime_generation()).expect("pending");
+        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        deny_pending(pending).expect("deny");
+        let status_request =
+            create_status_request(&peer, host.device_id(), &request.request_id).expect("status");
+        let status = verify_status_request(&host, status_request, &store).expect("verify status");
+        let generation = runtime_generation();
+        register_outgoing(request, host.public_key(), "http://192.168.1.20:1688", generation).expect("outgoing");
+        assert!(outgoing_is_current(&verified.request_id, generation));
+        end_for_service_stop();
+        assert!(!outgoing_is_current(&verified.request_id, generation));
+        assert!(pending_json()["pending"]
+            .as_array()
+            .is_some_and(Vec::is_empty));
+        assert_eq!(
+            status_json(&status).expect_err("cleared completion").code,
+            "connect-status-not-found"
+        );
+        assert_eq!(
+            outgoing_context(&verified.request_id)
+                .expect_err("cleared outgoing")
+                .code,
+            "connect-outgoing-not-found"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn service_stop_rejects_late_enqueue_and_completion() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(57);
+        let peer = DeviceIdentity::from_test_seed(58);
+        let (path, store) = store_with_peer(&peer, TrustLevel::View);
+        let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
+        let verified = verify_request(&host, request, &store).expect("verify");
+        let generation = runtime_generation();
+        end_for_service_stop();
+        assert_eq!(
+            enqueue_pending(&verified, generation)
+                .expect_err("late enqueue")
+                .code,
+            "connect-runtime-stopped"
+        );
+        let outbound =
+            create_request(&peer, host.device_id(), ConnectLevel::View).expect("outbound");
+        assert_eq!(
+            register_outgoing(outbound, host.public_key(), "http://192.168.1.20:1688", generation)
+                .expect_err("late outgoing")
+                .code,
+            "connect-runtime-stopped"
+        );
+        let request =
+            create_request(&peer, host.device_id(), ConnectLevel::View).expect("second request");
+        let verified = verify_request(&host, request, &store).expect("second verify");
+        enqueue_pending(&verified, runtime_generation()).expect("pending");
+        let pending = begin_pending_decision(&verified.request_id).expect("begin");
+        end_for_service_stop();
+        assert_eq!(
+            complete_pending(
+                pending,
+                ConnectResponse {
+                    schema_version: CONNECT_SCHEMA_VERSION,
+                    request_id: verified.request_id,
+                    host_device_id: host.device_id().into(),
+                    requester_device_id: peer.device_id().into(),
+                    share_url: format!("https://192.168.1.20:1688/share#t={}", "e".repeat(43)),
+                    expires_in_sec: CONNECT_RESPONSE_TTL_SECS,
+                    issued_at_ms: super::super::model::unix_ms(),
+                    host_signature: "signature".into(),
+                }
+            )
+            .expect_err("late completion")
+            .code,
+            "connect-runtime-stopped"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+}
+

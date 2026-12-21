@@ -85,10 +85,10 @@ pre code{background:none;color:inherit;padding:0}
 <h1>CC Flash · 需求设计文档</h1>
 <div class="meta">
 <span>文档日期：<b>2026-12-02</b></span>
-<span>状态：<b>已实现，应用版本 1.3.1（最新 tag v1.3.1.5），macOS 11+ / Windows / Android 已出包；iOS 未交付</b></span>
+<span>状态：<b>已实现，应用版本 1.3.2（最新 tag v1.3.3）；工作树含 12-12→12-16 待发版批次（包体积双形态 / 六遍深检 / 架构落地）。macOS 11+ / Windows / Android 已出包；iOS 未交付</b></span>
 <span>技术栈：<b>Tauri 2 + Rust(axum) + Vue3</b></span>
 </div>
-</header><div class="doc-status" style="margin:16px 0 20px;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.0 · 2026-11-29</span></div><p style="margin:0 0 4px">已按最新代码校对。最近更新：2026-11-29 收尾复查（第 6 次全量三遍法：聊天 id 高水位落盘串行化、浏览器静态 CSP 收紧、断点查询/状态/取消按来源限 2、已消费票据满额回收最早过期、前端可执行黑名单对齐后端；本轮未发现新 P0/P1）；此前：2026-11-29 三次全量审查修复（访问令牌局域网焦油坑、落盘快照定序、删除引用缓存、票据预取节流、上传标记原子化、Android opener/stopWithTask、Windows IPv6 索引、TOFU 90s）；此前：2026-11-29 二次三遍复审修复（v4-mapped 连接桶、20 万字符气泡、引用直发/截断/删除、浏览器更新 CSP、发送方 pref、文件卡归属、票据预算、移动服务启停、安装窗应用目录/卷图标）；此前桌面增强六项、全量审查修复与安装包瘦身见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-29</b> 二次三遍复审：v4-mapped 连接桶、20 万字符气泡限高、直发引用标记/截断、浏览器更新 CSP、发送方 pref、文件卡归属、票据复用预算、移动服务启停、安装窗应用目录与卷图标等；详见 2026-11-29 记录。</li><li><b>2026-11-28</b> 安装窗与品牌统一（界面/文档 CC Flash、安装窗应用名 CC-Flash.app（显示名 CC Flash））；三遍全量深查修复：发版链路与 Android versionName、20 万字符上限、消息归属、传输历史落盘、跨站投递/引用伪造/票据重放、iPad 输入与 iPhone 下载等；详见 2026-11-28 记录。</li><li><b>2026-11-27</b> 拍板项执行：v1.2.9.2 恢复 prerelease、CFBundleVersion 三段映射、CI 测试门禁与钉 1.99.1、单来源连接上限、幂等账本落盘、空目录剪枝、测试临时目录隔离、悬浮球主题实时跟随。</li><li><b>2026-11-27</b> 二轮三遍深查修复：设备重启 10 分钟发现黑洞、悬浮球导入完整性标记、上传 size=0 绕检、诊断脱敏补删除/票据、Esc 确认框挂起、平板宽屏行操作、关闭剪贴板同步清槽、发布门禁与私钥守卫加固。</li><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="../history/整个过程历史改动记录_2026-11-29.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-11-29 完整改动记录 →</a></div>
+</header><div class="doc-status" style="margin:16px 0 20px;padding:8px 0 8px 14px;border-left:3px solid #4f8af7;font-size:13px;line-height:1.75"><div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">文档状态</b><span style="font:11px/1.4 SF Mono,Menlo,monospace;color:#4f8af7">v1.3.3 · 2026-12-16</span></div><p style="margin:0 0 4px">已按最新代码校对。最近更新：<b>2026-12-16</b>（工作树批次，待发版）：包体积方案A双形态（Cargo feature 门控 mirror-harmony/mirror-airplay，default=精简形态、dist-full 全功能；精简 release DMG 实测 5.83MB / 全功能 11.1MB）、六遍顺序全量深检修复、架构落地批（useUploads/usePetWindow/契约测试，App.vue 6,262 行）；最近发布 <b>v1.3.3（2026-12-11）</b>：直发回执崩溃修复、设备卡全端重排；v1.3.2.1–v1.3.2.5（12-06→12-10）：<b>远程设备（桌面共享 v6）</b>、<b>手机投屏</b>（Android/鸿蒙/iPhone）、<b>语音输入</b>（讯飞）、<b>扫码与图中二维码识别</b>、云端文字识别（百度智能云）、两轮全量深检与发版基建。详见 <a href="../history/整个过程历史改动记录_2026-12-12至2026-12-16.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">12-12→12-16 记录</a> 与 <a href="../history/整个过程历史改动记录_2026-12-06至2026-12-10.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">12-06→12-10 记录</a>；此前 2026-11-29 收尾复查（第 6 次全量三遍法：聊天 id 高水位落盘串行化、浏览器静态 CSP 收紧、断点查询/状态/取消按来源限 2、已消费票据满额回收最早过期、前端可执行黑名单对齐后端；本轮未发现新 P0/P1）；此前：2026-11-29 三次全量审查修复（访问令牌局域网焦油坑、落盘快照定序、删除引用缓存、票据预取节流、上传标记原子化、Android opener/stopWithTask、Windows IPv6 索引、TOFU 90s）；此前：2026-11-29 二次三遍复审修复（v4-mapped 连接桶、20 万字符气泡、引用直发/截断/删除、浏览器更新 CSP、发送方 pref、文件卡归属、票据预算、移动服务启停、安装窗应用目录/卷图标）；此前桌面增强六项、全量审查修复与安装包瘦身见下方记录。</p><ul style="margin:0 0 5px;padding-left:18px;font-size:12.5px"><li><b>2026-11-29</b> 二次三遍复审：v4-mapped 连接桶、20 万字符气泡限高、直发引用标记/截断、浏览器更新 CSP、发送方 pref、文件卡归属、票据复用预算、移动服务启停、安装窗应用目录与卷图标等；详见 2026-11-29 记录。</li><li><b>2026-11-28</b> 安装窗与品牌统一（界面/文档 CC Flash、安装窗应用名 CC-Flash.app（显示名 CC Flash））；三遍全量深查修复：发版链路与 Android versionName、20 万字符上限、消息归属、传输历史落盘、跨站投递/引用伪造/票据重放、iPad 输入与 iPhone 下载等；详见 2026-11-28 记录。</li><li><b>2026-11-27</b> 拍板项执行：v1.2.9.2 恢复 prerelease、CFBundleVersion 三段映射、CI 测试门禁与钉 1.99.1、单来源连接上限、幂等账本落盘、空目录剪枝、测试临时目录隔离、悬浮球主题实时跟随。</li><li><b>2026-11-27</b> 二轮三遍深查修复：设备重启 10 分钟发现黑洞、悬浮球导入完整性标记、上传 size=0 绕检、诊断脱敏补删除/票据、Esc 确认框挂起、平板宽屏行操作、关闭剪贴板同步清槽、发布门禁与私钥守卫加固。</li><li><b>2026-11-26</b> 二次全量审查修复：设备身份 TOFU 绑定与空令牌拒绝、直发部分失败保留草稿/未成功目标、剪贴板开关统一闸门、上传/聊天幂等重试、WS/文件列表/断点查询单来源配额、上传低速闸、文件历史与 Windows 原子写加固、Android 本地网络权限提示、下载文件名 ASCII 兜底。</li><li><b>2026-11-26</b> 全量自测（API / 浏览器 / 手机壳 / 桌面壳）；六皮肤明暗对比度；窄窗文件卡单行；安装包两轮瘦身；发布 v1.2.9.1。</li><li><b>2026-11-25</b> 全量审查修复；桌面增强六项（文件搜索、托盘复制、悬浮球拖拽与双项右键、诊断包、日志导出）。</li></ul><a href="../history/整个过程历史改动记录_2026-12-12至2026-12-16.html" style="color:inherit;text-decoration:underline;text-underline-offset:2px">查看 2026-12-12→16 完整改动记录 →</a></div>
 
 <!-- ================= 1 ================= -->
 <section id="s1">
@@ -102,8 +102,8 @@ pre code{background:none;color:inherit;padding:0}
 <h3>1.1 技术形态</h3>
 <table>
 <tr><th>维度</th><th>形态</th></tr>
-<tr><td>技术栈</td><td>Rust(axum) 局域网服务 + Vue3 前端 + Tauri 2 桌面壳</td></tr>
-<tr><td>安装包体积</td><td><b>dmg ≈4.1–4.3 MB / .app ≈4.7 MB</b>（Windows exe ≈3.0 MB，Android arm64 APK ≈7.0 MB；目标 4–12 MB ✅）</td></tr>
+<tr><td>技术栈</td><td>Rust(axum) 局域网服务 + Vue3 前端 + Tauri 2 桌面壳；桌面共享 <code>share/</code>（WebRTC 局域网直连）、手机投屏 <code>phone_mirror/</code>（scrcpy/hosscrcpy/AirPlay）</td></tr>
+<tr><td>安装包体积</td><td><b>release DMG：精简发行形态 ≈5.8 MB / 全功能（dist-full）≈11 MB</b>（2026-12-16 实测；含投屏嵌入组件与 WebRTC 功能线成本，方案A 门控见 §12。已发布 v1.3.3 产物 2.9–3.2 MB 为早期功能线口径）</td></tr>
 <tr><td>网页端</td><td>与桌面端同一份 Vue 页面，按运行环境自适应：桌面壳（176px 侧栏 + 消息工作台 + 文件抽屉）/ 电脑浏览器（顶部房间头 + 抽屉，原聊天室单页）/ 手机浏览器（单列原聊天室，无底部标签）/ 手机 App（「发送 / 设备 / 文件 / 设置」四页 + 文件面板）</td></tr>
 <tr><td>页面托管</td><td>前端产物由服务端直接托管，手机扫码即用，无独立部署步骤</td></tr>
 </table>
@@ -190,6 +190,11 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td>FR-72</td><td rowspan="3">维护</td><td>多平台自动发版：推送 v* 标签（<b>支持四段 vX.Y.Z.W，CI 校验前三位与应用版本一致</b>）自动构建 macOS（分架构双包 aarch64 / x64 dmg）、Windows（NSIS exe）、Android（单包 arm64-v8a APK）并挂载到 Release；Android 只构建主流 64 位机型单包，必须配置 <code>ANDROID_KEYSTORE_*</code> Secrets 走 release 签名（证书固定、版本可覆盖升级），任一缺失 CI 直接失败（正式 Release 不允许 debug 包）；Android 上传前校验 Release 仍为草稿，重跑已发布 tag 不会改写线上资产；desktop 构建失败时 APK 仍可写入草稿但 Release 不公开</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-74</td><td>软件介绍页：桌面侧栏「介绍」、手机 App 与浏览器「⋯ 更多」菜单入口打开全屏介绍（Hero / 功能六卡 / 三步上手 / 技术实现 / FAQ 手风琴），粘性顶栏锚点导航 + 滚动定位高亮、Esc 关闭、<code>v-if</code> 延迟挂载不增加启动成本；Hero「立即开始传输」进文件传输页、「去启动服务」进服务中心、「查看使用说明」页内跳转如何使用</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>FR-73</td><td>一键发版脚本：<code>scripts/release.sh X.Y.Z|X.Y.Z.W</code> 自动完成升版本/四段 tag/Android versionCode/提交/打标签/推送（含网络兜底）并验证构建触发；<b>远端同名 tag 默认拒绝重发</b>（<code>FORCE_REPUBLISH=1</code> 放行）；默认不删除远端 tag，FORCE 且 Release 仍为草稿时才删除后重推</td><td><span class="tag t-could">Could</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-80</td><td><b>远程设备（桌面共享 v6，仅桌面 App）</b>：两台电脑互为远近端——发起共享桌面、连接码/局域网发现接入、实时观看画面；授权后远程键鼠控制（输入只在会话租约有效期内生效），可暂停/恢复/安全结束；WebRTC 端到端加密、仅限同一局域网内直连（不提供公网中继）</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-81</td><td><b>手机投屏（仅桌面 App）</b>：Android USB / 无线（scrcpy，server 落盘 0600+原子发布）；鸿蒙原生投屏组件（hosscrcpy）；iPhone/iPad 无线投送（AirPlay 接收器，自定义接收名 + 可选四位 PIN）；三看门狗（媒体/首帧/失败）与投屏会话有界回收</td><td><span class="tag t-must">Must</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-82</td><td><b>投屏组件平台化门控（方案A）</b>：Cargo feature <code>mirror-harmony</code>/<code>mirror-airplay</code> 编译期选嵌（合计省 5.75MiB）；default=精简发行形态、<code>dist-full</code>=全功能；门控关闭时入口返回「此版本未包含该组件」明确文案（编译期剔除，非运行期判空）；CI test-full 全功能门禁防静默丢组件；build.rs 嵌入资源占比报告</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-83</td><td><b>语音输入（仅桌面 App）</b>：输入框麦克风，讯飞「实时语音转写（大模型版）」流式转写（中英混说）边说边出字；服务端代理持凭证（环境变量或 <code>~/.ccflash-xfyun.json</code> 600 热读取，绝不进前端）；未配置/鉴权失败自动回落浏览器识别；并发闸限 2、64KiB 帧限幅、30s 空闲回收</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
+<tr><td>FR-84</td><td><b>扫码与图中二维码识别</b>：手机浏览器扫码入口（HTTPS 实时取景 / HTTP 降级系统相机拍照，二维码+文字 OCR 双路）；文字 OCR 走百度智能云（凭证 <code>~/.ccflash-cloud.json</code> baidu_ocr 段或环境变量）；图片文件右键/长按识别图中二维码（jsQR 按需加载）一键复制</td><td><span class="tag t-should">Should</span></td><td><span class="tag t-ok">已实现</span></td></tr>
 </table>
 </section>
 
@@ -319,10 +324,10 @@ pre code{background:none;color:inherit;padding:0}
 <section id="s10">
 <h2><span class="no">10</span>外观与动效规范</h2>
 <h3>10.1 皮肤系统</h3>
-<p>三种模式（亮色 / 暗色 / 跟随系统）× <b>6 套配色</b>（默认曜石金暗色），经 <code>data-theme</code>（配色定色相）与 <code>data-mode</code>（定明暗）正交切换 CSS 变量实现，即时生效并记忆（localStorage，旧皮肤 id 启动时自动迁移）。桌面端聊天气泡跟随主题；信号台在浏览器/移动端也使用深色气泡，其他皮肤仍白底黑字：</p>
+<p>三种模式（亮色 / 暗色 / 跟随系统）× <b>6 套配色</b>（默认曜石金暗色），经 <code>data-theme</code>（配色定色相）与 <code>data-mode</code>（定明暗）正交切换 CSS 变量实现，即时生效并记忆（localStorage，旧皮肤 id 启动时自动迁移）。桌面端聊天气泡跟随主题；曜石金（信号台）在浏览器/移动端也使用深色气泡，其他皮肤仍白底黑字：</p>
 <table>
 <tr><th>配色</th><th>主色气质</th><th>文字三级色</th></tr>
-<tr><td>信号台（默认）</td><td>石墨黑 + 琥珀 #f2b441</td><td>暖米灰（工程网格/等宽读数）</td></tr>
+<tr><td>曜石金（默认，内部 id signal）</td><td>石墨黑 + 琥珀 #f2b441</td><td>暖米灰（工程网格/等宽读数）</td></tr>
 <tr><td>深空蓝</td><td>蓝 #4f8af7</td><td>蓝灰系（与主色同色相）</td></tr>
 <tr><td>森林薄荷</td><td>薄荷绿 #3ecfa3</td><td>冷绿灰</td></tr>
 <tr><td>暗夜紫</td><td>紫 #a78bfa</td><td>紫灰</td></tr>
@@ -369,14 +374,14 @@ pre code{background:none;color:inherit;padding:0}
 <h2><span class="no">12</span>非功能需求</h2>
 <table>
 <tr><th>维度</th><th>指标 / 要求</th><th>现状</th></tr>
-<tr><td>体积</td><td>安装包 4–12 MB</td><td>dmg ≈4.1–4.3MB ✅</td></tr>
+<tr><td>体积</td><td>轻量发行包（share-v6 + 投屏全功能为默认发布形态）</td><td>release DMG 精简 ≈5.8MB / 全功能 ≈11MB ✅（2026-12-16 实测；阈值门禁 check-size.sh 分项设限）</td></tr>
 <tr><td>传输性能</td><td>流式分块（1MB），不整载入内存；大文件下载（浏览器）可显示进度</td><td>✅</td></tr>
 <tr><td>反馈完备</td><td>所有用户动作有可见结果（toast / 状态变化 / 日志）</td><td>✅</td></tr>
 <tr><td>容错</td><td>端口冲突自动顺延；上传中断清理；磁盘不足拒绝；窗口就绪竞态自动重试</td><td>✅</td></tr>
 <tr><td>浏览器兼容</td><td>面向现代内核（约 2020 年起：Chrome/Edge 90+、Safari 14+、Firefox 88+ 及等价国产套壳；构建产物为 es2021）。更旧内核在加载模块<b>之前</b>由外置双文件做语法探测（<code>public/modern.js</code> 含 <code>?.</code> 语法、古董内核整文件跳过；<code>public/gate.js</code> 纯 ES5 检查标记——不能用 <code>new Function</code> 探针，生产 CSP 无 unsafe-eval 时它抛 EvalError 会误伤现代内核），显示「浏览器内核过旧」升级提示页，<b>不整页空白</b></td><td><span class="tag t-ok">已实现</span></td></tr>
 <tr><td>状态新鲜度</td><td>状态/IP 2.5s 刷新（失联判定 = 连续 2 次失败 ≈ 5s）；日志 2s；聊天 3s；文件列表 5s 自动同步；以上间隔支持服务端下发调整</td><td>✅</td></tr>
-<tr><td>可维护性</td><td>服务端按功能域拆分为 13 个模块（server.rs 仅保留路由组装与重导出）；前端拆 13 个 composable（依赖注入、模板不变）；CSS 分十个模块；闸值/上限常量收敛 config.rs 单一出处</td><td>✅</td></tr>
-<tr><td>可测试性</td><td>Rust 单测 99 项（含发现报文 18 个纯函数对抗单测）、前端单测 40 项；三轮脚本化自测（桌面浏览器/手机+iPad 视口/API 边界）、八档视口 UX、端上交互深审</td><td>✅</td></tr>
+<tr><td>可维护性</td><td>服务端按功能域拆分：server/ 15 个功能域模块 + share/（桌面共享 31 文件）+ phone_mirror/（投屏 15 文件）；前端 src/composables + src/app 双层 hooks、ws-bus 事件总线、弹层注册表；CSS 十二模块；闸值/上限常量收敛 config.rs 单一出处</td><td>✅</td></tr>
+<tr><td>可测试性</td><td>Rust 单测精简组合 242 项 / 全功能（dist-full）251 项（各 7 忽略，串行）、前端单测 127 项；契约防漂移测试（contracts-sync 字段级 + ws-events-contract WS 事件双向比对）；三轮脚本化自测、四档视口带数据截图、端上交互深审</td><td>✅</td></tr>
 <tr><td>可观测性</td><td>日志 warn/普通双 FIFO + 丢弃计数，普通日志洪水挤不掉安全事件；并发闸水位巡检；崩溃恢复自检；429 附 <code>Retry-After</code></td><td>✅</td></tr>
 <tr><td>传输编码</td><td>文本类响应按 <code>Accept-Encoding</code> 走 gzip；文件下载与内联预览不压缩（流式体压缩会破坏客户端下载）</td><td>✅</td></tr>
 </table>
@@ -386,7 +391,7 @@ pre code{background:none;color:inherit;padding:0}
 <section id="s13">
 <h2><span class="no">13</span>安全模型与边界</h2>
 <div class="callout c-warn"><b>信任模型</b>
-<b>可信局域网</b>使用。文件与聊天接口默认无鉴权（零配置取舍），可在 CC设置开启 6 位访问令牌；控制台接口（启停/日志/清空）始终仅限本机回环或应用内命令。不要把端口暴露到公网。</div>
+<b>可信局域网</b>使用。文件与聊天接口默认无鉴权（零配置取舍），可在 CC设置开启 6 位访问令牌；控制台接口（启停/日志/清空）始终仅限本机回环或应用内命令。不要把端口暴露到公网。<b>桌面共享</b>另有一层独立信任链：设备身份 ed25519 签名 + 连接码验证（连接码等同凭据，验证通过即获该会话最高控制权）、ticket 一次性(10min)→claim→resume cookie(5min 滑动)→WS hello、控制租约 30s 需心跳续期，输入注入只在租约有效期内生效。</div>
 <h3>13.1 内置防护</h3>
 <ul>
 <li><b>路径穿越双重防护</b>：URL 解码 → 相对路径逐段校验（拒绝空/./../首尾空格/非法字符，支持子目录）→ 与共享目录拼接后 canonicalize 校验前缀越界；上传建目录前对最近存在的祖先做越界预检（防符号链接把目录建到界外）；</li>
@@ -400,6 +405,8 @@ pre code{background:none;color:inherit;padding:0}
 <li><b>XSS 防护</b>：聊天消息先转义再链接化；</li>
 <li><b>资源上限</b>：聊天 200 条（总字符 200 万）/ 昵称 20 字 / 单条消息 200000 字 / 日志 2000 条；</li>
 <li><b>删除确认</b>：所有删除必须经确认框。</li>
+<li><b>诊断导出/导入路径黑名单</b>：导出/保存与悬浮球导入目标按 canonical 与原始路径双匹配，拒绝 shell 启动文件、编辑器/终端登录即执行配置、PowerShell 目录、.ssh/.gnupg、Keychains、LaunchAgents、/etc/profile.d/、常见凭据/工具配置（.gitconfig/.curlrc/.netrc/.npmrc/.cargo/config、.docker 等）与应用自身配置目录前缀（含 debug 构建的 <code>com.ccflash.app.debug</code>，无尾斜杠子串匹配）——webview XSS 任意文件写的最后防线；</li>
+<li><b>共享/投屏面</b>：scrcpy server 落盘 0600 + 原子发布；AirPlay PIN 四位数字校验；viewer 页单内联脚本（CSP unsafe-inline 为单文件伺服所必需，已知取舍）；</li>
 </ul>
 </section>
 
@@ -420,6 +427,7 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td>托盘唤窗 / 单实例</td><td>✅ 左键托盘 / 程序坞 / 重复启动唤窗</td><td>—</td><td>—</td></tr>
 <tr><td>地址展示</td><td>顶栏 + 服务卡</td><td>顶部大卡</td><td>顶部卡两行式</td></tr>
 </table>
+<p><b>手机 App（Android 7.0+）</b>：能力同「手机浏览器」列并额外包含——「发送 / 设备 / 文件 / 设置」四页信号台导航、本机服务启停与端口顺延、Wi-Fi/CPU 锁 + 忽略电池优化熄屏保活（最近任务划掉即停止保活并释放锁）、本机访问令牌大号展示与开关、系统浏览器接管下载/预览/外链、独立本机节点（始终开放局域网并自动生成本机令牌）。</p>
 </section>
 
 <!-- ================= 15 ================= -->
@@ -512,7 +520,7 @@ pre code{background:none;color:inherit;padding:0}
 <li><b>其他</b>：Range 支持 <code>bytes=-N</code> 后缀区间；普通用户 <code>*.ccpart</code> 文件不再被列表隐藏/静默删除，只有能对上会话 meta 指纹的旧断点才清理；iOS 原生仍未交付，iOS 使用 Safari 网页版。</li>
 </ul>
 
-<h3>A.7 2026-11-23 全功能自测与全端体验校准</h3>
+<h2><span class="no">A.7</span>2026-11-23 全功能自测与全端体验校准</h2>
 <table>
 <tr><th>项</th><th>结果/口径</th></tr>
 <tr><td>自测范围</td><td>macOS 真实服务 + 桌面/手机浏览器 + Tauri WebView：上传/重名/空文件/缺大小/路径穿越/保留名、HEAD/Range、分享票据、媒体会话、聊天/引用/删除、剪贴板、设备、删除、停服、WS、分页/排序、主题、选择模式；<code>cargo test</code> 24/24。</td></tr>
@@ -523,7 +531,7 @@ pre code{background:none;color:inherit;padding:0}
 <tr><td>未实机</td><td>Windows 别名与安装包、Android APK（缺 NDK/JDK17）、iOS 原生壳、双机跨设备直发/真实 PIN 远程配对；相关路径按代码与单测/模拟壳层验证，发布前补真机回归。</td></tr>
 </table>
 </section>
-<h2>A.8 2026-11-23 实时状态与全端体验校准</h2>
+<h2><span class="no">A.8</span>2026-11-23 实时状态与全端体验校准</h2>
 <ul>
 <li><b>设备在线态</b>：服务端权威 <code>online</code>（12s 宽限、30s TTL），WebSocket <code>devices:presence</code> 实时同步；不再用客户端时钟/3s HTTP 轮询猜状态。</li>
 <li><b>发现可靠性</b>：已知设备 3s 单播 announce、5s 单播 probe；/24 扫描只在用户明确点击扫描时触发；每条有效宣告触发 presence，1 秒合并、尾包必达；另有 3 秒全量兜底。</li>

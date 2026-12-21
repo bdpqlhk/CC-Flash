@@ -58,6 +58,12 @@ typography:
     fontWeight: 800
     lineHeight: 1
     letterSpacing: "-0.04em"
+  remote-code:
+    fontFamily: "SFMono-Regular, SF Mono, Menlo, Consolas, monospace"
+    fontSize: "12px"
+    fontWeight: 400
+    lineHeight: 1.7
+    letterSpacing: "0em"
 rounded:
   none: "0px"
   ring: "50%"
@@ -289,10 +295,11 @@ Each FAQ row is a hairline-separated native `details` element. The summary uses 
 - **Don't** continue feed rotation, packet motion, or smooth scrolling when reduced motion is requested.
 - **Don't** use page numbers as serial decoration unless they also identify a real section anchor.
 
-## Companion Surface: Desktop Sharing UI Design Draft v4
+## Companion Surface: Desktop Sharing UI Design Draft v5
 
 This section documents a separate design artifact, not a restyle of the public website:
-`docs/design/CC-Flash-桌面共享UI设计稿-v4.html`.
+`docs/design/CC-Flash-桌面共享UI设计稿-v5.html`.
+The v4 artifact remains as the previous visual reference.
 The public site keeps the `broadcast-programming-teletext-service` world. The desktop-sharing
 design draft uses a consumer remote-workspace world so a first-time user can understand
 screens, approvals, and local stop controls without decoding terminal chrome.
@@ -330,15 +337,17 @@ screens, approvals, and local stop controls without decoding terminal chrome.
   11px minimum status labels, visible 3px blue focus ring.
 - **Product proof:** laptop frame with a light application UI and an overlapping phone frame;
   all interface content is drawn from CC Flash product facts, never another product’s assets.
-- **State stickers:** short labels only (“低延迟”, “1080p”, “安全”), used as nearby context,
+- **State stickers:** short labels only (“最新帧”, “LAN 直连”, “可停止”), used as nearby context,
   never as an eyebrow stacked directly above the headline.
 
 ### State And Safety Contracts
 
-- Host states: idle, waiting for approval, view-only, control granted, input active,
-  suspended, reconnecting, ended.
-- Viewer states must use the same Session Core conclusion as the host.
-- Viewing and control are separately authorized. Trust only removes pairing friction.
+- Host states: idle, preparing, waiting for approval, negotiating, view-only,
+  control requested, control granted, input active, suspended, reconnecting, ended.
+- Viewer states must use the same ShareSupervisor conclusion as the host.
+- Claim ticket handles first entry; HttpOnly resume Cookie handles short reconnect only.
+- Viewing and control are separately authorized. Browser v5.0 does not claim a persistent
+  trusted-device identity.
 - Lock screen, network change, revoke, pause, and disconnect release input before showing
   recovery. Local pause and end controls remain visible throughout a session.
 - The interface never presents the absence of a permission as a successful control state.

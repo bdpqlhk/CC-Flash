@@ -42,8 +42,10 @@ pub(crate) fn shared_clip() -> &'static Mutex<SharedClip> {
 
 /// 剪贴板落盘串行化(与聊天历史同思路): 锁内只序列化, 慢 IO 走阻塞线程;
 /// 序号保证迟到的旧快照不会覆盖新内容。
-pub(crate) static CLIP_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub(crate) static CLIP_SAVED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static CLIP_SAVE_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static CLIP_SAVED_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn clip_save_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
@@ -84,7 +86,8 @@ pub fn flush_persistents() {
     if let Some(path) = chat_history_file() {
         let snapshot = {
             let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
-            chat_history_json(&q.iter().cloned().collect::<Vec<_>>()).map(|json| (chat_save_seq(), json))
+            chat_history_json(&q.iter().cloned().collect::<Vec<_>>())
+                .map(|json| (chat_save_seq(), json))
         };
         if let Some((seq, json)) = snapshot {
             persist_chat_snapshot(&path, seq, &json);
@@ -185,13 +188,16 @@ pub(crate) async fn clipboard_get() -> Response {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    ([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
-        "text": c.text,
-        "updatedAt": c.updated_at,
-        "from": c.from,
-        "maxChars": CLIP_MAX_CHARS,
-    })))
-    .into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "text": c.text,
+            "updatedAt": c.updated_at,
+            "from": c.from,
+            "maxChars": CLIP_MAX_CHARS,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -263,7 +269,8 @@ pub(crate) async fn clipboard_post(
         peer
     ));
     broadcast_event("clipboard:changed");
-    Json(serde_json::json!({ "ok": true, "updatedAt": updated, "truncated": truncated })).into_response()
+    Json(serde_json::json!({ "ok": true, "updatedAt": updated, "truncated": truncated }))
+        .into_response()
 }
 
 pub(crate) async fn clipboard_delete(
@@ -294,5 +301,3 @@ pub(crate) async fn clipboard_delete(
     broadcast_event("clipboard:changed");
     Json(serde_json::json!({ "ok": true })).into_response()
 }
-
-

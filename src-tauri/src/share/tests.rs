@@ -1,0 +1,707 @@
+use super::model::{MediaQuality, PermissionMode, ShareSource, ShareState, WorkerCapabilityState};
+use super::supervisor::{ApproveDecision, ControlAction, ShareAppearance, ShareSupervisor};
+use super::worker_protocol::{
+    parse_worker_command, parse_worker_event, WorkerCommand, WorkerEvent,
+};
+use axum::body::{to_bytes, Body};
+use axum::http::{header, Request, StatusCode};
+use std::path::PathBuf;
+use tower::ServiceExt;
+
+fn create_control_requestable() -> (ShareSupervisor, String, String) {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create(
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("主屏幕".into()),
+        )
+        .expect("create");
+    let claimed = supervisor
+        .claim(
+            &created.ticket,
+            "Chrome 浏览器",
+            "Mozilla/5.0 Chrome/120 Macintosh",
+            "192.168.1.30",
+        )
+        .expect("claim");
+    (
+        supervisor,
+        claimed.snapshot.session_id,
+        claimed.resume_token,
+    )
+}
+
+#[test]
+fn created_session_snapshot_carries_host_appearance() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_with_target_and_theme(
+            ShareSource::Screen,
+            PermissionMode::ViewOnly,
+            Some("主屏幕".into()),
+            None,
+            MediaQuality::saver(),
+            ShareAppearance {
+                ui_theme: Some("mint".into()),
+                ui_mode: Some("light".into()),
+            },
+        )
+        .expect("create themed session");
+    assert_eq!(created.snapshot.ui_theme.as_deref(), Some("mint"));
+    assert_eq!(created.snapshot.ui_mode.as_deref(), Some("light"));
+    let _ = supervisor.control(&created.snapshot.session_id, ControlAction::End);
+}
+
+fn mark_input_ready(supervisor: &ShareSupervisor, session_id: &str) {
+    assert!(supervisor.worker_heartbeat(session_id, 1, "prepared"));
+    assert!(supervisor.worker_first_frame(session_id, "1920x1080:1", 20, 1920, 1080));
+    assert!(supervisor.worker_capabilities(
+        session_id,
+        WorkerCapabilityState {
+            capture: true,
+            encode: true,
+            webrtc: true,
+            input: true,
+            platform: "test".into(),
+            reason: "test worker ready".into(),
+            screen_permission: "granted".into(),
+            input_permission: "granted".into(),
+        },
+    ));
+}
+
+#[test]
+fn ticket_can_only_be_claimed_once() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create(ShareSource::Screen, PermissionMode::ViewOnly, None)
+        .expect("create");
+    supervisor
+        .claim(&created.ticket, "浏览器", "Chrome", "192.168.1.2")
+        .expect("first claim");
+    let second = supervisor.claim(&created.ticket, "攻击者", "Chrome", "192.168.1.3");
+    assert_eq!(
+        second.expect_err("ticket must be consumed").code,
+        "ticket-consumed"
+    );
+}
+
+#[test]
+fn resume_only_authenticates_and_never_elevates_permission() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let before = supervisor.status().expect("session");
+    assert_eq!(before.state, ShareState::WaitingApproval);
+    let auth = supervisor
+        .authenticate(&session_id, &resume)
+        .expect("resume auth");
+    assert_eq!(auth.snapshot.state, ShareState::WaitingApproval);
+    assert!(!auth.snapshot.capabilities.request_control);
+    let after = supervisor.status().expect("session");
+    assert_eq!(after.state, ShareState::WaitingApproval);
+    assert_eq!(after.epoch, before.epoch);
+}
+
+#[test]
+fn control_is_disabled_until_view_and_control_are_approved_twice() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let refused = supervisor
+        .request_control(&session_id, &auth.viewer_id, waiting.revision)
+        .expect_err("view approval missing");
+    assert_eq!(refused.code, "control-state-invalid");
+
+    let view_request = waiting.request_id.expect("view request");
+    let view_only = supervisor
+        .approve(&session_id, &view_request, ApproveDecision::AllowView)
+        .expect("allow view");
+    assert_eq!(view_only.state, ShareState::ViewOnly);
+    assert!(view_only.capabilities.request_control);
+
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request control");
+    assert_eq!(requested.state, ShareState::ControlRequested);
+    let control_request = requested.request_id.expect("control request");
+    let granted = supervisor
+        .approve(&session_id, &control_request, ApproveDecision::AllowControl)
+        .expect("allow control");
+    assert_eq!(granted.state, ShareState::ControlGranted);
+    assert!(granted.epoch > requested.epoch);
+    let released = supervisor
+        .release_control(&session_id, &auth.viewer_id)
+        .expect("release control");
+    assert_eq!(released.state, ShareState::ViewOnly);
+    assert!(!released.capabilities.input);
+    assert!(released.epoch > granted.epoch);
+}
+
+#[test]
+fn control_share_grants_control_after_single_view_approval() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_with_target(
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("主屏幕".into()),
+            None,
+            MediaQuality::saver(),
+        )
+        .expect("create");
+    let claimed = supervisor
+        .claim(
+            &created.ticket,
+            "Chrome 浏览器",
+            "Mozilla/5.0 Chrome/120 Macintosh",
+            "192.168.1.30",
+        )
+        .expect("claim");
+    let request_id = claimed.snapshot.request_id.expect("view request");
+    let granted = supervisor
+        .approve(
+            &claimed.snapshot.session_id,
+            &request_id,
+            ApproveDecision::AllowView,
+        )
+        .expect("allow view and control");
+    assert_eq!(granted.state, ShareState::ControlGranted);
+    assert!(granted.capabilities.view);
+    assert!(!granted.capabilities.input);
+}
+
+#[test]
+fn trusted_connection_auto_approves_view_and_control_on_claim() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_trusted_with_target(
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("可信设备连接".into()),
+            None,
+            MediaQuality::saver(),
+        )
+        .expect("create trusted");
+    let claimed = supervisor
+        .claim(&created.ticket, "可信控制端", "macos", "100.64.1.20")
+        .expect("claim trusted");
+    assert_eq!(claimed.snapshot.state, ShareState::ControlGranted);
+    assert!(claimed.snapshot.trusted_auto_control);
+    assert!(claimed.snapshot.capabilities.view);
+    assert_eq!(claimed.snapshot.request_id, None);
+}
+
+#[test]
+fn trusted_resume_keeps_control_lease_epoch_consistent() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_trusted_with_target(
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("连接码控制".into()),
+            None,
+            MediaQuality::hd(),
+        )
+        .expect("create trusted");
+    let claimed = supervisor
+        .claim(&created.ticket, "可信控制端", "macos", "100.64.1.20")
+        .expect("claim trusted");
+    let session_id = claimed.snapshot.session_id.clone();
+    let viewer_id = claimed.snapshot.viewer.as_ref().expect("viewer").id.clone();
+    mark_input_ready(&supervisor, &session_id);
+
+    let paused = supervisor
+        .control(&session_id, ControlAction::Pause)
+        .expect("pause");
+    assert_eq!(paused.state, ShareState::Suspended);
+    let resumed = supervisor
+        .control(&session_id, ControlAction::Resume)
+        .expect("resume");
+    assert_eq!(resumed.state, ShareState::ControlGranted);
+    assert_eq!(
+        supervisor
+            .start_input(&session_id, &viewer_id, resumed.epoch)
+            .expect("resumed lease must accept input")
+            .state,
+        ShareState::InputActive
+    );
+}
+
+#[test]
+fn hd_quality_is_exposed_and_degrades_under_encoder_pressure() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_with_target(
+            ShareSource::Screen,
+            PermissionMode::ViewOnly,
+            Some("主屏幕".into()),
+            None,
+            MediaQuality::hd(),
+        )
+        .expect("create hd");
+    let claimed = supervisor
+        .claim(
+            &created.ticket,
+            "Chrome 浏览器",
+            "Mozilla/5.0 Chrome/120 Macintosh",
+            "192.168.1.30",
+        )
+        .expect("claim");
+    assert_eq!(claimed.snapshot.metrics.target_width, 2560);
+    assert_eq!(claimed.snapshot.metrics.target_height, 1440);
+    assert_eq!(claimed.snapshot.metrics.target_fps, 60);
+    assert_eq!(claimed.snapshot.metrics.target_bitrate_bps, 16_000_000);
+
+    for _ in 0..2 {
+        assert_eq!(
+            supervisor.worker_encode_stats(
+                &claimed.snapshot.session_id,
+                30,
+                1_000_000,
+                1,
+                1920,
+                1080,
+                31_000,
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        supervisor.worker_encode_stats(
+            &claimed.snapshot.session_id,
+            30,
+            1_000_000,
+            1,
+            1920,
+            1080,
+            31_000,
+        ),
+        Some(MediaQuality::fluid())
+    );
+    let status = supervisor.status().expect("session");
+    assert_eq!(status.metrics.target_fps, 60);
+    assert_eq!(status.metrics.target_bitrate_bps, 8_000_000);
+}
+
+#[test]
+fn weak_network_degrades_quality_after_three_samples() {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_with_target(
+            ShareSource::Screen,
+            PermissionMode::ViewOnly,
+            Some("主屏幕".into()),
+            None,
+            MediaQuality::hd(),
+        )
+        .expect("create hd");
+    let claimed = supervisor
+        .claim(
+            &created.ticket,
+            "Chrome 浏览器",
+            "Mozilla/5.0 Chrome/120 Macintosh",
+            "192.168.1.30",
+        )
+        .expect("claim");
+    let auth = supervisor
+        .authenticate(&claimed.snapshot.session_id, &claimed.resume_token)
+        .expect("auth");
+    for _ in 0..2 {
+        assert_eq!(
+            supervisor.viewer_telemetry(
+                &claimed.snapshot.session_id,
+                &auth.viewer_id,
+                100,
+                10,
+                400,
+                600,
+                1_000_000,
+            ),
+            None
+        );
+    }
+    assert!(supervisor
+        .viewer_telemetry(
+            &claimed.snapshot.session_id,
+            &auth.viewer_id,
+            100,
+            10,
+            400,
+            600,
+            1_000_000,
+        )
+        .is_some());
+    assert_eq!(supervisor.status().expect("session").metrics.target_fps, 60);
+    assert_eq!(
+        supervisor
+            .status()
+            .expect("session")
+            .metrics
+            .target_bitrate_bps,
+        8_000_000
+    );
+}
+
+#[test]
+fn webrtc_offer_requires_approval_and_disconnect_fails_closed() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let mut realtime = supervisor.subscribe_realtime();
+    let sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\n";
+    assert!(!supervisor.worker_webrtc_offer(&session_id, sdp));
+
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    assert!(supervisor.media_signal_allowed(&session_id));
+    assert!(supervisor.worker_webrtc_offer(&session_id, sdp));
+    let payload: serde_json::Value =
+        serde_json::from_str(&realtime.try_recv().expect("offer")).expect("json");
+    assert_eq!(payload["type"], "webrtc-offer");
+    assert_eq!(payload["sessionId"], session_id);
+    assert_eq!(
+        supervisor.status().expect("session").safety_code.as_deref(),
+        Some("6677-8899")
+    );
+    assert!(supervisor.current_webrtc_offer(&session_id).is_some());
+
+    mark_input_ready(&supervisor, &session_id);
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    let _ = supervisor.viewer_telemetry(&session_id, &auth.viewer_id, 90, 2, 18, 42, 2_400_000);
+    let connected = supervisor.status().expect("session");
+    assert!(connected.capabilities.media);
+    assert_eq!(connected.metrics.target_bitrate_bps, 2_500_000);
+    assert_eq!(connected.metrics.target_fps, 15);
+    assert_eq!(connected.metrics.viewer_rtt_ms, 42);
+    assert!(supervisor.worker_webrtc_disconnected(&session_id, "peer-connection-state"));
+    let failed = supervisor.status().expect("session");
+    assert_eq!(failed.state, ShareState::Reconnecting);
+    assert!(!failed.capabilities.media);
+    assert_eq!(
+        failed.paused_reason.as_deref(),
+        Some("peer-connection-state")
+    );
+    assert!(supervisor.current_webrtc_offer(&session_id).is_none());
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    assert_eq!(
+        supervisor.status().expect("session").state,
+        ShareState::ViewOnly
+    );
+}
+
+#[test]
+fn source_revision_change_releases_active_control() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let view_only = supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request");
+    let granted = supervisor
+        .approve(
+            &session_id,
+            requested.request_id.as_deref().expect("control request"),
+            ApproveDecision::AllowControl,
+        )
+        .expect("grant");
+    mark_input_ready(&supervisor, &session_id);
+    let active = supervisor
+        .start_input(&session_id, &auth.viewer_id, granted.epoch)
+        .expect("input");
+    assert_eq!(active.state, ShareState::InputActive);
+    assert!(supervisor.worker_first_frame(&session_id, "1280x720:2", 30, 1280, 720));
+    let changed = supervisor.status().expect("session");
+    assert_eq!(changed.state, ShareState::ViewOnly);
+    assert!(!changed.capabilities.input);
+    assert_eq!(changed.paused_reason.as_deref(), Some("source-changed"));
+}
+
+#[test]
+fn input_stays_off_without_worker_heartbeat() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let view_only = supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request");
+    let granted = supervisor
+        .approve(
+            &session_id,
+            requested.request_id.as_deref().expect("control request"),
+            ApproveDecision::AllowControl,
+        )
+        .expect("grant");
+    let error = supervisor
+        .start_input(&session_id, &auth.viewer_id, granted.epoch)
+        .expect_err("worker missing");
+    assert_eq!(error.code, "worker-unavailable");
+    assert_eq!(
+        supervisor.status().expect("session").state,
+        ShareState::ControlGranted
+    );
+}
+
+#[test]
+fn heartbeat_alone_cannot_enable_input_without_capability() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let view_only = supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request");
+    let granted = supervisor
+        .approve(
+            &session_id,
+            requested.request_id.as_deref().expect("control request"),
+            ApproveDecision::AllowControl,
+        )
+        .expect("grant");
+    assert!(supervisor.worker_heartbeat(&session_id, 1, "prepared"));
+    assert!(supervisor.worker_capabilities(
+        &session_id,
+        WorkerCapabilityState {
+            capture: true,
+            encode: true,
+            webrtc: true,
+            input: false,
+            platform: "test".into(),
+            reason: "input unavailable".into(),
+            screen_permission: "granted".into(),
+            input_permission: "denied".into(),
+        },
+    ));
+    let error = supervisor
+        .start_input(&session_id, &auth.viewer_id, granted.epoch)
+        .expect_err("input capability missing");
+    assert_eq!(error.code, "worker-unavailable");
+}
+
+#[test]
+fn pause_releases_control_and_resume_never_restores_it() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let view_only = supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request");
+    let granted = supervisor
+        .approve(
+            &session_id,
+            requested.request_id.as_deref().expect("control request"),
+            ApproveDecision::AllowControl,
+        )
+        .expect("grant");
+    mark_input_ready(&supervisor, &session_id);
+    let active = supervisor
+        .start_input(&session_id, &auth.viewer_id, granted.epoch)
+        .expect("input");
+    assert_eq!(active.state, ShareState::InputActive);
+
+    let paused = supervisor
+        .control(&session_id, ControlAction::Pause)
+        .expect("pause");
+    assert_eq!(paused.state, ShareState::Suspended);
+    assert!(!paused.capabilities.input);
+    let resumed = supervisor
+        .control(&session_id, ControlAction::Resume)
+        .expect("resume");
+    assert_eq!(resumed.state, ShareState::ViewOnly);
+    assert!(!resumed.capabilities.input);
+    assert!(resumed.epoch > paused.epoch);
+}
+
+#[test]
+fn viewer_disconnect_releases_control_before_resume() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let waiting = auth.snapshot;
+    let view_only = supervisor
+        .approve(
+            &session_id,
+            waiting.request_id.as_deref().expect("view request"),
+            ApproveDecision::AllowView,
+        )
+        .expect("view");
+    let requested = supervisor
+        .request_control(&session_id, &auth.viewer_id, view_only.revision)
+        .expect("request");
+    let granted = supervisor
+        .approve(
+            &session_id,
+            requested.request_id.as_deref().expect("control request"),
+            ApproveDecision::AllowControl,
+        )
+        .expect("grant");
+    mark_input_ready(&supervisor, &session_id);
+    supervisor
+        .start_input(&session_id, &auth.viewer_id, granted.epoch)
+        .expect("input");
+
+    assert!(supervisor.viewer_disconnected(&session_id, &auth.viewer_id, auth.connection_seq));
+    let resumed = supervisor
+        .authenticate(&session_id, &resume)
+        .expect("resume");
+    assert_eq!(resumed.snapshot.state, ShareState::ViewOnly);
+    assert!(!resumed.snapshot.capabilities.input);
+    assert!(resumed.snapshot.epoch > granted.epoch);
+}
+
+#[test]
+fn end_destroys_ticket_and_resume_material() {
+    let (supervisor, session_id, resume) = create_control_requestable();
+    supervisor.authenticate(&session_id, &resume).expect("auth");
+    let ended = supervisor
+        .control(&session_id, ControlAction::End)
+        .expect("end");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert!(ended.safety_code.is_none());
+    assert!(supervisor.authenticate(&session_id, &resume).is_err());
+}
+
+#[test]
+fn worker_protocol_rejects_wrong_version_oversize_and_legacy_media_control() {
+    let line = br#"{"v":4,"type":"heartbeat","sessionId":"sh_test","seq":1,"state":"streaming"}"#;
+    assert_eq!(parse_worker_event(line).unwrap_err(), "version-mismatch");
+    let valid = br#"{"v":5,"type":"heartbeat","sessionId":"sh_test","seq":1,"state":"streaming"}"#;
+    assert!(matches!(
+        parse_worker_event(valid).expect("valid heartbeat"),
+        WorkerEvent::Heartbeat { .. }
+    ));
+    let large = vec![b'x'; 64 * 1024 + 1];
+    assert_eq!(parse_worker_event(&large).unwrap_err(), "too-large");
+    let command =
+        br#"{"v":5,"type":"start-capture","sessionId":"sh_test","source":"screen","sourceLabel":"test"}"#;
+    assert!(matches!(
+        parse_worker_command(command).expect("valid command"),
+        WorkerCommand::StartCapture { .. }
+    ));
+    let feedback = br#"{"v":5,"type":"network-feedback","sessionId":"sh_test","queueMs":18,"rttMs":42,"bitrateBps":2400000,"framesDecoded":90,"framesDropped":2}"#;
+    assert_eq!(parse_worker_command(feedback).unwrap_err(), "invalid-json");
+    let quality = br#"{"v":5,"type":"media-quality","sessionId":"sh_test","quality":"reduced","bitrateBps":2000000,"fps":12,"width":1280,"height":720,"keyframeRequests":3}"#;
+    assert_eq!(parse_worker_event(quality).unwrap_err(), "invalid-json");
+}
+
+#[tokio::test]
+async fn api_only_exposes_viewer_entrypoints() {
+    let app = super::api::router().with_state(PathBuf::new());
+    let host_action = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/share/approve")
+                .extension(axum::extract::ConnectInfo(
+                    "127.0.0.1:43100".parse::<std::net::SocketAddr>().unwrap(),
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(host_action.status(), StatusCode::NOT_FOUND);
+
+    let page = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/share")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(page.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+}
+
+#[tokio::test]
+async fn claim_consumes_ticket_and_sets_http_only_cookie() {
+    let supervisor = super::supervisor::supervisor();
+    if let Some(existing) = supervisor.status() {
+        let _ = supervisor.control(&existing.session_id, ControlAction::End);
+    }
+    let created = supervisor
+        .create(ShareSource::Screen, PermissionMode::ViewOnly, None)
+        .expect("create global");
+    let app = super::api::router().with_state(PathBuf::new());
+    let body = serde_json::json!({ "ticket": created.ticket }).to_string();
+    let request = || {
+        Request::builder()
+            .method("POST")
+            .uri("/api/share/v5/claim")
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(axum::extract::ConnectInfo(
+                "192.168.1.44:43101"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap(),
+            ))
+            .body(Body::from(body.clone()))
+            .unwrap()
+    };
+    let first = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let cookie = first
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Strict"));
+
+    let second = app.oneshot(request()).await.unwrap();
+    assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(second.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["code"], "ticket-consumed");
+}
+
+#[test]
+fn local_emergency_stop_ends_global_session_without_worker_ack() {
+    let supervisor = super::supervisor::supervisor();
+    if let Some(existing) = supervisor.status() {
+        let _ = supervisor.control(&existing.session_id, ControlAction::End);
+    }
+    let created = supervisor
+        .create(ShareSource::Screen, PermissionMode::ViewOnly, None)
+        .expect("create global");
+    assert!(!created.snapshot.session_id.is_empty());
+    assert!(super::emergency_stop_from_local());
+    let ended = supervisor
+        .status()
+        .expect("ended session remains inspectable");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(ended.ended_reason.as_deref(), Some("host-ended"));
+}

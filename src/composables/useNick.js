@@ -2,9 +2,10 @@
 // 依赖经参数注入(cfg/nickInput/saveTextPref/clampChars), 不依赖组件作用域。
 
 import { ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { LS, AVATAR_POOL } from "../config.js";
 
-export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) {
+export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick, isDesktop = false }) {
   function avatarFor(nick) {
     const pool = AVATAR_POOL;
     let h = 0;
@@ -76,6 +77,23 @@ export function useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick }) 
   })());
   /* UA-CH 异步补型号: 用户没改过昵称时同步更新输入框与本地缓存, 改过则不动用户设置。 */
   (function refineAutoNick() {
+    // 桌面壳(Mac/Win): 默认昵称直接用设备名称(hostname, 如 hank-li), 无字母后缀
+    // (2026-12-21 用户要求; 移动壳走 CCDevice 原生名, 浏览器走 UA 逻辑不变)
+    if (isDesktop) {
+      void (async () => {
+        try {
+          const name = clampChars(String(await invoke("device_name")).trim(), 20);
+          if (!name) return;
+          autoNick.value = name;
+          // nickInput 初始化时已被旧 autoNick("Mac-G"式)填充: 仅空或未改过自动昵称时才替换,
+          // 不动用户手改的昵称(与 UA-CH apply 同语义)
+          if (!nickInput.value.trim() || nickInput.value === autoNick.value) nickInput.value = name;
+          try { localStorage.setItem(LS.nickAuto, name); } catch (e) { diagTick("app:catch", e); }
+          saveTextPref("auto-nick", name);
+        } catch (e) { diagTick("app:catch", e); }
+      })();
+      return;
+    }
     const apply = (model) => {
       const m = cleanDeviceModel(model);
       if (!m) return;

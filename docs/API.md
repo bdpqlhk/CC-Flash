@@ -32,6 +32,11 @@
 | DELETE | `/api/clipboard` | 清空共享剪贴板 | — |
 | POST | `/api/share-ticket` | 生成一次性分享链接 | `{name}`；10 分钟、绑定大小/ETag、下载即焚 |
 | POST | `/api/media-session` | 预览媒体短时令牌 | 绑定来源；缩略图/预览 |
+| GET | `/api/voice/status` | 语音输入配置状态（`configured`） | 本地凭证（`XFYUN_*` 或 `~/.ccflash-cloud.json` 等，热读取）或云端代理（`CCFLASH_RELAY_URL`/`CCFLASH_RELAY_HOST_TOKEN`）任一可用即 `true` |
+| GET | `/api/voice/iat` | 语音输入 WebSocket（讯飞实时转写代理） | 16k PCM 二进制直传；未配置回 `not_configured`；并发闸限 2、单来源槽位、64KiB 帧限幅 |
+| GET | `/share` | 桌面共享 viewer 页（`share-desktop` feature 门控） | 单内联脚本页面，随分享/连接码进入 |
+| POST | `/api/share/v5/claim` | 桌面共享会话认领（票据换会话） | ticket 一次性 → claim → resume cookie → WS hello 链 |
+| GET | `/ws/share` | 桌面共享 WebSocket 信令 | 与 `/ws` 分开计数；`PeerSlotKind::Ws` 统一 /64 聚合限流 |
 | POST | `/api/hello` | 设备自我介绍 | `{nickname?}`；局域网发现辅助 |
 | GET | `/api/devices` | 周边设备列表（每条含 `reachable` 回拨结果；响应另带 `discovery` 状态与 `log` 最近 50 条发现日志） | 仅桌面/移动壳发现 |
 | GET | `/api/receiver-check` | 接收端探测 | 发现/直发前检查 |
@@ -84,8 +89,10 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 | `/api/ocr/baidu` | POST | 云端文字识别代理（百度通用文字识别）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px，原始上限 3MB），回 `{"text"}`；未配置凭证回 503；经 PIN/Origin 中间件与 body 闸约束 |
 
 - 凭证只存服务端：统一配置 `~/.ccflash-cloud.json`（0600；`xfyun` 段 app_id/api_key/api_secret、`baidu_ocr` 段 api_key/secret_key）或环境变量 `XFYUN_*` / `BAIDU_OCR_API_KEY`,`BAIDU_OCR_SECRET_KEY`；旧独立凭证文件兼容。
+- **本地凭据优先，云端代理回退**：本机无凭据且设置了 `CCFLASH_RELAY_URL`（基址）+ `CCFLASH_RELAY_HOST_TOKEN`（≥32 字符访问令牌）时，OCR/语音自动转发到自部署云端 Key 代理（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`，Bearer 鉴权）；百度/讯飞 Key 只存云端代理，客户端只持有基址与令牌。`configured` 对本地或云端任一可用即为 `true`。详见 [cloud-proxy/README.md](../cloud-proxy/README.md)。
 - 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭。
 - 客户端协议：文本 `"stop"` = 结束；下行结果为讯飞大模型版原始结果帧（`msg_type:"result"`，文本在 `data.cn.st.rt[].ws[].cw[].w`），末尾 `{"type":"end","reason":"done"}` 表示正常说完。
+- 错误形态（本地直连与云端代理一致）：云端代理握手 `401/403` → `xf_auth`（提示检查访问令牌）、`503` → 未就绪提示、`404` → 提示检查 `CCFLASH_RELAY_URL`；OCR 云端 `401/403` 一律映射为 503/502 返回给前端（不用 401，避免被当作配对失效清码），百度 `error_code` 17/19 仍为 429 配额提示。
 
 ## 6. 限制与约定
 

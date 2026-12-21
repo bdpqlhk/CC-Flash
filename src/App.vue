@@ -1,5 +1,7 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from "vue";
+const RemoteWorkspace = defineAsyncComponent(() => import("./modules/RemoteWorkspace.vue"));
+const PhoneMirror = defineAsyncComponent(() => import("./modules/PhoneMirror.vue"));
 // 二维码库只在需要出码时动态加载: 手机浏览器/聊天首屏不必下载 qrcode 整包,
 // 主 bundle 更小、首屏更快; 真正点二维码/桌面悬浮码时才拉取该 chunk。
 let qrLibPromise = null;
@@ -102,6 +104,8 @@ import { useSeenWatermark } from "./app/useSeenWatermark.js";
 import { useXfyunVoice } from "./app/useXfyunVoice.js";
 import { useChat } from "./app/useChat.js";
 import { useFiles } from "./app/useFiles.js";
+import { useUploads } from "./app/useUploads.js";
+import { usePetWindow } from "./app/usePetWindow.js";
 import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas, decodeFrame } from "./app/qrDecode.js";
 import { defineLayer, createLayerRegistry } from "./app/layers.js";
 // 使用模块化 API 而非 window.__TAURI__ 全局暴露(withGlobalTauri=false)。注意:
@@ -110,8 +114,8 @@ import { defineLayer, createLayerRegistry } from "./app/layers.js";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { availableMonitors, cursorPosition, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
-import { LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
+import { primaryMonitor } from "@tauri-apps/api/window";
+import { PhysicalSize } from "@tauri-apps/api/dpi";
 import { emit, listen } from "@tauri-apps/api/event";
 
 /* ---------- 运行参数: 下面是启动兜底值, 服务端(/api/info、control_status_cmd)下发后以其为准 ---------- */
@@ -158,6 +162,8 @@ const isDesktop = "__TAURI_INTERNALS__" in window;
 // 生产构建 import.meta.env.DEV 为 false, 这段分支会被 tree-shake。
 const _previewQ = (() => { try { return new URLSearchParams(location.search); } catch (e) { return new URLSearchParams(); } })();
 const PREVIEW_MOBILE = import.meta.env.DEV && _previewQ.has("mobilePreview");
+const PREVIEW_REMOTE = import.meta.env.DEV && _previewQ.has("remotePreview");
+const PREVIEW_MIRROR = import.meta.env.DEV && _previewQ.has("mirrorPreview");
 // 真实桌面 OS: isDesktop 在 Android/iOS 的 Tauri WebView 里同样为 true, 但 autostart/托盘
 // 等桌面插件按 #[cfg(desktop)] 未注册 —— 依赖这些插件的 UI 必须用 isRealDesktop 门控
 // iPadOS 13+ 伪装桌面 UA("Macintosh"), 单看 UA 会把 iPad 网页误判为真实桌面:
@@ -294,7 +300,7 @@ async function controlMobile(action) {
     return true;
   } catch (e) {
     if (!serverAddr.value) mobileBootFailed.value = true;
-    showToast(e?.message || String(e), "error");
+    showToast(friendlyInvokeError(e), "error");
     return false;
   } finally {
     mobileControlBusy.value = false;
@@ -305,7 +311,7 @@ const startMobileService = () => controlMobile("start");
 const restartMobileService = () => controlMobile("restart");
 /* 会话级缓存全部重置: 本机服务重启/断线重连后不得把旧会话数据带进新连接 */
 let sessionEpoch = 0;   // 每次会话重置/断线重连自增: 旧请求的迟到响应直接丢弃
-const uploadPinPaused = ref(false);   // 401 后暂停上传队列, 配对成功后恢复
+// uploadPinPaused 归上传域所有(app/useUploads.js), 本处 resetSessionState 复位它
 const dirEpoch = ref(0);              // 共享目录代际: 只作废文件列表在途请求, 不牵连直发 pin
 function resetSessionState() {
   sessionEpoch++;
@@ -313,6 +319,7 @@ function resetSessionState() {
   resetFilesInflight();
   resetChatInflight();
   statusRefreshing = false;
+  statusFail = 0;   // 会话切换不复位会让旧代际失败计数残留(遍A低)
   // 切换电脑地址前中止在途上传并释放 Blob/句柄, 否则旧连接的上传会继续跑、
   // 屏幕常亮/保活也不会释放。必须明确告知用户 —— 静默清空会被误认为"已传完"。
   const abortedUploads = uploads.value.filter(u => u.status === "uploading" || u.status === "waiting").length;
@@ -341,6 +348,7 @@ function resetSessionState() {
   jumpCount.value = 0;
   loadMetaReset();
   clearedTs.value = 0;
+  clearedId.value = 0;
   timelineStart.value = 0;
   // 引用快照来自旧服务端的消息, 切会话后必须作废 —— 否则切换后发送会把
   // 电脑 A 的消息内容带进电脑 B 的聊天记录并广播给 B 的所有设备
@@ -352,6 +360,13 @@ function resetSessionState() {
   saveTextPref("access-pin", "");
 }
 function tauriInvoke(cmd, args) { return invoke(cmd, args || {}); }
+/* 已知 IPC 技术错误码 → 中文文案(直接透出英文码像软件坏了); 未知错误原样透出。
+   前缀由调用方拼(如 "启动服务异常: "), 这里只负责码值翻译。 */
+const IPC_ERROR_HINTS = { IPC_TIMEOUT: "连接超时，请检查服务状态" };
+function friendlyInvokeError(e) {
+  const code = e?.message || String(e || "");
+  return IPC_ERROR_HINTS[code] || code;
+}
 /* 带超时的 IPC: control_status_cmd 内部会 statvfs 共享目录，休眠外接盘/SMB
    挂死时 invoke 永不返回，refreshStatus 的 statusRefreshing 会永久卡住
    (之后每 2.5s 轮询都首行 return)。所有"状态类"invoke 统一走这里。 */
@@ -507,6 +522,8 @@ async function submitPin() {
       pumpUploadQueue();
       refreshStatus(); loadFiles(); loadChat(); connectWs();
     } else if (r.status === 429) showToast("尝试过于频繁，请稍后再试", "error");
+    else if (r.status === 403) showToast("当前网络环境未开放访问（未开启公网/令牌），请检查服务设置", "error", 5200);
+    else if (r.status >= 500) showToast("服务暂时不可用，请稍后重试", "error");
     else showToast("配对码不正确", "error");
   } catch (e) {
     showToast(e?.name === "AbortError" ? "配对超时，请重试" : "验证失败，请检查网络", "error");
@@ -596,6 +613,8 @@ function deviceNick() { return clampNick(nickInput.value.trim() || autoNick.valu
    - 手机 App: 四页 发送 / 设备 / 文件 / 设置, 底部四标签切换
    - 手机/电脑浏览器: 不再有底部标签/发现/设置, 固定回到原聊天室单页 */
 const _bootView = (() => {
+  if (PREVIEW_REMOTE) return "remote";
+  if (PREVIEW_MIRROR) return "mirror";
   // 浏览器: 只保留原聊天室, 不恢复 discover/settings/PWA tab 参数
   if (!isDesktop) return "transfer";
   // 手机 App: 四页 发送/设备/文件/设置; 设备选择在发送页顶部
@@ -613,7 +632,8 @@ const _bootView = (() => {
   return "transfer";   // 真实桌面
 })();
 const appModules = createAppModules({
-  isDesktop, previewMobile: PREVIEW_MOBILE, isQrPetWindow, isRealDesktop, mobileShell,
+  isDesktop, previewMobile: PREVIEW_MOBILE, previewRemote: PREVIEW_REMOTE, previewMirror: PREVIEW_MIRROR,
+  isQrPetWindow, isRealDesktop, mobileShell,
 });
 /* 面板状态先于路由实例化: useViewRouter 的切换逻辑会同步读写这些 ref */
 const drawerCollapsed = ref(true);    // 桌面右侧共享文件抽屉: 默认收起, 由头部按钮/引导打开
@@ -1079,7 +1099,7 @@ async function startServer() {
     else showToast(d.error || "启动失败", "error");
   } catch (e) {
     console.error("启动服务异常:", e);
-    showToast("启动服务异常: " + (e.message || e), "error");
+    showToast("启动服务异常: " + friendlyInvokeError(e), "error");
   }
 }
 function openShareDir() {
@@ -1171,7 +1191,9 @@ async function stopServer() {
     showToast("服务已停止");
   } catch (e) {
     console.error("停止服务异常:", e);
-    showToast("停止服务异常", "error");
+    // checkedCommand 抛出的是命令自带错误文案(result.error || 兜底), 必须透传:
+    // 只报"停止服务异常"会让用户无从判断(端口占用/权限/服务已死)差异
+    showToast("停止服务失败：" + (e?.message || String(e)), "error");
   }
 }
 /* 行双击打开文件; 但按钮/勾选框上的双击必须忽略 —— 否则"复制"按钮连点两下
@@ -1191,626 +1213,11 @@ function openBrowser() {
 }
 
 /* ---------- 二维码 ---------- */
-const qrFloatEnabled = ref((() => {
-  try { return localStorage.getItem("wft-qr-float-enabled") !== "0"; } catch (e) { return true; }
-})());
-/* ---------- Pet: 贴边收拢的悬浮码 ----------
-   收拢 = 呼吸圆点贴边"漏一半"(窗口中心压边缘线, 64px 圆点半隐半露, 四周 16px 透明缓冲
-   即"鼠标靠近"命中区); 指针停留 1.5s = 滑出展开 136×190 扫码卡(纯预览, 离开 250ms 内收拢);
-   拖动松手吸附最近边(在哪块屏就吸哪块屏的边, 支持扩展屏)。
-   dock 记忆带显示器锚(mon={name,x,y}), 重启恢复到同一块屏; 记忆屏离线时
-   落当前屏且不改锚, 插回后由 heal 巡检自动归位。首次落位完成前不 show,
-   防止先在 Rust 默认位(主屏左缘)闪现。
-   窗口尺寸与位置全部由本窗 setSize/setPosition 同步(逻辑px):
-   收拢 96×96(= Rust PET 窗初始 inner_size) / 展开 136×190。
-   startDragging 是异步原生拖拽(macOS/Linux 发起即返回), 不能当"拖完"信号 ——
-   吸附挂在 onMoved 静默 140ms 的防抖上, 拖拽/系统移窗停顿后统一贴边。 */
-const PET_ORB_W = 96, PET_ORB_H = 96, PET_CARD_W = 136, PET_CARD_H = 190;
-/* 拖拽/上传模式专用尺寸: 外环与上下标签需要更大舞台(参照设计稿比例) */
-const PET_DROP_W = 180, PET_DROP_H = 210;
-const PET_DOCK_KEY = "wft-qr-pet-dock";
-const qrPetExpanded = ref(false);   // 几何态: 决定窗口尺寸与半隐/贴边(petApply 执行时读它)
-const qrPetShown = ref(false);      // 展示态: 模板 expanded class —— 与几何态解耦, 过渡零挤压帧
-const petEdge = ref("left");        // 当前吸附边(模板按它放状态点/面板滑入方向)
-const petNotify = ref(false);       // 外圈绿点: 新文件/新消息，直到回到主窗查看
-const petDropActive = ref(false);   // OS 文件拖到球上
-const petUploading = ref(false);
-const petUploadPct = ref(0);
-const petUploadDone = ref(false);
-const petUploadError = ref("");
-const petDropCount = ref(0);
-const petCopied = ref(false);
-const petHint = ref(false);
-function petDropVisible() {
-  return petDropActive.value || petUploading.value || petUploadDone.value || !!petUploadError.value;
-}
-const petMenuOpen = ref(false);
-let petDragUnlisten = null, petProgressUnlisten = null, petCopyUnlisten = null, appToastUnlisten = null;
-let petCopiedTimer = null, petUploadTimer = null;
-const petMainActive = ref(false);   // 可见且未最小化且获得焦点，才视为正在查看
-const petActivity = createPetActivityTracker();
-let petMainStateVersion = 0;
-let petMainStateQuery = null;
-let petDock = null;                 // { edge, cross(沿边中心, 相对工作区逻辑px), mon?:{name,x,y}(显示器锚) }
-let petPlaced = null;               // 首次成功落位 Promise: show 前 await, 防主屏默认位闪现
-let petPlacedResolve = null;
-let petWaFallback = false;          // 最近一次落位用了兜底屏(记忆显示器离线), 目标屏回归后 heal 归位
-let petPress = null;
-let petResizing = false;            // 程序化改窗口期间忽略 onMoved 吸附, 防缩放-悬停抖动回环
-let petOpDepth = 0;                 // 几何操作并发深度: 定时器清 petResizing 前复查, 防后继任务中途被放行
-let petSnapTimer = null;
-let unlistenPetMoved = null;
-let unlistenMainVis = null;
-let petPollTimer = null;
-let petHealTimer = null;    // 显示器拓扑变化(睡眠/改分辨率/拔屏)后窗口落屏外的自愈巡检
-let petHoverTimer = null;   // 靠近后须停留 1.5s 才展开(路过不弹, 意图明确才出码)
-let petCloseTimer = null;   // 离开后 250ms 宽限再收起(指针在边界抖动不闪断)
-let petDropLeaveTimer = null;   // 拖拽 leave 宽限 400ms: 窗口缩放会重发 enter/leave, 防尺寸来回跳闪
-function petCancelDropLeave() {
-  if (petDropLeaveTimer) { clearTimeout(petDropLeaveTimer); petDropLeaveTimer = null; }
-}
-const petClamp = (v, a, b) => Math.min(Math.max(v, a), b);
-/* Windows 混合 DPI: tao 把 LogicalPosition/LogicalSize 按**窗口当前所在屏**的缩放
-   换算成物理像素。Pet 的目标屏(记忆屏/扩展屏)与窗口当前屏缩放不同时, 落位会算错并
-   永久出屏(heal 每 30s 用同一错误公式重算 → 死循环)。Windows 下直接给物理坐标/
-   物理尺寸, 由目标屏的 scaleFactor 自行换算, 绕开 tao 的"当前屏"假设。
-   macOS/Linux 的全局坐标系是逻辑点, 保持 Logical 才不会跨屏漂移。 */
-const isWindows = /Windows/i.test(navigator.userAgent);
-function petPosArg(x, y, sf) {
-  return isWindows
-    ? new PhysicalPosition(Math.round(x * sf), Math.round(y * sf))
-    : new LogicalPosition(x, y);
-}
-function petSizeArg(w, h, sf) {
-  return isWindows
-    ? new PhysicalSize(Math.round(w * sf), Math.round(h * sf))
-    : new LogicalSize(w, h);
-}
-
-/* 显示器身份: {name, x, y}(物理原点) —— dock 记忆靠它跨重启定位到同一块屏。
-   同名多屏(双联同款)用原点就近; 系统改名但位置没动 → 退化按原点匹配。 */
-function petMonIdentity(mon) {
-  return { name: mon.name || "", x: mon.position.x, y: mon.position.y };
-}
-async function petFindMonitor(id) {
-  if (!id || typeof id.name !== "string" || !Number.isFinite(id.x) || !Number.isFinite(id.y)) return null;
-  let list = [];
-  try { list = await availableMonitors(); } catch (e) { return null; }
-  const dist = (m) => Math.abs(m.position.x - id.x) + Math.abs(m.position.y - id.y);
-  const byName = list.filter((m) => (m.name || "") === id.name);
-  if (byName.length) { byName.sort((a, b) => dist(a) - dist(b)); return byName[0]; }
-  return list.find((m) => m.position.x === id.x && m.position.y === id.y) || null;
-}
-function petMonWa(mon, viaFallback) {
-  const sf = mon.scaleFactor || 1;
-  const wa = mon.workArea;
-  return {
-    x: wa.position.x / sf, y: wa.position.y / sf,
-    w: wa.size.width / sf, h: wa.size.height / sf,
-    sf, id: petMonIdentity(mon), viaFallback: !!viaFallback,
-  };
-}
-/* 工作区(避开任务栏/Dock, 逻辑px) + 缩放比 + 显示器身份(id); 拿不到则 null。
-   preferDock=true: 先找 dock 记忆的显示器(启动恢复/展开落位/自愈 —— 不这样会
-   按窗口当前所在的主屏解析, 重启后从扩展屏跳回主屏); 记忆屏离线则退当前屏并
-   标 viaFallback(不改锚, 插回后 heal 归位)。
-   preferDock=false: 就近当前屏 —— 拖拽吸附专用, 松手在哪块屏就吸哪块屏的边。 */
-async function petWorkArea(preferDock) {
-  try {
-    if (preferDock && petDock && petDock.mon) {
-      const m = await petFindMonitor(petDock.mon);
-      if (m) return petMonWa(m, false);
-      // 记忆屏不在线: 退当前屏, viaFallback 提醒调用方别回写 cross/mon
-      const cur = await petWorkArea(false);
-      return cur ? { ...cur, viaFallback: true } : null;
-    }
-    // 必须用模块级 currentMonitor(): WebviewWindow 实例上没有该方法
-    // (win.currentMonitor() 会 TypeError 被静默吞掉, 从 v1.1.9 起一直走
-    //  availableMonitors()[0] 兜底 = 永远主屏 —— 球拖到扩展屏会被吸回主屏的根因)。
-    // 模块级版本经 plugin:window|current_monitor 注入调用方窗口, 返回球所在屏。
-    let mon = null;
-    try { mon = await currentMonitor(); } catch (e) { diagTick("app:catch", e); }
-    if (!mon) {
-      // currentMonitor 拿不到时按几何选屏(全部换算到逻辑点比较, 跨屏混 DPI 安全):
-      // 窗口中心落在哪块屏就用哪块, 落空再退 [0]
-      try {
-        const win = getCurrentWebviewWindow();
-        const [lp, ls, winSf] = await Promise.all([
-          win.outerPosition(), win.outerSize(), win.scaleFactor(),
-        ]);
-        // Windows 全物理空间比较; 其他平台统一到全局逻辑点(混合 DPI 安全)
-        const cx = isWindows ? lp.x + ls.width / 2 : lp.x / winSf + ls.width / winSf / 2;
-        const cy = isWindows ? lp.y + ls.height / 2 : lp.y / winSf + ls.height / winSf / 2;
-        const list = await availableMonitors();
-        mon = list.find((m) => {
-          const sf = m.scaleFactor || 1;
-          const x = isWindows ? m.position.x : m.position.x / sf;
-          const y = isWindows ? m.position.y : m.position.y / sf;
-          const w = isWindows ? m.size.width : m.size.width / sf;
-          const h = isWindows ? m.size.height : m.size.height / sf;
-          return cx >= x && cx < x + w && cy >= y && cy < y + h;
-        }) || list[0] || null;
-      } catch (e) { diagTick("app:catch", e); }
-    }
-    if (!mon) return null;
-    return petMonWa(mon, false);
-  } catch (e) { return null; }
-}
-/* 吸附位姿: 边缘 + 沿边中心 → 窗口左上角(逻辑px), 跨轴夹紧在工作区内。
-   collapsed=收拢: 窗口中心压边缘线(圆点漏一半在屏内); expanded=展开: 完整贴边不越界。 */
-function petDockPos(edge, cross, w, h, wa, collapsed) {
-  if (!collapsed) {
-    // 展开: 完整贴边, 面板中心对齐 cross
-    if (edge === "left" || edge === "right") {
-      return {
-        x: edge === "left" ? wa.x : wa.x + wa.w - w,
-        y: wa.y + petClamp(cross - h / 2, 0, Math.max(0, wa.h - h)),
-      };
-    }
-    return {
-      x: wa.x + petClamp(cross - w / 2, 0, Math.max(0, wa.w - w)),
-      y: edge === "top" ? wa.y : wa.y + wa.h - h,
-    };
-  }
-  // 收拢: **球心**压边缘线(漏一半), cross 语义 = 球心(与历史 dock 数据兼容); 球在 96×96 窗内居中
-  const orbYo = h / 2;
-  if (edge === "left" || edge === "right") {
-    return {
-      x: edge === "left" ? wa.x - w / 2 : wa.x + wa.w - w / 2,
-      y: wa.y + petClamp(cross - orbYo, 0, Math.max(0, wa.h - h)),
-    };
-  }
-  return {
-    x: wa.x + petClamp(cross - w / 2, 0, Math.max(0, wa.w - w)),
-    y: edge === "top" ? wa.y - orbYo : wa.y + wa.h - orbYo,
-  };
-}
-/* 同步吸附边(模板 edge-* class: 状态点贴可见侧 / 面板滑入方向) */
-function setPetDock(d) {
-  petDock = d;
-  if (d) petEdge.value = d.edge;
-}
-/* 最近边吸附: 距离并列时按 left→right→top→bottom 优先(默认停左侧) */
-function petNearestDock(rect, wa) {
-  const cands = [
-    ["left", rect.x - wa.x],
-    ["right", (wa.x + wa.w) - (rect.x + rect.w)],
-    ["top", rect.y - wa.y],
-    ["bottom", (wa.y + wa.h) - (rect.y + rect.h)],
-  ];
-  cands.sort((a, b) => a[1] - b[1]);   // ES2019 起稳定排序, 等距保持声明顺序
-  const edge = cands[0][0];
-  return {
-    edge,
-    cross: (edge === "left" || edge === "right")
-      ? rect.y + rect.h / 2 - wa.y
-      : rect.x + rect.w / 2 - wa.x,
-  };
-}
-/* 保存吸附记忆: Rust 文件为权威来源(同步落盘, 重启不丢); localStorage 仅作历史兜底缓存。
-   invoke 串行化 —— 快速连续保存(展开/收拢/吸附连发)时防止后写覆盖新值。 */
-let petSaveChain = Promise.resolve();
-function petSaveDock() {
-  if (!petDock) return;
-  const s = JSON.stringify(petDock);
-  try { localStorage.setItem(PET_DOCK_KEY, s); } catch (e) { diagTick("app:catch", e); }
-  if (isDesktop) {
-    petSaveChain = petSaveChain
-      .then(() => tauriInvoke("save_pet_dock_cmd", { dock: s }))
-      .catch(() => {});
-  }
-}
-/* 诊断落盘: 每类事件独立 pref 文件(单文件 last-write-wins 会把 enter/fire 盖掉),
-   载荷带时间戳 —— 读一组 pet-dbg-* 即可还原完整时序 */
-function petDiag(o) {
-  if (!isDesktop || !DIAG_ENABLED) return;
-  try {
-    const key = "pet-dbg-" + String(o.fn || "x").replace(/[^a-z0-9-]/g, "").slice(0, 16);
-    tauriInvoke("save_text_pref_cmd", {
-      key,
-      value: JSON.stringify({ t: Date.now(), ...o }).slice(0, 480),
-    }).catch(() => {});
-  } catch (e) { diagTick("app:catch", e); }
-}
-/* isVisible 包含后台和部分平台的最小化窗口，不能当作“用户已读”。
-   新内容到达时复查原生窗口状态；焦点事件与定时查询一起兜底。 */
-async function markPetNotify() {
-  if (!isQrPetWindow) return;
-  await petSyncMainState();
-  if (!petMainActive.value) petNotify.value = true;
-}
-function petApplyMainState(state) {
-  petMainActive.value = state?.active === true;
-  if (petMainActive.value) petNotify.value = false;
-}
-function petSyncMainState() {
-  if (petMainStateQuery) return petMainStateQuery;
-  const version = petMainStateVersion;
-  petMainStateQuery = tauriInvoke("main_visible_cmd")
-    .then((r) => {
-      // 查询在途时的新焦点事件优先，迟到的旧快照不能覆盖它。
-      if (r?.ok && version === petMainStateVersion) petApplyMainState(r);
-    })
-    .catch(() => {})
-    .finally(() => { petMainStateQuery = null; });
-  return petMainStateQuery;
-}
-function petParseDock(s) {
-  try {
-    const d = JSON.parse(s || "null");
-    if (d && ["left", "right", "top", "bottom"].includes(d.edge) && Number.isFinite(d.cross)) {
-      // mon(显示器锚)可选: 旧格式没有 —— 剥掉脏数据, 首次落位按当前屏补锚
-      const m = d.mon;
-      if (m && typeof m === "object" && typeof m.name === "string"
-          && Number.isFinite(m.x) && Number.isFinite(m.y)) {
-        d.mon = { name: m.name, x: m.x, y: m.y };
-      } else delete d.mon;
-      return d;
-    }
-  } catch (e) { diagTick("app:catch", e); }
-  return null;
-}
-function petLoadDockLocal() {
-  try { return petParseDock(localStorage.getItem(PET_DOCK_KEY)); } catch (e) { return null; }
-}
-/* Rust 文件优先(可靠), localStorage 兜底(迁移旧记忆); 都没有 → null 用默认左侧中部 */
-async function petLoadDock() {
-  try {
-    const r = await tauriInvoke("load_pet_dock_cmd");
-    const d = r?.ok ? petParseDock(r.dock) : null;
-    if (d) return d;
-  } catch (e) { diagTick("app:catch", e); }
-  return petLoadDockLocal();
-}
-/* 几何操作单飞串行: 展开/收拢/吸附/锁屏重试落位可能并发, 交错 setSize/setPosition
-   会产生"卡片配收拢位姿"错配 —— 诊断 pref-pet-last 实锤过(136×190 卡片被按半隐
-   算到 y=-70, 二维码出血一半)。所有几何变更排队执行, 永不交叠。 */
-let petOpChain = Promise.resolve();
-function petSerialize(fn) {
-  const run = petOpChain.then(fn, fn);   // 前序失败不阻塞后续
-  petOpChain = run.then(() => {}, () => {});
-  return run;
-}
-/* 改窗口尺寸并按吸附记忆落位; 尺寸/位姿在"执行时"从 ref 推导(同源), 返回是否成功 */
-async function petApply() {
-  return petSerialize(_petApply);
-}
-async function _petApply() {
-  petResizing = true;
-  petOpDepth++;
-  try {
-    const win = getCurrentWebviewWindow();
-    let wa = await petWorkArea(true);   // 记忆屏优先: 启动恢复不能按当前(主屏)屏解析
-    if (!wa) {   // currentMonitor 偶发拿不到: 等 300ms 重试一次再判失败
-      await new Promise((r) => setTimeout(r, 300));
-      wa = await petWorkArea(true);
-    }
-    if (!wa) { petDiag({ fn: "apply-fail", why: "wa" }); return false; }
-    if (!petDock) { petDiag({ fn: "apply-fail", why: "dock" }); return false; }
-    petWaFallback = !!wa.viaFallback;   // 记忆屏离线中: heal 见它回归后主动归位
-    // 展开扫码卡、复制提示、拖拽/上传提示都用卡片尺寸; 后两者只显示球+标签。
-    // 拖拽/上传模式专用更大尺寸: 外环放大后需要额外舞台(终审 UX 批)
-    const drop = petDropVisible();
-    const expanded = qrPetExpanded.value || petHint.value || drop;
-    const w = drop ? PET_DROP_W : expanded ? PET_CARD_W : PET_ORB_W;
-    const h = drop ? PET_DROP_H : expanded ? PET_CARD_H : PET_ORB_H;
-    const pos = petDockPos(petDock.edge, petDock.cross, w, h, wa, !drop && !expanded);
-    // 顺序按状态走, 过渡期间永不露出屏幕外:
-    // 展开 = 先就位(完整贴边)再放大(原点固定向屏内生长); 收拢 = 先缩小再滑入半隐
-    if (drop) {
-      // 拖拽态: 先扩大再移动 —— 拖拽目标检测依赖窗口矩形, 先移窗会让指针瞬间脱离
-      // 窗口触发 leave→enter 循环(悬浮码闪烁主因); 原位扩大后指针始终在窗口内。
-      await win.setSize(petSizeArg(w, h, wa.sf));
-      await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
-    } else if (expanded) {
-      await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
-      await win.setSize(petSizeArg(w, h, wa.sf));
-    } else {
-      await win.setSize(petSizeArg(w, h, wa.sf));
-      await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
-    }
-    if (!wa.viaFallback) {
-      // 跨轴被夹紧时锚点会偏移 → 回写实际锚点; 收拢态锚点=球心(A布局纵向偏移48)
-      petDock.cross = (petDock.edge === "left" || petDock.edge === "right")
-        ? pos.y + h / 2 - wa.y
-        : pos.x + w / 2 - wa.x;
-      // 老记忆(无 mon)首次在某块屏落位 → 补显示器锚, 之后重启才能回到这块屏
-      if (!petDock.mon && wa.id) petDock.mon = wa.id;
-    }
-    // viaFallback(记忆屏离线)时 cross/mon 都不回写: 保持原锚, 插回后按原记忆归位
-    petSaveDock();
-    petDiag({ fn: "apply", expanded, w, h, pos, dock: petDock, wa });
-    return true;
-  } catch (e) {
-    console.warn("悬浮码落位失败:", e);
-    petDiag({ fn: "apply-fail", why: String(e).slice(0, 100) });
-    return false;
-  } finally {
-    petOpDepth = Math.max(0, petOpDepth - 1);
-    setTimeout(() => { if (petOpDepth <= 0) petResizing = false; }, 160);
-  }
-}
-/* 松手/系统移窗静默后: 找最近边缘贴上去并持久化。
-   移窗静默 = 拖拽真正结束的信号(startDragging 是异步原生拖拽, 拿不到结束回调)。 */
-async function petSnap() {
-  return petSerialize(_petSnap);
-}
-async function _petSnap() {
-  petResizing = true;
-  petOpDepth++;
-  try {
-    const win = getCurrentWebviewWindow();
-    const wa = await petWorkArea(false);   // 吸附按"当前所在屏"算 —— 拖到扩展屏就吸扩展屏的边
-    if (!wa || !petDock) return;
-    const p = await win.outerPosition();
-    const s = await win.outerSize();
-    // Windows: 物理矩形先对齐目标屏物理原点, 再换算成与 wa 同一逻辑空间的矩形
-    const rect = isWindows
-      ? {
-          x: wa.x + (p.x - wa.x * wa.sf) / wa.sf,
-          y: wa.y + (p.y - wa.y * wa.sf) / wa.sf,
-          w: s.width / wa.sf,
-          h: s.height / wa.sf,
-        }
-      : { x: p.x / wa.sf, y: p.y / wa.sf, w: s.width / wa.sf, h: s.height / wa.sf };
-    // 位姿按"窗口当前实际尺寸"推导(96→收拢半隐 / 136→展开贴边), 不信 ref ——
-    // 过渡期 ref 与窗口尺寸会短暂错配, 信 ref 会把卡片按半隐算出去(出血一半)
-    const collapsed = rect.w < (PET_ORB_W + PET_CARD_W) / 2;
-    setPetDock(petNearestDock(rect, wa));
-    const pos = petDockPos(petDock.edge, petDock.cross, rect.w, rect.h, wa, collapsed);
-    await win.setPosition(petPosArg(pos.x, pos.y, wa.sf));
-    petDock.cross = (petDock.edge === "left" || petDock.edge === "right")
-      ? rect.y + rect.h / 2 - wa.y
-      : rect.x + rect.w / 2 - wa.x;
-    if (wa.id) petDock.mon = wa.id;   // 拖到哪块屏就把锚迁到哪块屏(重启回这块屏)
-    petWaFallback = false;            // 用户主动落位 = 已在实屏上, 不再等 heal 归位
-    petSaveDock();
-    petDiag({ fn: "snap", collapsed, rect, dock: petDock, pos, wa });
-  } catch (e) {
-    console.warn("悬浮码吸附失败:", e);
-  } finally {
-    petPress = null;   // 拖拽结束(移窗静默=松手), 清掉按压残留
-    petOpDepth = Math.max(0, petOpDepth - 1);
-    setTimeout(() => { if (petOpDepth <= 0) petResizing = false; }, 160);
-  }
-}
-/* 展开/收起: 先切状态让 CSS 就位, 再改窗口尺寸(顺序反了会先撑出一个巨型呼吸球帧) */
-async function setPetExpanded(v) {
-  if (!isQrPetWindow) return;
-  if (v) petHint.value = false;   // 真正展开扫码卡时退出复制提示态
-  // 快路径要求"几何+展示"双 ref 都一致才跳过 —— 只比 geo 的话, geo 卡 true 而
-  // shown/window 未收敛的半途态会被当成"已展开"永久跳过, 悬停再也唤不醒(自愈入口)
-  if (qrPetExpanded.value === v && qrPetShown.value === v) return;
-  // 整段(意图翻转+落位+展示切换)进串行队列: 快速"展开→收起"连点时, 若只排队 petApply,
-  // 完成回调拿着入队时的旧 v 会把 shown 设回 true 而窗口已按收拢态缩到 96 —— 出现
-  // "96 小窗里显示扫码卡"的错配。队内完成态一律以执行时的几何态为准。
-  return petSerialize(async () => {
-    if (qrPetExpanded.value === v && qrPetShown.value === v) return;   // 排队期间已被覆盖
-    qrPetExpanded.value = v;
-    // 展示态切换时机 = 过渡零挤压的关键:
-    // 收拢先切回球(球在大窗里居中不难看)再缩窗; 展开先放大窗(球随窗居中)再切卡片
-    if (!v) qrPetShown.value = false;
-    const ok = await _petApply();
-    if (ok) {
-      qrPetShown.value = qrPetExpanded.value;   // 跟随执行时几何态, 不用入队时的 v
-    } else {
-      qrPetExpanded.value = !v;                 // 回滚意图
-      qrPetShown.value = qrPetExpanded.value;
-      petSerialize(_petApply).catch(() => {});  // 队尾补一次, 把窗口尺寸拉回回滚态
-    }
-  });
-}
-function petClearHoverTimers() {
-  clearTimeout(petHoverTimer); petHoverTimer = null;
-  clearTimeout(petCloseTimer); petCloseTimer = null;
-}
-/* 悬停触发 = 纯存在性判断: 指针在圆点上停满 1.5s 即展开, 离开即取消。
-   在场判定的权威来源是 petPollPresence(轮询光标 vs 窗口矩形) ——
-   mouseenter/leave 是"边界过渡事件", 窗口被程序化移动/页面重载后 WebKit 会丢失
-   进出配对(认为指针一直在窗内 → enter 永不再发), 实测"点击正常、悬停永不触发"。
-   mouseenter/leave 仅作加速通道, 与轮询结果经 petSetOver 去重汇合。 */
-let petOverOrb = false;          // 轮询/边界事件共用的"在场"状态(只在穿越边界时动作)
-function petSetOver(over) {
-  if (over === petOverOrb) return;
-  petOverOrb = over;
-  if (over) {
-    clearTimeout(petCloseTimer); petCloseTimer = null;   // 回到球上: 取消待收起
-    if (qrPetShown.value) return;                        // 已展开无需再计时
-    // 复制提示 / 右键菜单期间不弹二维码; 结束后再按悬停规则重新计时
-    if (petCopied.value || petMenuOpen.value || petDropVisible()) return;
-    if (petHoverTimer) return;
-    petDiag({ fn: "enter", geo: qrPetExpanded.value, shown: qrPetShown.value });
-    petHoverTimer = setTimeout(() => {
-      petHoverTimer = null;
-      if (petCopied.value || petMenuOpen.value || petDropVisible()) return;
-      petDiag({ fn: "expand-fire", geo: qrPetExpanded.value, shown: qrPetShown.value });
-      setPetExpanded(true);   // 停留满 1.5s 才滑出二维码
-    }, 1500);
-  } else {
-    clearTimeout(petHoverTimer); petHoverTimer = null;   // 没满 1.5s 就走 = 路过, 不弹
-    // 必须在"几何态或展示态任一为展开"时排收起: 展开落位尚未完成时 qrPetShown 还是
-    // false, 只看它会让离开事件被吞掉 —— 窗口随后展开却永远不再收到 leave(卡展开)
-    if (qrPetShown.value || qrPetExpanded.value) {
-      petDiag({ fn: "leave", geo: qrPetExpanded.value, shown: qrPetShown.value });
-      petCloseTimer = setTimeout(() => {
-        petCloseTimer = null;
-        if (!petOverOrb) setPetExpanded(false);   // 250ms 内又回到球上则取消收起
-      }, 250);
-    }
-  }
-}
-function petEnter() { petSetOver(true); }    // 加速通道(可能因边界状态丢失而不发, 不作依赖)
-function petLeave() { petSetOver(false); }
-/* 复制成功提示: 球保持可见, 窗口临时放到卡片尺寸, 呼吸环下方显示「已复制 访问地址」;
-   提示期间抑制二维码, 结束后若指针仍停在球上再按 1.5s 悬停规则展开。 */
-function showPetCopyHint() {
-  if (!isQrPetWindow || petDropVisible()) return;
-  petCopied.value = true;
-  petHint.value = true;
-  petClearHoverTimers();
-  if (qrPetExpanded.value) { qrPetExpanded.value = false; qrPetShown.value = false; }
-  petApply().catch(() => {});
-  clearTimeout(petCopiedTimer);
-  petCopiedTimer = setTimeout(() => {
-    petCopied.value = false;
-    petHint.value = false;
-    petApply().catch(() => {});
-    if (petOverOrb && !petMenuOpen.value && !petHoverTimer && !qrPetShown.value) {
-      petHoverTimer = setTimeout(() => {
-        petHoverTimer = null;
-        if (!petCopied.value && !petMenuOpen.value) setPetExpanded(true);
-      }, 1500);
-    }
-  }, 1800);
-}
-/* 在场轮询: 每 250ms 查光标是否落在本窗矩形内(物理像素) —— 命中测试级可靠,
-   与窗口移动/页面重载/边界事件状态完全无关 */
-let petPollOkLogged = false;
-let petPollBusy = false;   // 上一拍未落定不叠新拍: native 拖拽/锁屏期 invoke 挂起时,
-                           // 250ms 间隔会堆叠批次, 唤醒后集中 settle 造成突发风暴
-async function petPollPresence() {
-  if (petResizing || petPollBusy) return;   // 落位期间窗口在动, 等下一拍
-  petPollBusy = true;
-  try {
-    const win = getCurrentWebviewWindow();
-    // 跨屏坐标空间换算(混 DPI 必须统一到全局逻辑点再比较):
-    // - cursorPosition raw = 全局逻辑点 × 主屏 sf(tao util::cursor_position 固定
-    //   乘 primary_monitor().scale_factor) —— 球在扩展屏(sf1)而主屏 sf2 时,
-    //   不换算则光标值翻倍, 悬停永远判不中(扩展屏上悬停失效的根因);
-    // - outerPosition raw = 逻辑点 × 窗口所在屏 sf, 除以 win.scaleFactor() 即逻辑点
-    const [p, pos, size, winSf, pri, mons] = await Promise.all([
-      cursorPosition(), win.outerPosition(), win.outerSize(),
-      win.scaleFactor(), primaryMonitor().catch(() => null), availableMonitors().catch(() => []),
-    ]);
-    // 主屏 sf: primaryMonitor 权限缺失/拿不到时退化为"原点 (0,0) 的屏"
-    // (macOS 主屏恒在全局原点), 再退化 1 —— 保证光标换算永远有基准
-    const priSf = (pri && pri.scaleFactor)
-      || ((mons.find((m) => m.position.x === 0 && m.position.y === 0) || {}).scaleFactor)
-      || 1;
-    // Windows: cursorPosition / outerPosition / outerSize 都是真实物理像素,
-    // 同空间直接比较;"÷主屏 sf"只在 macOS 成立(主屏 sf≠扩展屏 sf 时在 Windows 必挂)。
-    const cx = isWindows ? p.x : p.x / priSf, cy = isWindows ? p.y : p.y / priSf;
-    const rx = isWindows ? pos.x : pos.x / winSf;
-    const ry = isWindows ? pos.y : pos.y / winSf;
-    const rw = isWindows ? size.width : size.width / winSf;
-    const rh = isWindows ? size.height : size.height / winSf;
-    if (!petPollOkLogged) {
-      petPollOkLogged = true;
-      petDiag({ fn: "poll-ok", cursor: { x: cx, y: cy }, rect: { x: rx, y: ry, w: rw, h: rh }, priSf, winSf });
-    }
-    const over = cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh;
-    petSetOver(over);
-  } catch (e) {
-    if (!petPollOkLogged) { petPollOkLogged = true; petDiag({ fn: "poll-fail", why: String(e).slice(0, 90) }); }
-  } finally {
-    petPollBusy = false;
-  }
-}
-/* 屏幕拓扑自愈: 启动落位重试只覆盖前 ~3 分钟; 睡眠/改分辨率/拔屏后窗口若整体
-   移出工作区(悬停够不到、onMoved 不触发), 30s 巡检发现即按停靠记忆重新落位。
-   另覆盖扩展屏"离线兜底 → 插回归位": 上次落位用了兜底屏而这次记忆屏找得到 → 搬回。 */
-function petHealTick() {
-  if (petResizing) return;
-  (async () => {
-    try {
-      const win = getCurrentWebviewWindow();
-      const wa = await petWorkArea(true);
-      if (!wa) return;
-      let fresh = false;
-      if (!petDock) {
-        setPetDock(await petLoadDock() || { edge: "left", cross: wa.h / 2 });
-        fresh = true;
-      }
-      const monBack = petWaFallback && !wa.viaFallback;
-      const p = await win.outerPosition();
-      const s = await win.outerSize();
-      // Windows 统一在物理像素空间比较(混合 DPI 下逻辑换算会跨屏失真)
-      const cx = isWindows ? p.x + s.width / 2 : p.x / wa.sf + (s.width / wa.sf) / 2;
-      const cy = isWindows ? p.y + s.height / 2 : p.y / wa.sf + (s.height / wa.sf) / 2;
-      const pad = isWindows ? 16 * wa.sf : 16;
-      const mx = isWindows ? wa.x * wa.sf : wa.x;
-      const my = isWindows ? wa.y * wa.sf : wa.y;
-      const mw = isWindows ? wa.w * wa.sf : wa.w;
-      const mh = isWindows ? wa.h * wa.sf : wa.h;
-      const outside = cx < mx - pad || cx > mx + mw + pad || cy < my - pad || cy > my + mh + pad;
-      if (fresh || monBack || outside) {
-        petDiag({ fn: "heal", fresh, monBack, cx: Math.round(cx), cy: Math.round(cy) });
-        await petApply();
-      }
-    } catch (e) { /* 瞬时异常, 下一巡再试 */ }
-  })();
-}
-function petStartTimers() {
-  if (petPollTimer) return;
-  petPollPresence();
-  // 400ms: 悬停展开本身有 1.5s 停留门槛, 提高轮询间隔几乎无感, 但能把常驻 IPC 降三分之一
-  petPollTimer = setInterval(petPollPresence, 400);
-  petHealTimer = setInterval(petHealTick, 30000);
-}
-function petStopTimers() {
-  clearInterval(petPollTimer); petPollTimer = null;
-  clearInterval(petHealTimer); petHealTimer = null;
-}
-
-/* Pet 交互: 按下仅记录原点, 移动超阈值才 startDragging —— pointerdown 里立刻调会提前进入
-   macOS 原生拖拽循环(吞掉后续 click, 且拿不到真实拖拽事件导致窗口不动)。未拖动松手即点按:
-   打开主窗口; 拖动过则拦掉残余 click 防误触 */
-function startPetShell(event) {
-  if (event.button !== 0 || !isQrPetWindow) return;
-  petClearHoverTimers();   // 按下 = 点击/拖拽意图, 取消悬停展开与待收起
-  // 捕获指针: 96px 收拢窗口上斜着一拉指针很快出窗, 不捕获就收不到后续 move, 12px 拖拽阈值永远凑不满
-  try { event.target.setPointerCapture?.(event.pointerId); } catch (e) { diagTick("app:catch", e); }
-  petPress = { x: event.clientX, y: event.clientY, dragged: false, pid: event.pointerId };
-}
-function petShellMove(event) {
-  if (!petPress || petPress.dragged || !event.buttons) return; // 无按键的移动不判拖(触控板轻点常带几px抖动)
-  const dx = Math.abs(event.clientX - petPress.x), dy = Math.abs(event.clientY - petPress.y);
-  if (dx > 12 || dy > 12) {
-    petPress.dragged = true;
-    // 交棒给系统原生拖拽前先释放捕获: 原生拖拽会吞掉 pointerup, capture 残留会一直压制
-    // mouseenter/mouseleave, 拖完悬停展开就再也不触发了
-    try { event.target.releasePointerCapture?.(petPress.pid); } catch (e) { diagTick("app:catch", e); }
-    getCurrentWebviewWindow().startDragging().catch(() => {});
-  }
-}
-function petShellUp(event) {
-  try { event.target.releasePointerCapture?.(event.pointerId); } catch (e) { diagTick("app:catch", e); }
-}
-function petClick(event) {
-  if (!isQrPetWindow) return;
-  const pressed = petPress;
-  petPress = null;
-  if (pressed && pressed.dragged) return; // 拖动后的残余 click
-  // 点击(圆点或预览面板) = 打开主窗口, 并收起面板回到圆点 —— 预览面板不提供任何点击功能
-  petClearHoverTimers();
-  setPetExpanded(false);
-  tauriInvoke("show_main_window_cmd").catch(() => {});
-}
 
 /* 悬浮码开关是主窗/Pet 窗共享状态: 两窗各自一份 Vue ref, 互不可见 —— 若一端只改本窗,
    主窗 CC设置开关不联动, 且对端状态轮询会把 Pet 重新拉起, 关闭形同失效。
    故任一端改动都写持久层 + 广播, 对端监听回写。关闭入口只保留 CC设置(圆点上不再放 ✕)。
    持久层 = Rust pref 文件(localStorage 不落盘只作会话缓存), 满足"重启后仍保持关闭"。 */
-function setQrFloatEnabled(v) {
-  qrFloatEnabled.value = v;
-  try { localStorage.setItem("wft-qr-float-enabled", v ? "1" : "0"); } catch (e) { diagTick("app:catch", e); }
-  if (isDesktop) {
-    tauriInvoke("save_text_pref_cmd", { key: "qr-float-enabled", value: v ? "1" : "0" }).catch(() => {});
-    emit("qr-float://changed", { enabled: v }).catch(() => {});
-  }
-}
-
-function toggleQrFloatEnabled() {
-  setQrFloatEnabled(!qrFloatEnabled.value);
-  if (isRealDesktop) {
-    tauriInvoke("show_qr_pet_cmd", { show: qrFloatEnabled.value })
-      .then((d) => {
-        // 启动 2.5s 内 Pet 尚未完成落位时的拒绝属预期(它会自己按门控显示), 不弹错误
-        if (!d?.ok && !/尚未/.test(d?.error || "")) showToast(d?.error || "悬浮二维码状态同步失败", "error");
-      })
-      .catch((e) => showToast(`悬浮二维码状态同步失败：${e?.message || e}`, "error"));
-  }
-}
 
 function openQr() {
   // running 翻 false 的同一微任务里 watch 已清空 qrData, 不存在"瞬断但二维码仍在"的窗口期, 直接按状态拦截
@@ -1968,9 +1375,11 @@ function pickQrPhoto() {
   input.capture = "environment";
   input.style.display = "none";
   document.body.appendChild(input);
+  input.addEventListener("change", () => input.remove(), { once: true });
+  // 用户取消拍照/选图时 change 不触发: cancel(现代浏览器)兜底移除, 防节点连闭包永久驻留(遍3低)
+  input.addEventListener("cancel", () => input.remove(), { once: true });
   input.addEventListener("change", async () => {
     const file = input.files && input.files[0];
-    input.remove();
     if (!file) return;   // 用户取消拍照/选图
     try {
       const img = await new Promise((resolve, reject) => {
@@ -2099,6 +1508,25 @@ function copyText(text, okMsg) {
 const { formatHost, shareUrl, qrData, qrShow, syncQr, copied, copyUrl } = useQrShare({
   showToast, copyText, serviceDown, running, lanActive, lanIp, port, loadQrLib, renderBrandedQr,
 });
+/* ---------- 悬浮球 Pet 窗: app/usePetWindow.js 单源（几何/吸附/悬停/自愈/拖入上传） ----------
+   qrFloatEnabled/pet* 状态归 usePetWindow 所有; 主窗消费开关状态与通知联动。 */
+const {
+  qrFloatEnabled, qrPetExpanded, qrPetShown, petEdge, petNotify,
+  petDropActive, petUploading, petUploadPct, petUploadDone, petUploadError,
+  petDropCount, petCopied, petHint,
+  petDropVisible, petClick, petEnter, petLeave,
+  startPetShell, petShellMove, petShellUp,
+  setQrFloatEnabled, toggleQrFloatEnabled, openPetContextMenu,
+  petActivity, markPetNotify, petSyncMainState, bindPetLifecycleHooks,
+} = usePetWindow({
+  isDesktop, isQrPetWindow, isRealDesktop,
+  running, qrData, syncQr,
+  tauriInvoke, showToast, diagTick,
+  curNickOf: () => curNick,
+});
+// pet 窗启停需触达主壳轮询/WS（函数声明提升, 此处可安全引用）
+bindPetLifecycleHooks({ startPolling, refreshStatus, connectWs, closeWs, stopPolling });
+
 
 /* ---------- 文件列表 ---------- */
 const allFiles = ref([]);
@@ -2763,9 +2191,6 @@ async function doDelete() {
 }
 
 /* ---------- 上传(单请求整文件直传 + 整目录) ---------- */
-const uploads = ref([]);
-let upSeq = 0;
-let lastSelfUploadAt = 0;   // 自己上传完成的 files:changed 不点亮“新文件”绿点
 /* 其他设备上传的文件: 作为"文件消息"补进时间线。
    本机上传走 uploads 卡片; 远端文件只能从服务端列表里"新出现"来识别 ——
    首次拉取只建立基线, 避免历史文件在打开页面时全部刷成新消息。 */
@@ -2774,30 +2199,31 @@ const remoteFiles = ref([]);
    发送过的文件; 与 remoteFiles(临时新文件卡)和 uploads(本机在途卡)按文件名去重。 */
 const fileEvents = ref([]);
 const REMOTE_CARDS_MAX = 100;
-let openBatch = null;       // 60s 内连续上传归入同一文件组
-let openBatchAt = 0;
-let openBatchSize = 0;
-/* 上传并发闸: 同时最多 UPLOAD_CONCURRENCY 个文件在传, 其余真正停在"等待中"。
-   WebKit 每 host 仅 6 条 HTTP/1.1 连接, WS/轮询/下载要留预算 —— 一次选数百文件
-   全并发时会把所有 XHR 压上 6 条连接(整文件版无看门狗, 不会像旧版那样集体误报
-   "上传中断", 但手机端明显变慢且失败无掩护)。整文件版一个文件=一条连接,
-   3 并发用掉一半预算; 纯内存排队, 完成即出队, 无任何持久状态 */
-const UPLOAD_CONCURRENCY = 3;
-let upActive = 0;
-const upQueue = [];
-function pumpUploadQueue() {
-  // 401 后暂停队列: 继续跑只会把剩余文件逐个打成 error, 并反复清码/弹框。
-  // 配对成功或关闭访问码后由调用方复位并重新泵送。
-  if (uploadPinPaused.value) return;
-  while (upActive < UPLOAD_CONCURRENCY && upQueue.length) {
-    const fn = upQueue.shift();
-    upActive++;
-    Promise.resolve()
-      .then(fn)
-      .catch((e) => console.error("上传任务异常:", e))
-      .finally(() => { upActive--; pumpUploadQueue(); });
-  }
-}
+/* 上传队列写侧(app/useUploads.js, B2 遗留迁移): uploads ref/并发闸/XHR 工作流/
+   401 暂停恢复归 useUploads 所有; remoteFiles/loadFiles 等跨域依赖反向注入。 */
+const {
+  uploads, uploadPinPaused, uploadCount, uploadAvgPct,
+  uploadRelName, uploadName, uploadDisplayName, uploadStatusText,
+  pumpUploadQueue, handleFiles, cancelUpload, retryUpload, recheckUpload,
+  lastSelfUploadAtOf,
+  stableUploadId,
+} = useUploads({
+  apiFetch, apiBase, running,
+  deviceNick,
+  mySenderId, accessPin, needPin,
+  sessionEpochOf: () => sessionEpoch,
+  serviceDownOf: () => serviceDown(),
+  dropAccessPin,
+  showToast, diagTick,
+  updateWakeLock: () => updateWakeLock(),   // 晚定义依赖经箭头注入避免 TDZ
+  loadFiles: () => loadFiles(),
+  remoteFiles,
+  atBottom, jumpCount, scrollChats,
+  pinDestination: (kind) => pinDestination(kind),
+  checkDestination: (pin) => checkDestination(pin),
+  routeCurrent: (pin) => routeCurrent(pin),
+  fmtSize: (b) => fmtSize(b),
+});
 const dragOver = ref(false);
 const chooserPins = new WeakMap();
 const dialogRevision = ref(0), roomRevision = ref(0), viewRevision = ref(0);
@@ -2855,8 +2281,7 @@ function takeChooserPin(input) {
 function pickFiles(localOnly = false) {
   openPinnedChooser("fileInput", localOnly ? "local" : "composer");
 }
-// 移除上传条目(失败行不自动清理, 否则只能刷新页面才能清掉)
-function removeUpload(id) { uploads.value = uploads.value.filter(u => u.id !== id); }
+// 移除上传条目已随上传写侧迁入 app/useUploads.js（失败行不自动清理, 只能手动移除或刷新）
 function iosSupportsDirectory() {
   // iOS/iPadOS Safari 18.4+ 开始支持 input webkitdirectory; 旧版仍不支持。
   const m = navigator.userAgent.match(/OS (\d+)[._](\d+)/) || navigator.userAgent.match(/Version\/(\d+)\.(\d+)/);
@@ -2951,31 +2376,6 @@ function onPickDir(e) {
   if (!e.target.files?.length) showToast("文件夹为空或不含可上传文件", "error");
   onPick(e);
 }
-function handleFiles(arr, pin) {
-  if (serviceDown()) {
-    // 服务未启动时不要把整批文件入队逐个失败: 一个提示, 不产生 N 个 toast/请求
-    showToast(running.value ? "服务正在重连，请稍后重试" : "服务未启动，无法上传", "error");
-    return;
-  }
-  const now = Date.now();
-  // 同一批选择 / 拖入 / 粘贴共享一个 batch；60s 内的连续上传继续归入同一批。
-  // 总数 >3 时时间线合并成一张文件组卡，避免连续小批上传刷屏。
-  let batch, batchSize;
-  if (openBatch && now - openBatchAt < 60000) {
-    batch = openBatch;
-    openBatchSize += arr.length;
-    batchSize = openBatchSize;
-    for (const u of uploads.value) if (u.batch === batch) u.batchSize = batchSize;
-  } else {
-    batch = "b" + now + "-" + (upSeq++);
-    openBatch = batch;
-    openBatchSize = arr.length;
-    batchSize = openBatchSize;
-  }
-  openBatchAt = now;
-  const t0 = now / 1000;
-  for (const f of arr) uploadFile(f, { batch, batchSize, t0, pin });
-}
 /* 全局粘贴上传(Ctrl+V/Cmd+V): mounted 挂载监听 —— 此函数曾在上传重构的
    块删除中被越界移除, 导致挂载钩子 ReferenceError 整页黑屏, 已恢复 */
 function onPaste(e) {
@@ -3033,254 +2433,16 @@ async function acquireDrop(data, pin) {
     if (pin.kind === "dialog") appendManualFiles(list, pin);
     else handleIncomingFiles(list, pin);
   } catch (e) {
-    showToast(`读取失败，整批未添加：${e?.message || "无法读取文件或目录"}`, "error");
+    // collectDroppedFiles 的业务错误自带中文(如"目录超过 8 层限制"), 放行;
+    // entry.file()/readEntries() 抛的是浏览器 DOM 英文原文, 统一映射
+    const raw = e?.message || "";
+    const reason = /[\u4e00-\u9fff]/.test(raw) ? raw : "无法读取文件或目录，请检查文件权限";
+    showToast(`读取失败，整批未添加：${reason}`, "error");
   } finally { collecting.value = false; }
 }
-/* 上传名: 文件夹拖入/选择时为相对路径(如 目录/子目录/文件名), 普通文件为原名 */
-function uploadRelName(file) { return file.__ccRelPath || file.webkitRelativePath || file.name; }
 /* ---------- 屏幕常亮/唤醒锁: composable useWakeLock 集中管理 ---------- */
 const { updateWakeLock, disposeKeepAlive } = useWakeLock({ uploads, diagTick });
-/* 时间线卡片上限: 成功/失败/取消都走同一裁剪, 否则"一次选几百个文件且全部
-   失败"会一直保留 File 句柄与 XHR, 移动端 WebView 内存持续增长。 */
-function trimUploads() {
-  if (uploads.value.length <= 200) return;
-  const finished = u => u.status === "done" || u.status === "error";
-  const live = uploads.value.filter(u => !finished(u));
-  const history = uploads.value.filter(finished);
-  const keep = Math.max(0, 200 - live.length);
-  const kept = keep > 0 ? history.slice(-keep) : [];
-  history.slice(0, Math.max(0, history.length - keep))
-    .forEach(u => { u.file = null; u.xhr = null; });
-  uploads.value = [...live, ...kept];
-}
-function stableUploadId(file) {
-  // 同一 File 对象在重试时复用同一幂等键; 服务端 /api/upload_status 据此判断
-  // "上一次其实已成功、只是响应丢了", 避免同名文件被重新存成 xxx(1)。
-  if (file && file.__ccUploadId) return file.__ccUploadId;
-  let id = "u-" + Date.now().toString(36) + "-";
-  try {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") id = window.crypto.randomUUID();
-    else id += Math.random().toString(36).slice(2, 12);
-  } catch (_) { id += Math.random().toString(36).slice(2, 12); }
-  try {
-    Object.defineProperty(file, "__ccUploadId", { value: id, configurable: true });
-  } catch (_) { diagTick("app:catch", _); }
-  return id;
-}
-function uploadFile(file, meta = {}) {
-  // 单请求整文件直传(1.1.2 传输) + 保留功能: 同名自动改名、取消✕、锁屏防中断
-  const id = "up-" + Date.now() + "-" + upSeq++;
-  const name = uploadRelName(file);   // 文件夹入口保留: 相对路径经 X-Filename 下传
-  uploads.value.push({
-    id, name, size: file.size || 0, pct: 0, speed: "", status: "waiting",
-    t0: meta.t0 || Date.now() / 1000,
-    batch: meta.batch || ("b" + id),
-    batchSize: meta.batchSize || 1,
-    file,   // 失败重试复用原 File 对象
-    uploadId: stableUploadId(file),
-  });   // waiting = 真实排队
-  const stat = () => uploads.value.find(u => u.id === id);
-  const pin = meta.pin;
-  upQueue.push(() => {
-    if (!routeCurrent(pin)) {
-      const row = stat();
-      if (row) row.status = "error";
-      return;
-    }
-    const row = stat();
-    if (row?.status === "waiting") return startUpload(row.file, id, name, stat);
-  });
-  pumpUploadQueue();
-}
-
-/* 链体(可独立测试): 返回 Promise, 槽位在传输结束(成功/失败/取消)后经 resolve 释放 ——
-   xhr.send() 立即返回, 绝不能在 send 时就放槽, 否则并发闸形同虚设 */
-function startUpload(file, id, name, stat) {
-  return new Promise((resolve) => {
-    if (!stat()) return resolve();   // 排队期间条目被用户移除: 直接让出槽位
-    try {
-      const xhr = new XMLHttpRequest();
-      // 移动壳/浏览器端 XHR 不能带自定义鉴权头跨源时会触发预检, 但同源(网页端)与
-      // 桌面壳回环均允许; 令牌走请求头, 不再拼进 URL
-      xhr.open("POST", apiBase.value + API.upload, true);
-      const sentPin = accessPin.value;   // 本次请求实际携带的码: 迟到 401 不能清掉新码
-      if (accessPin.value) { try { xhr.setRequestHeader("X-Access-Pin", accessPin.value); } catch (e) { diagTick("app:catch", e); } }
-      xhr.setRequestHeader("X-Filename", encodeURIComponent(name));
-      xhr.setRequestHeader("X-File-Size", String(file.size));
-      const rowUid = stat()?.uploadId;
-      if (rowUid) xhr.setRequestHeader("X-Upload-Id", rowUid);
-      // 上传者昵称: 其他端的时间线文件卡片据此显示头像(服务端内存态, 重启后回落通用头像)
-      xhr.setRequestHeader("X-Nickname", encodeURIComponent(deviceNick()));
-      xhr.setRequestHeader("X-Sender-Id", mySenderId.value);
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      const t0 = Date.now();
-      let lastTick = Date.now();
-      // 无进展看门狗: 服务端 120s 空闲超时之前, 客户端先放弃(125s)。半开连接会让
-      // XHR 既不 error 也不 load —— 没有它, 3 个悬挂连接会永久占满并发闸, 队列全部堵死
-      let stallTimer = null;
-      let finished = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        if (stallTimer) clearInterval(stallTimer);
-        resolve();
-      };
-      stallTimer = setInterval(() => {
-        if (Date.now() - lastTick <= 125000) return;
-        const it = stat();
-        if (it?.status === "uploading") cancelUpload(it);
-        finish();
-        updateWakeLock();   // abort 走 onabort 不会经过 onload/onerror 的释放
-      }, 5000);
-      xhr.upload.onprogress = (e) => {
-        lastTick = Date.now();
-        const it = stat(); if (it?.status !== "uploading") return;
-        if (e.lengthComputable) {
-          const now = Date.now();
-          const pct = Math.round((e.loaded / e.total) * 100);
-          // 进度事件可达每秒数十次; 整个 App 是单组件, 每次都写响应式会拖慢输入/滚动
-          if (pct < 100 && now - (it.uiAt || 0) < 125 && Math.abs(pct - (it.uiPct || 0)) < 3) return;
-          it.uiAt = now; it.uiPct = pct;
-          it.pct = pct;
-          const sp = e.loaded / Math.max((now - t0) / 1000, 0.1);
-          it.speed = fmtSize(sp) + "/s";
-        }
-      };
-      xhr.onload = () => {
-        const it = stat();
-        if (it?.status === "unknown" && it.base === apiBase.value && xhr.status === 200) {
-          try { confirmInterruptedUpload(it, fileReceipt(JSON.parse(xhr.responseText), it.size)); }
-          catch (_) { diagTick("app:catch", _); } // No valid receipt: keep the status lookup available.
-        }
-        if (it?.status !== "uploading") return finish();
-        if (xhr.status === 200) {
-          it.pct = 100; it.status = "done"; it.doneAt = Date.now();
-          it.file = null; it.xhr = null;   // 完成卡片不再需要 Blob/句柄, 及时释放内存
-          // 同名自动改名: 服务端把实际落盘名放 final 字段, 变了才提示"已存为"
-          let d = {};
-          try { d = JSON.parse(xhr.responseText); } catch (_) { diagTick("app:catch", _); }
-          const base = name.split("/").pop();
-          const finalRel = typeof d.final === "string" ? d.final : "";
-          const finalBase = finalRel.split("/").pop();
-          if (finalRel && finalBase && finalBase !== base) {
-            // 保存**完整相对路径**: 文件夹上传触发改名时, 只存 basename 会让卡片
-            // 的打开/分享/删除指向共享根目录下的另一个同名文件
-            it.final = finalRel;
-            // 服务端先广播再回响应: 弱网下可能已把改名后的文件当成"远端新增"加了卡片,
-            // 响应落地后按 final 名移除, 避免时间线出现本机+远端重复卡
-            remoteFiles.value = remoteFiles.value.filter((c) => c.name !== finalRel);
-            showToast("目录里已有同名文件，已改存为 「" + finalBase + "」");
-          }
-          updateWakeLock();
-          lastSelfUploadAt = Date.now();
-          // 发送文件后立即定位到最新: 卡片先出现在时间线, 再补两次滚动覆盖渲染/布局变化
-          atBottom.value = true;
-          jumpCount.value = 0;
-          nextTick(scrollChats);
-          setTimeout(scrollChats, 150);
-          loadFiles();
-          // 完成卡片留在时间线里（这是“文件即消息”的核心）；只裁剪过长的历史。
-          trimUploads();
-        } else {
-          // 配对码是独立保留功能: 401/429 唤起弹框并清掉旧码(否则队列里每个文件
-          // 都会继续带错码计数, 把本机 IP 越锁越死); 失败文案与 1.1.2 逐字一致。
-          // 例外: 服务端上传并发闸门也返回 429, 不能把合法 PIN 当成错码清掉。
-          // 与 apiFetch 统一: 429 是否"配对锁定"看服务端 JSON 的 pinRequired, 不靠响应文案(文案一改就误判成错码清掉正确 PIN)
-          let xhrPinRequired = xhr.status === 401;
-          if (xhr.status === 429) {
-            try { const d = JSON.parse(xhr.responseText || "{}"); xhrPinRequired = d.pinRequired === true; } catch (_) { xhrPinRequired = true; }
-          }
-          const busy = xhr.status === 429 && !xhrPinRequired;
-          // 与 apiFetch 的代际保护一致: 配对成功后, 旧的在途请求迟到 401
-          // 不能把刚保存的新码清掉(否则立刻又弹配对框并自锁)
-          if (xhrPinRequired && accessPin.value === sentPin) {
-            dropAccessPin();
-            needPin.value = true;
-            uploadPinPaused.value = true;
-          }
-          it.status = "error";
-          it.xhr = null;
-          updateWakeLock();
-          // 展示服务端真实原因(磁盘满/路径过长/文件名非法), 与直发路径一致(审查 X2-10)
-          let serverMsg = "";
-          try { const j = JSON.parse(xhr.responseText || "{}"); serverMsg = j.error || j.message || ""; } catch (_) { diagTick("app:catch", _); }
-          showToast(busy ? "上传并发过多，请稍后重试"
-            : "上传失败: " + name + (serverMsg ? " — " + serverMsg : ""), "error");
-        }
-        trimUploads();
-        finish();
-      };
-      xhr.onerror = () => {
-        const it = stat(); if (it?.status !== "uploading") return finish();
-        it.status = "error";
-        // 网络失败后 XHR 已结束, 必须清空; 否则用户点"取消"会走中断+回执查询,
-        // 把 error 行改成无法删除的 unknown 卡片(2026-12-03 深查 P2)。
-        it.xhr = null;
-        updateWakeLock();
-        showToast("上传失败: " + name, "error");
-        trimUploads();
-        finish();
-      };
-      xhr.onabort = () => {
-        const it = stat();
-        if (it?.status === "uploading") {
-          it.xhr = null;
-          interruptUpload(it);
-          updateWakeLock();
-        }
-        finish();
-      };
-      const row = stat();
-      row.status = "uploading";
-      row.base = apiBase.value;
-      row.xhr = xhr;          // 取消✕ 的中止句柄
-      updateWakeLock();       // 上传开始 → 申请屏幕常亮/保活
-      lastSelfUploadAt = Date.now();   // 服务端先广播后回响应: 开始即记, 抑制自己的绿点(F3-9)
-      try { xhr.send(file); }
-      catch (err) { row.xhr = null; finish(); throw err; }
-    } catch (e) {
-      console.error("上传异常:", e);
-      const it = stat(); if (it) it.status = "error";
-      updateWakeLock();
-      showToast("上传出错: " + (e && e.message ? e.message : "未知错误"), "error");
-      resolve();
-    }
-  });
-}
-function cancelUpload(u) {
-  if (u.status === "done" || u.status === "unknown") return;
-  if (u.xhr) {
-    interruptUpload(u);
-    recheckUpload(u);
-  } else removeUpload(u.id);
-  updateWakeLock();
-}
-function confirmInterruptedUpload(u, name) {
-  u.final = name;
-  u.status = "done"; u.pct = 100; u.doneAt = Date.now();
-  lastSelfUploadAt = u.doneAt;
-  remoteFiles.value = remoteFiles.value.filter(c => c.name !== name);
-  showToast(`接收端已确认收到「${name}」`);
-  loadFiles();
-  trimUploads();
-}
-function recheckUpload(u) {
-  const epoch = sessionEpoch;
-  if (u.base !== apiBase.value || serviceDown()) {
-    u.message = "请连接原接收端后核对回执";
-    return;
-  }
-  const current = () => epoch === sessionEpoch && u.base === apiBase.value && u.status === "unknown" && uploads.value.includes(u);
-  return checkCancellation(u, async () => {
-    const r = await apiFetch(u.base + API.uploadStatus(u.uploadId), { redirect: "error" }, 4000);
-    if (!r.ok) throw new Error(String(r.status));
-    const d = await r.json();
-    return d?.ok === true && d.done === false ? null : fileReceipt(d, u.size, true);
-  }, current, name => confirmInterruptedUpload(u, name));
-}
 /* ---------- 时间线：消息 + 文件卡片 + 文件组 ---------- */
-function uploadName(u) { return u.final || u.name; }
-function uploadDisplayName(u) { return uploadName(u).split("/").pop(); }
 /* 当前可见的图片文件: 页面列表 + 时间线远端卡 + 本机上传完成卡 */
 const thumbNames = computed(() => {
   const names = new Set();
@@ -3320,13 +2482,6 @@ watch([serverAddr, port], () => {
   clearMediaToken();
   nextTick(() => { for (const n of thumbNames.value) loadThumb(n); });
 });
-function uploadStatusText(u) {
-  if (u.status === "waiting") return "等待中";
-  if (u.status === "unknown") return u.checking ? "正在核对接收结果…" : u.message;
-  if (u.status === "uploading") return `${u.pct}%${u.speed ? " · " + u.speed : ""}`;
-  if (u.status === "done") return u.final ? `已存为 ${uploadDisplayName(u)}` : "已上传";
-  return "上传失败";
-}
 function fileTone(name) {
   const e = extFor(name);
   if (e === "pdf") return "pdf";
@@ -3339,42 +2494,6 @@ function fileTone(name) {
   if (["md", "txt"].includes(e)) return "txt";
   if (["jks", "keystore", "pem", "key"].includes(e)) return "key";
   return "file";
-}
-async function retryUpload(u) {
-  const f = u.file;
-  const pin = pinDestination("local");
-  const current = () => u.status === "error" && uploads.value.includes(u) && u.file === f;
-  if (!f || !current() || !checkDestination(pin)) return;
-  // 响应丢失但服务端其实已落盘: 先查幂等账本, 命中就直接恢复为完成,
-  // 不再重传成 xxx(1)。查询失败则按普通重试处理。
-  if (u.uploadId) {
-    try {
-      const r = await apiFetch(apiBase.value + API.uploadStatus(u.uploadId), null, 8000);
-      if (r.ok) {
-        const d = await r.json();
-        if (!current()) return;
-        if (d && d.done) {
-          u.status = "done";
-          u.pct = 100;
-          u.final = d.name || u.name;
-          u.doneAt = Date.now();
-          u.file = null;
-          u.xhr = null;
-          lastSelfUploadAt = Date.now();
-          showToast(`文件已上传成功：${String(u.final).split("/").pop()}`);
-          // 去掉广播可能已加进时间线的 final 同名远端卡(本机已有上传卡)
-          remoteFiles.value = remoteFiles.value.filter((c) => c.name !== u.final);
-          loadFiles();
-          trimUploads();
-          return;
-        }
-      }
-    } catch (_) { diagTick("app:catch", _); }
-  }
-  if (!current() || !checkDestination(pin)) return;
-  const meta = { batch: u.batch, batchSize: u.batchSize, t0: Date.now() / 1000, pin };
-  removeUpload(u.id);
-  uploadFile(f, meta);
 }
 function openUpload(u) {
   const n = uploadName(u);
@@ -3456,12 +2575,6 @@ function fileIsMine(r) {
   if (r && r.sender_id && mySenderId.value) return r.sender_id === mySenderId.value;
   return !!(r && r.uploader && r.uploader === curNick.value);
 }
-const uploadCount = computed(() => uploads.value.filter(u => u.status === "waiting" || u.status === "uploading").length);
-const uploadAvgPct = computed(() => {
-  const active = uploads.value.filter(u => u.status === "waiting" || u.status === "uploading");
-  if (!active.length) return 0;
-  return Math.round(active.reduce((s, u) => s + (u.pct || 0), 0) / active.length);
-});
 function groupSize(items) { return (items || []).reduce((s, u) => s + (u.size || 0), 0); }
 function groupDone(items) { return (items || []).filter(u => u.status === "done").length; }
 function groupErr(items) { return (items || []).filter(u => u.status === "error").length; }
@@ -3540,6 +2653,7 @@ function jumpToLatest() {
 /* ---------- 聊天 ---------- */
 const chatMsgs = ref([]);          // 消息真源: useChat 写入, 水位/时间线消费
 const clearedTs = ref(0);          // 清空显示水位: 时间戳口径, useChat 写入(见 clearChatDisplay)
+const clearedId = ref(0);          // 清空显示水位: 服务端消息 id 口径(时钟回拨免疫, 遍B中低1)
 const chatInput = ref("");
 const chatInputEl = ref(null);
 // 与服务端一致的 Unicode 字符计数(不能直接用 .length: 浏览器按 UTF-16 码元算)
@@ -3577,6 +2691,7 @@ async function toggleVoiceInput() {
       onFinished: (reason, detail) => {
         if (reason === "error") showToast(detail || "语音识别服务出错，请改用键盘输入", "error", { ms: 5000 });
         else if (reason === "closed") showToast("语音识别连接中断，请重新点击麦克风", "error", { ms: 4000 });
+        else if (reason === "no_url") showToast("语音服务暂不可用，请确认服务已启动", "error");
         else if (reason === "mic_denied") showToast(micDeniedHint(), "error");
         else if (reason === "insecure") showToast("当前页面为非安全上下文(HTTP)，浏览器不提供麦克风；请改用键盘输入或使用桌面/手机 App", "error");
         autoGrowInput();
@@ -3716,7 +2831,7 @@ function peerRssi(p) {
   return st === "online" ? 4 : st === "busy" ? 2 : 1;
 }
 function showDevicesOfflineHint() {
-  showToast("设备离线后仍显示 3 分钟（最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿", "success", { ms: 5000 });
+  showToast("设备离线后仍显示 1 分钟（最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿", "success", { ms: 5000 });
 }
 function peerState(p) {
   if (!p) return "away";
@@ -3826,6 +2941,7 @@ async function removeFavoriteAddr(ip) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip }),
     });
     if (r.ok) showToast("已从地址簿移除", "success");
+    else showToast("移除失败，请稍后重试", "error");
     await loadFavoriteAddrs();
   } catch (e) {
     showToast("移除失败", "error");
@@ -4028,7 +3144,7 @@ async function directSendText(p, text, opts = {}) {
     else if (e?.message === "peer-forbidden") showToast("浏览器端跨设备发送需对方开启访问令牌；可使用桌面/手机 App", "error");
     else if (e?.newerPeer) showToast(e.message || "对方版本较新，请先升级本端后重试", "error");
     else if (e?.serverError) showToast(`发送失败：${e.serverError}`, "error");
-    else if (/^HTTP \d+$/.test(String(e?.message || ""))) showToast(`发送失败：${e.message}`, "error");
+    else if (/^HTTP \d+$/.test(String(e?.message || ""))) showToast(`发送失败：${e.message}，请稍后重试或确认对方服务正常`, "error");
     else if (e?.name === "TypeError") {
       // 把目标地址带进提示: IPv6 link-local(fe80::%zone)在 WebView 里往往不可用,
       // 与"手机熄屏被冻结"表现相同, 直接看地址即可区分。
@@ -4157,6 +3273,9 @@ async function directSendFiles(p, files, opts = {}) {
         if (opts.signal?.aborted || status === "aborted" || status === "timeout") {
           if (fileAttempted) {
             uncertainIndex = i;
+            if (pendingPeerOutcomes.value.length >= 50) {
+              pendingPeerOutcomes.value = pendingPeerOutcomes.value.slice(-49);
+            }
             pendingPeerOutcomes.value.push({
               id: nextDirectReceiptSeq(), ts: Date.now() / 1000,
               peer: { id: p.id, ip: p.ip, port: p.port, nickname: p.nickname },
@@ -4269,24 +3388,17 @@ function closeContextMenu() { contextMenu.value = null; }
 function onContextMenu(e) {
   // 悬浮扫码球是独立 pet 窗: 右键弹原生双项菜单(打开共享文件夹 / 复制访问地址), 不再复用主窗菜单
   if (isQrPetWindow) {
-    e.preventDefault();
-    if (petUploading.value) return;
-    // 菜单弹出期间不显示二维码: 先收起扫码卡, 菜单关闭后再恢复悬停
-    petMenuOpen.value = true;
-    petClearHoverTimers();
-    if (qrPetExpanded.value) { qrPetExpanded.value = false; qrPetShown.value = false; petApply().catch(() => {}); }
-    tauriInvoke("show_pet_menu_cmd").catch(() => {}).finally(() => {
-      setTimeout(() => {
-        petMenuOpen.value = false;
-        // 菜单关闭后指针若仍停在球上, 重新走一次悬停计时; 否则交给轮询
-        petSetOver(false); petSetOver(true);
-      }, 250);
-    });
+    openPetContextMenu(e);   // 分支整段收编于 app/usePetWindow.js
     return;
   }
   if (!isDesktop) return;   // 浏览器保留原生菜单
   const t = e.target;
   if (t && t.closest && t.closest("input,textarea,[contenteditable='true']")) return;
+  // 自定义菜单只在消息发送页出现; 其他页面压掉 WebView 默认 Reload 菜单且不弹(用户指令 2026-12-20)
+  if (view.value !== "transfer") {
+    e.preventDefault();
+    return;
+  }
   // 弹层打开时不叠加右键菜单(通用选择器兜底, 避免新增弹层后漏判)
   if (t && t.closest && t.closest(".dialog-overlay, .send-dialog-overlay, .tx-action-overlay, .pv-overlay")) {
     e.preventDefault();
@@ -4413,7 +3525,7 @@ async function restartServiceForLan() {
     lanActive.value = true;
     return true;
   } catch (e) {
-    showToast(e?.message || "重启服务失败，请检查服务状态", "error");
+    showToast(friendlyInvokeError(e, "重启服务失败，请检查服务状态"), "error");
     return false;
   }
 }
@@ -4529,6 +3641,8 @@ const curNick = computed(() => clampNick(nickInput.value.trim() || autoNick.valu
    配对走 snoozePin 与遮罩同语义)。isOpen/close 均为闭包, 表构造可在 ref 定义之前。 */
 const layerRegistry = createLayerRegistry([
   defineLayer("contextMenu", { isOpen: () => !!contextMenu.value, close: () => closeContextMenu() }),
+  // 相机扫码全屏层: 不注册则 Esc 关不掉, 且扫码期间 WS 新消息会被静默标已读
+  defineLayer("qrScan", { isOpen: () => qrScanOpen.value, close: () => stopQrScanner() }),
   defineLayer("confirm", { isOpen: () => !!confirmState.value, close: () => resolveConfirm(false) }),   // =取消(审查 F2-2)
   defineLayer("update", { isOpen: () => !!showUpdate.value, close: () => { showUpdate.value = false; } }),
   defineLayer("autostartTip", { isOpen: () => !!showAutostartTip.value, close: () => { showAutostartTip.value = false; } }),
@@ -4576,7 +3690,7 @@ watch([unread, view, viewTitle], () => {
   document.title = unread.value > 0 ? `(${fmtUnread(unread.value)}) ${base}` : base;
 }, { immediate: true });
 /* ---------- 设备昵称/头像: composable useNick 集中管理 ---------- */
-const { avatarFor, autoNick } = useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick });
+const { avatarFor, autoNick } = useNick({ cfg, nickInput, saveTextPref, clampChars, diagTick, isDesktop: isRealDesktop });
 try {
   nickInput.value = localStorage.getItem(LS.nick) || autoNick.value;
   if (!localStorage.getItem(LS.nickAuto)) localStorage.setItem(LS.nickAuto, autoNick.value);
@@ -4963,7 +4077,7 @@ const wsBus = createWsBus({ onError: (e, type) => diagTick("app:ws-bus", `${type
 const {
   loadChat, clearChatDisplay, resetChatInflight,
 } = useChat({
-  chatMsgs, clearedTs,
+  chatMsgs, clearedTs, clearedId,
   apiFetch, apiBase, running, isDesktop, isQrPetWindow,
   deviceNick,
   sessionEpochOf: () => sessionEpoch,
@@ -4977,7 +4091,7 @@ const {
   markPetNotify, petActivity, chatHtmlCache, wsBus,
 });
 /* 文件列表读侧(useFiles): loadFiles/远端卡片派生/删除同步/分页清理, 见 app/useFiles.js;
-   上传队列(uploads/XHR 工作流)仍归 App.vue。 */
+   上传队列写侧见 app/useUploads.js。 */
 const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
   apiFetch, apiBase, running, isDesktop, deviceNick,
   sessionEpochOf: () => sessionEpoch,
@@ -5032,7 +4146,7 @@ wsBus.on("files:changed", (ev) => {
     // 别人上传且抽屉/面板关着时，在文件夹按钮上点绿点；自己的上传不点
     // 自身上传在途(含刚完成前的窗口)不算"新文件": 仅按 uploads 状态判断, 不看时长
     const selfBusy = uploads.value.some((u) => u.status === "uploading" || u.status === "waiting");
-    if (!filePanelVisible() && !selfBusy && Date.now() - lastSelfUploadAt > 3000) fileDot.value = true;
+    if (!filePanelVisible() && !selfBusy && Date.now() - lastSelfUploadAtOf() > 3000) fileDot.value = true;
   }
   loadFiles();
 });
@@ -5068,45 +4182,6 @@ watch([running, port, serverAddr], () => {
     if (cap.clipboardSync) restartClipboardSync();
   } else { closeWs(); stopClipboardSync(); }
 });
-// Pet 显隐只由开关决定(服务停止也常驻圆点, 用状态点表达运行/停止)。
-// petPrefsReady: 开关权威值从 Rust pref 文件异步加载, 加载完才放行显隐 —— 否则启动时
-// 会先按 localStorage 陈旧缓存闪一下错误状态(如上次关了但缓存还是开)。
-let petPrefsReady = !isQrPetWindow;   // 主窗不负责 Pet 显隐, 无需等待
-async function syncPetVisibility() {
-  if (!isQrPetWindow || !petPrefsReady) return;
-  // 首次落位 Promise 只在 onMounted 的 Pet 初始化块里创建: setup 阶段的 immediate
-  // watch 若先跑, petPlaced 还是 null, 旧逻辑会直接 show() 到 Rust 默认位。等挂载后
-  // 的同步调用(预制加载完成处)再显示
-  if (qrFloatEnabled.value && !petPlaced) return;
-  const win = getCurrentWebviewWindow();
-  if (qrFloatEnabled.value) {
-    // 隐藏→显示且上次停在展开态: 先收回圆点 —— 指针并不在窗内, 不会自己触发 leave 收起
-    try {
-      if (!(await win.isVisible()) && qrPetExpanded.value) await setPetExpanded(false);
-    } catch (e) { diagTick("app:catch", e); }
-    // 等首次落位完成再显: Rust 建窗时落在主屏默认位, 先 show 会从主屏闪一下
-    // 再跳到记忆屏(扩展屏场景尤其明显)。petPlaced 有 2.5s 兜底, 不会永远不显示。
-    if (petPlaced) await petPlaced;
-    // 异步等待期间用户可能已关闭悬浮码；迟到的 show 不能再把窗口拉回来。
-    if (!qrFloatEnabled.value) { win.hide(); return; }
-    win.show();
-  } else win.hide();
-}
-watch([running, qrData, qrFloatEnabled], () => { syncPetVisibility(); }, { immediate: true });
-// 悬浮码关闭 = Pet 窗隐藏: 停止 WS/聊天/文件轮询, 否则一个看不见的小窗仍持续耗电耗连接。
-// 重新开启时恢复(地址/配对态不变, 直接重连即可)
-if (isQrPetWindow) {
-  watch(qrFloatEnabled, (v) => {
-    if (!petPrefsReady) return;
-    if (v) { petStartTimers(); startPolling(); refreshStatus(); connectWs(); }
-    else { petStopTimers(); stopPolling(); closeWs(false); }
-  });
-}
-
-watch(running, (value) => {
-  if (!isQrPetWindow) return;
-  syncQr();
-});
 
 /* ---------- 生命周期 ---------- */
 let chatTimer = null;
@@ -5114,7 +4189,7 @@ let logTimer = null;
 let filesTimer = null;
 let statusTimer = null;
 let unlistenDl = null;   // 壳内下载完成事件的反注册
-let unlistenQrFloat = null;   // 悬浮码开关跨窗同步的反注册
+let appToastUnlisten = null;   // 主窗 app-toast 事件反注册(壳内 HMR/重挂载防叠加)
 let setupDisposed = false;   // 卸载后落地的 .then(unlisten) 立即反注册, 防热重载监听累积
 /* 在 onMounted 内注册的清理函数: onUnmounted 只能在 setup 同步阶段注册,
    在 onMounted 回调里调用会被 Vue 丢弃(无活动实例), HMR 后监听叠加 */
@@ -5135,103 +4210,7 @@ function stopPolling() {
   wsLiveState = null;   // 计时器已被清空: 下次 applyWsMode 必须重新排程
 }
 onMounted(() => {
-  // 悬浮球: OS 原生文件拖入 + 进度/复制反馈事件(仅 pet 窗注册)
-  if (isQrPetWindow) {
-    (async () => {
-      try {
-        getCurrentWebview().onDragDropEvent(async (event) => {
-          const p = event.payload;
-          if (p.type === "enter" || p.type === "over") {
-            if (petUploading.value) return;
-            if (Array.isArray(p.paths) && p.paths.length) petDropCount.value = p.paths.length;
-            petCancelDropLeave();   // 回到窗口内: 取消待收起的宽限
-            if (!petDropActive.value) {
-              petDropActive.value = true;
-              petUploadError.value = "";
-              petHint.value = false;
-              petClearHoverTimers();
-              if (qrPetExpanded.value) { qrPetExpanded.value = false; qrPetShown.value = false; }
-              petApply().catch(() => {});
-            }
-            return;
-          }
-          if (p.type === "leave") {
-            // 宽限收起: 拖拽时窗口尺寸/位置变化(进入 drop 模式会放大 + 移动)会让系统
-            // 重发 enter/leave; 立即收起会陷入 96↔180 尺寸来回切换 = 悬浮码闪烁。
-            petCancelDropLeave();
-            petDropLeaveTimer = setTimeout(() => {
-              petDropLeaveTimer = null;
-              if (petUploading.value) return;   // 上传中保持展示
-              petDropActive.value = false;
-              if (!petDropVisible()) petApply().catch(() => {});
-            }, 400);
-            return;
-          }
-          if (p.type !== "drop") return;
-          petCancelDropLeave();
-          petDropActive.value = false;
-          if (!p.paths || !p.paths.length || petUploading.value) {
-            if (!petDropVisible()) petApply().catch(() => {});
-            return;
-          }
-          petDropCount.value = p.paths.length;
-          petUploading.value = true;
-          petUploadPct.value = 0;
-          petUploadDone.value = false;
-          petUploadError.value = "";
-          clearTimeout(petUploadTimer);
-          petApply().catch(() => {});
-          try {
-            const d = await tauriInvoke("pet_upload_paths_cmd", { paths: p.paths, uploader: curNick.value });
-            if (d && d.ok) {
-              clearTimeout(petUploadTimer);
-              petUploadDone.value = true;
-              petUploadTimer = setTimeout(() => {
-                petUploadDone.value = false;
-                petApply().catch(() => {});
-                if (petOverOrb && !petCopied.value && !petMenuOpen.value) {
-                  petHoverTimer = setTimeout(() => { petHoverTimer = null; if (!petDropVisible()) setPetExpanded(true); }, 1500);
-                }
-              }, 1800);
-            } else {
-              const okCount = Array.isArray(d && d.files) ? d.files.length : 0;
-              const errs = Array.isArray(d && d.errors) ? d.errors : [];
-              const firstErr = errs[0] && (errs[0].error || errs[0].message);
-              petUploadError.value = okCount > 0
-                ? `已上传 ${okCount} 个，${errs.length || 1} 个失败${firstErr ? "：" + firstErr : ""}`
-                : (d && d.error) || "上传失败";
-              clearTimeout(petUploadTimer);
-              petUploadTimer = setTimeout(() => {
-                petUploadError.value = "";
-                petApply().catch(() => {});
-                if (petOverOrb && !petCopied.value && !petMenuOpen.value) {
-                  petHoverTimer = setTimeout(() => { petHoverTimer = null; if (!petDropVisible()) setPetExpanded(true); }, 1500);
-                }
-              }, 3500);
-            }
-          } catch (err) {
-            petUploadError.value = "上传失败";
-            clearTimeout(petUploadTimer);
-            petUploadTimer = setTimeout(() => {
-              petUploadError.value = "";
-              petApply().catch(() => {});
-            }, 3500);
-          } finally {
-            petUploading.value = false;
-          }
-        }).then((un) => { if (setupDisposed) un(); else petDragUnlisten = un; }).catch((e) => diagTick("app:catch", e));
-      } catch (e) { diagTick("app:catch", e); }
-      try {
-        listen("pet-upload-progress", (ev) => {
-          const d = ev.payload || {};
-          if (Number.isFinite(d.pct)) petUploadPct.value = Math.max(0, Math.min(99, Math.round(d.pct)));
-        }).then((un) => { if (setupDisposed) un(); else petProgressUnlisten = un; });
-      } catch (e) { diagTick("app:catch", e); }
-      try {
-        listen("pet-address-copied", () => showPetCopyHint()).then((un) => { if (setupDisposed) un(); else petCopyUnlisten = un; });
-      } catch (e) { diagTick("app:catch", e); }
-    })();
-  }
+  // 悬浮球域的监听/初始化已迁 app/usePetWindow.js（其 onMounted 自行注册）
   if (!isQrPetWindow) {
     try {
       listen("app-toast", (ev) => {
@@ -5492,37 +4471,6 @@ onMounted(() => {
         } catch (e) { diagTick("app:catch", e); }
       })();
     }
-    // 悬浮码开关跨窗同步: Pet ✕ 关闭 / 主窗 CC设置切换 / 恢复入口, 三处改同一状态
-    // 经 qr-float://changed 广播(emit 含自发自收, 同值回写幂等无副作用)
-    listen("qr-float://changed", (e) => {
-      const v = !!e.payload?.enabled;
-      qrFloatEnabled.value = v;
-      try { localStorage.setItem("wft-qr-float-enabled", v ? "1" : "0"); } catch (err) {}
-    }).then((un) => { if (setupDisposed) un(); else unlistenQrFloat = un; });
-    // 开关状态权威值从 Rust pref 文件加载(localStorage 可能是没落盘的陈旧缓存);
-    // 加载完放行 Pet 显隐(petPrefsReady), 保证"重启后仍保持关闭"且启动不闪错态
-    (async () => {
-      try {
-        const r = await tauriInvoke("load_text_pref_cmd", { key: "qr-float-enabled" });
-        if (r?.ok && (r.value === "0" || r.value === "1")) {
-          qrFloatEnabled.value = r.value === "1";
-          try { localStorage.setItem("wft-qr-float-enabled", r.value); } catch (err) {}
-        }
-      } catch (e) { diagTick("app:catch", e); }
-      if (isQrPetWindow) {
-        petPrefsReady = true;
-        // pref 与 localStorage 不一致时, 值变化发生在 petPrefsReady=false 期间,
-        // watcher 被门控吞掉 → 必须按最终值补执行一次启停(第二轮深检 P3):
-        // 否则 Rust=0 时球隐藏但仍轮询 IPC; Rust=1 时球可见却无 WS/状态轮询。
-        // 各函数自身幂等(petStartTimers 有 petPollTimer 守卫, startPolling 先 stop)。
-        if (qrFloatEnabled.value) {
-          petStartTimers(); startPolling(); refreshStatus(); connectWs();
-        } else {
-          petStopTimers(); stopPolling(); closeWs(false);
-        }
-        syncPetVisibility();
-      }
-    })();
     // 昵称/自动昵称与 sender-id 同样是"WKWebView localStorage 可能不落盘"的配置:
     // localStorage 为空时回读 Rust pref, 避免重启后身份变回匿名。
     if (isDesktop) {
@@ -5561,56 +4509,6 @@ onMounted(() => {
         } catch (e) { diagTick("app:catch", e); }
       })();
     }
-    // Pet 窗: 恢复吸附记忆(无记忆=默认屏幕左侧中部) + 监听移窗做最近边吸附。
-    // onMoved 在拖拽期间持续触发, 防抖 140ms 静默后才真正贴边 —— 拖到哪都会吸回边缘。
-    if (isQrPetWindow) {
-      // :has() 兜底: 老内核(Chrome<105/macOS≤12.2)不识别 body:has(.qr-pet) 的透明
-      // 背景规则 → 整窗被 body 底色刷成深色方块; 类选择器全内核可用
-      document.body.classList.add("pet-bg-clear");
-      // [临时探针] boot = 页面启动+写通道存活; doc-over = 事件是否进了页面。
-      // 与 petEnter 的 enter/expand-fire 串联可精确定位悬停断链环节
-      petDiag({ fn: "boot", t: Date.now() });
-      // 在场轮询 + 30s 拓扑自愈; 悬浮码一开始就是关闭态时不启动
-      // (watcher 只在值变化时触发, 初值即 false 会让隐藏小窗永久轮询)
-      if (qrFloatEnabled.value) petStartTimers();
-      // 先监听后查询，覆盖启动竞态；后台/最小化/隐藏均恢复提醒。
-      listen("main-vis://changed", (e) => {
-        petMainStateVersion++;
-        petApplyMainState(e.payload);
-      }).then((un) => { if (setupDisposed) { un(); return; } unlistenMainVis = un; return petSyncMainState(); });
-      getCurrentWebviewWindow().onMoved(() => {
-        if (petResizing) return;   // 自己 setSize/setPosition 触发的移动不重复吸附
-        clearTimeout(petSnapTimer);
-        petSnapTimer = setTimeout(() => { petSnapTimer = null; petSnap().catch(() => {}); }, 140);
-      }).then((un) => { if (setupDisposed) un(); else unlistenPetMoved = un; });
-      // 首次落位信号: syncPetVisibility 等它再 show(防主屏默认位闪现); 2.5s 兜底
-      // 放行 —— 落位迟迟不成功时宁可在默认位显示, 也不能永远不显示悬浮球
-      petPlaced = new Promise((resolve) => { petPlacedResolve = resolve; });
-      // 后台落位完成/2.5s 兜底后告知 Rust: 主窗 2.5s 状态轮询里的强制显示从此才放行
-      petPlaced.then(() => tauriInvoke("pet_ready_cmd").catch(() => {}));
-      setTimeout(() => { if (petPlacedResolve) petPlacedResolve(); }, 2500);
-      (async () => {
-        try {
-          // 记忆从 Rust 文件加载(同步落盘可靠); 没有则默认屏幕左侧中部收拢。
-          // 先挂记忆(含 mon 显示器锚)再解析工作区, petWorkArea(true) 才找得到目标屏
-          const loaded = await petLoadDock();
-          if (!petDock && loaded) setPetDock(loaded);
-          // 落位带重试: 锁屏/显示器休眠期间 currentMonitor 可能拿不到 → petApply 失败,
-          // 窗口会停在错误坐标; 唤醒后自动重试落位自愈(最多 ~3 分钟, 成功即停)
-          for (let i = 0; i < 90; i++) {
-            const wa = await petWorkArea(true);
-            if (wa) {
-              if (!petDock) setPetDock({ edge: "left", cross: wa.h / 2 });
-              const ok = await petApply();   // 尺寸在执行时从状态推导, 排队不会与悬停展开交错
-              if (ok) break;
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        } finally {
-          if (petPlacedResolve) { petPlacedResolve(); petPlacedResolve = null; }
-        }
-      })();
-    }
     refreshControl();
     refreshAutostart();
     // 首次进入提示共享文件入口(仅桌面端, 不自动收起)
@@ -5620,7 +4518,7 @@ onMounted(() => {
     setTimeout(() => {
       if (!isQrPetWindow && Date.now() - lastCheckedAt() >= UPDATE_CHECK_INTERVAL_MS) checkUpdate(false);
     }, UPDATE_CHECK_DELAY_MS);
-  }
+  }   // end isDesktop（pet 窗初始化块已迁 app/usePetWindow.js）
   // 悬浮码窗在"关闭"状态下完全不拉数据/不轮询: 它只是个隐藏的 96px 小窗,
   // 之前无条件启动会让它持续 250ms IPC + WS + 3s/5s 轮询, 白耗电
   if (!(isQrPetWindow && !qrFloatEnabled.value)) {
@@ -5649,23 +4547,11 @@ onUnmounted(() => {
   window.removeEventListener("scroll", closeContextMenu, true);
   window.removeEventListener("resize", closeContextMenu);
   if (unlistenDl) unlistenDl();
-  if (unlistenQrFloat) unlistenQrFloat();
-  if (unlistenPetMoved) unlistenPetMoved();
-  if (unlistenMainVis) unlistenMainVis();
-  clearTimeout(petSnapTimer);
-  clearTimeout(petHoverTimer);
-  clearTimeout(petCloseTimer);
-  clearTimeout(petDropLeaveTimer);
-  petStopTimers();
+  // pet 域监听/定时器清理已随 app/usePetWindow.js 的 onUnmounted 接管
   clearInterval(wsWatchdogTimer);
   document.body.style.overflow = "";
   // Intro 自己负责 stopIntroSpy; App 这里没有该函数(旧调用会抛错并中断后续清理)
-  try { petDragUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
-  try { petProgressUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
-  try { petCopyUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
   try { appToastUnlisten?.(); } catch (e) { diagTick("app:catch", e); }
-  clearTimeout(petCopiedTimer);
-  clearTimeout(petUploadTimer);
   closeWs(false);
   stopPolling();
 });
@@ -5722,6 +4608,7 @@ async function toggleAutostart() {
 /* ---------- 运行状态/IP 定期刷新: DHCP 换 IP 后地址栏/二维码/统计保持最新 ---------- */
 let lastLanIp = "";
 let statusFail = 0;
+const DESKTOP_STATUS_FAIL_LIMIT = 3;   // 真桌面状态 invoke 连续超时该次数后提示一次(仅提示面)
 let lastForbiddenMsg = "";   // 403(公网未开令牌)去重: 同一文案只 toast 一次, 成功后复位
 let statusRefreshing = false;   // 2.5s 定时器不等待上一次: 慢网下会叠 5 个在途并乱序覆盖
 let mobileReprobing = false;
@@ -5856,7 +4743,14 @@ async function refreshStatus() {
     // 浏览器端连续失败 → 判定与服务失联: 状态回落为"已停止", 共享列表/聊天数据一并清空不再展示
     // 移动壳(isRealDesktop=false, isDesktop=true)同样累计失联: 否则电脑停机/断网后
     // 壳内永远显示最后一次的"运行中+陈旧列表", 无任何失联信号
-    if (!isRealDesktop && ++statusFail >= OFFLINE_FAILS) {
+    // 真桌面走 invoke: 共享目录挂死等会抛 IPC_TIMEOUT —— 此前真桌面失败完全静默。
+    // 只累计提示面, 不动 running 判定(服务可能仍在跑, 只是状态命令卡死);
+    // 连续 DESKTOP_STATUS_FAIL_LIMIT 次提示一次, 期间不重复刷屏, 恢复(成功轮询)即复位
+    if (isRealDesktop) {
+      if ((e?.message || "") === "IPC_TIMEOUT" && ++statusFail === DESKTOP_STATUS_FAIL_LIMIT) {
+        showToast("状态读取失败，请检查服务", "error");
+      }
+    } else if (++statusFail >= OFFLINE_FAILS) {
       offline.value = true;
       running.value = false;
       allFiles.value = [];
@@ -5881,7 +4775,9 @@ async function refreshStatus() {
     }
   } finally {
     clearTimeout(timer);
-    statusRefreshing = false;
+    // 代际守卫(二轮深检中-1): 会话重置(resetSessionState)已同步复位互斥位,
+    // 旧代际的 finally 不得清掉新代际的互斥位, 否则并发轮询乱序覆盖。
+    if (epoch === sessionEpoch) statusRefreshing = false;
   }
 }
 </script>
@@ -5903,11 +4799,11 @@ async function refreshStatus() {
       </template>
     </div>
   </div>
-  <div v-if="!isQrPetWindow" class="shell" :class="{ 'transfer-active': view === 'transfer' || mobileTabbed, 'has-wx-banner': isWeChat, 'real-desktop': isRealDesktop, 'has-mobile-tabs': mobileTabbed }">
+  <div v-if="!isQrPetWindow" class="shell" :class="{ 'transfer-active': view === 'transfer' || mobileTabbed, 'has-wx-banner': isWeChat, 'real-desktop': isRealDesktop, 'has-mobile-tabs': mobileTabbed, 'preview-remote': PREVIEW_REMOTE || PREVIEW_MIRROR }">
     <!-- 微信内置浏览器拦非微信域名下载: 顶部常驻引导(右上角 ⋯ → 在浏览器打开) -->
     <div v-if="isWeChat" class="wx-banner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/></svg> 当前在微信内打开，文件下载可能被拦截 —— 点右上角 <b>⋯</b> 选择「<b>在浏览器打开</b>」即可正常传输</div>
     <!-- ===== 侧边栏(仅桌面壳) ===== -->
-    <aside v-if="isDesktop && !mobileShell" class="sidebar" :class="{ collapsed: sidebarCollapsed }">
+    <aside v-if="(isDesktop || PREVIEW_REMOTE || PREVIEW_MIRROR) && !mobileShell" class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="brand">
         <a class="brand-home" :href="OFFICIAL_SITE_URL" target="_blank" rel="noopener noreferrer"
            title="打开 CC Flash 官网" aria-label="打开 CC Flash 官网"
@@ -5926,10 +4822,16 @@ async function refreshStatus() {
           <span v-if="unread > 0 && !sidebarCollapsed" class="nav-badge">{{ fmtUnread(unread) }}</span>
           <span v-else-if="unread > 0 && sidebarCollapsed" class="nav-dot" :title="`${unread} 条未读消息`" :aria-label="`${unread} 条未读消息`"></span>
         </button>
-        <button v-if="isRealDesktop && appModules.isVisible('service')" class="nav-item svc" :class="{ active: view === 'service' }" :title="appModules.title('service')" @click="setView('service')">
-          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span><span class="nav-label">{{ appModules.title("service") }}</span>
+        <button v-if="(isRealDesktop || PREVIEW_REMOTE) && appModules.isVisible('remote')" class="nav-item" :class="{ active: view === 'remote' }" :title="appModules.title('remote')" @click="setView('remote')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 21h7"/><path d="M12 16.5V21"/></svg></span><span class="nav-label">{{ appModules.title("remote") }}</span>
         </button>
-        <button v-if="(isRealDesktop || mobileShell) && appModules.isVisible('settings')" class="nav-item" :class="{ active: view === 'settings' }" :title="appModules.title('settings')" @click="setView('settings')">
+        <button v-if="(isRealDesktop || PREVIEW_MIRROR) && appModules.isVisible('mirror')" class="nav-item" :class="{ active: view === 'mirror' }" :title="appModules.title('mirror')" @click="setView('mirror')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4.9" y="2" width="14.2" height="20" rx="3"/><path d="M9.2 4.9h5.6"/><path d="M9.8 17.4 12 14.2l2.2 3.2z" fill="currentColor" stroke="none"/></svg></span><span class="nav-label">{{ appModules.title("mirror") }}</span>
+        </button>
+        <button v-if="(isRealDesktop || PREVIEW_REMOTE) && appModules.isVisible('service')" class="nav-item svc" :class="{ active: view === 'service' }" :title="appModules.title('service')" @click="setView('service')">
+          <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.8"/><path d="M6.6 7.2h.01M6.6 16.7h.01"/></svg></span><span class="nav-label">{{ appModules.title("service") }}</span>
+        </button>
+        <button v-if="(isRealDesktop || mobileShell || PREVIEW_REMOTE) && appModules.isVisible('settings')" class="nav-item" :class="{ active: view === 'settings' }" :title="appModules.title('settings')" @click="setView('settings')">
           <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span><span class="nav-label">{{ appModules.title("settings") }}</span>
         </button>
       </nav>
@@ -5945,9 +4847,9 @@ async function refreshStatus() {
     </aside>
 
     <!-- ===== 主区 ===== -->
-    <main class="main" :class="{ 'transfer-main': view === 'transfer', 'discover-main': view === 'discover', 'web': !isDesktop }">
+    <main class="main" :class="{ 'transfer-main': view === 'transfer', 'remote-main': view === 'remote', 'mirror-main': view === 'mirror', 'discover-main': view === 'discover', 'web': !isDesktop && !PREVIEW_REMOTE && !PREVIEW_MIRROR }">
       <!-- 顶部栏(桌面壳): 各页统一展示标题与地址; 传输页额外用房间头承载对话操作 -->
-      <div v-if="isRealDesktop" class="topbar">
+      <div v-if="isRealDesktop && view !== 'remote' && view !== 'mirror'" class="topbar">
         <div class="topbar-head">
           <h2>{{ viewTitle }}</h2>
           <div class="sub">{{ running ? (lanActive ? "同一局域网内的设备扫码或复制地址即可访问" : "仅本机模式 · 其他设备无法访问（到「CC设置」开启局域网）") : "服务未启动 —— 到「服务中心」页启动" }}</div>
@@ -5974,6 +4876,21 @@ async function refreshStatus() {
           </button>
         </div>
       </div>
+
+      <RemoteWorkspace
+        v-if="(isRealDesktop || PREVIEW_REMOTE) && view === 'remote'"
+        :service-running="running"
+        :preview-remote="PREVIEW_REMOTE"
+        @toast="(message, type, options) => showToast(message, type, options)"
+        @go-service="setView('service')"
+        @go-mirror="setView('mirror')"
+      />
+      <PhoneMirror
+        v-if="(isRealDesktop || PREVIEW_MIRROR) && view === 'mirror'"
+        :preview-mirror="PREVIEW_MIRROR"
+        @toast="(message, type) => showToast(message, type)"
+        @back="setView('transfer')"
+      />
 
       <!-- ===== 传输(合并入口, 微信式) ===== -->
       <template v-if="view === 'transfer'">
@@ -6049,7 +4966,7 @@ async function refreshStatus() {
             </div>
             <div class="tx-devices-sub"><span>附近设备</span>
               <button type="button" class="tx-devices-hint" aria-label="设备离线说明"
-                      title="设备离线后仍显示 3 分钟（显示最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿"
+                      title="设备离线后仍显示 1 分钟（显示最后活跃时间），之后自动从列表移除；收藏的设备始终保留在地址簿"
                       @click.stop="showDevicesOfflineHint">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.7"/><circle cx="12" cy="8" r=".9" fill="currentColor" stroke="none"/><path d="M12 11.2v5.6"/></svg>
               </button>
@@ -6265,6 +5182,11 @@ async function refreshStatus() {
                         <button @click="locateFile(it.r.name)">定位</button>
                         <button class="danger" @click="confirmDelete(it.r.name)">删除</button>
                       </div>
+                      <svg v-if="isFileViewed(it.r.name)" class="tx-stamp" viewBox="0 0 120 120" aria-hidden="true">
+                        <circle cx="60" cy="60" r="54" class="tx-stamp-ring" />
+                        <circle cx="60" cy="60" r="47" class="tx-stamp-ring thin" />
+                        <text x="60" y="70" text-anchor="middle" class="tx-stamp-text">已阅</text>
+                      </svg>
                     </div>
                   </div>
                 </div>
@@ -7316,7 +6238,7 @@ async function refreshStatus() {
   </div>
 
   <!-- 失联全屏(网页端): 电视"无信号"测试卡样式, 电脑/手机浏览器表现一致 -->
-  <div v-if="!isRealDesktop && offline" class="nosignal-overlay">
+  <div v-if="!isRealDesktop && !PREVIEW_REMOTE && offline" class="nosignal-overlay">
     <img class="ns-img" :src="noSignalImg" alt="无信号测试卡" />
     <h3><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 9.9a10 10 0 0 1 14.2 0"/><path d="M7.8 13a6 6 0 0 1 8.4 0"/><path d="M10.6 16a2.2 2.2 0 0 1 2.8 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg> 无信号</h3>
     <!-- 文案分工: 标题=状态, line=原因, sub=下一步; 浏览器端保持每行单行不折 -->

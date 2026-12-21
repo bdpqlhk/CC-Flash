@@ -31,10 +31,20 @@ npm run dev            # 仅前端 dev server（默认代理到本机 1688）
 ```bash
 npm run build                    # 前端 dist
 npm run check                    # cargo check
-npm test                         # Rust 单测（串行，当前 104 过 / 1 忽略）
-node --test src/*.test.js scripts/*.test.mjs  # 前端+脚本单测（当前 101 项）
+npm test                         # Rust 单测（串行，精简组合 242 过 / 7 忽略）
+node --test src/*.test.js scripts/*.test.mjs  # 前端+脚本单测（当前 127 项）
 npx tauri build                  # 当前平台安装包（macOS: .app/.dmg；Windows: NSIS）
 ```
+
+**Feature 门控与双形态发行（2026-12-16）**：Cargo `default` 是精简发行形态——不含鸿蒙 hosscrcpy（4.09 MiB）与 AirPlay 接收器（1.66 MiB）嵌入组件，合计省 5.75 MiB。按发行目标选形态：
+
+| 形态 | 命令 | 行为 |
+|---|---|---|
+| 精简（default） | `npx tauri build` | Android USB/无线投屏正常；鸿蒙/iPhone 无线投屏入口给出"此版本未包含该组件"的明确提示 |
+| 全功能 | `npx tauri build --features dist-full` | 三平台投屏组件全嵌入（发版默认形态；AirPlay 接收仅 Apple Silicon，Intel x64 包不含该组件） |
+| 按需调试 | `--features mirror-harmony` / `--features mirror-airplay` | 只开单个组件开发调试 |
+
+门控是编译期 `#[cfg(feature)]` 剔除（非运行期判空）；发版脚本与 CI（`scripts/ci-build-dmg.sh`、`scripts/build-all.sh`、`release.yml`）显式传 `share-v6,phone-mirror,mirror-harmony,mirror-airplay`，不会静默丢组件；CI 的 `test-full` 作业与发版日 `test` 作业跑全功能组合（clippy + 单测）兜底。
 
 macOS 自定义安装窗（需要 Xcode CLT 的 `SetFile`/`Rez`）：
 
@@ -58,6 +68,18 @@ bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/
 
 建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物。
 文字识别（百度通用文字识别）同样配置在统一文件 `baidu_ocr` 段（`{"api_key","secret_key"}`），或环境变量 `BAIDU_OCR_API_KEY`/`BAIDU_OCR_SECRET_KEY`；未配置时扫码仅识别二维码。
+
+#### 云端 Key 代理（可选回退）
+
+没有本地百度/讯飞 Key 时，可改用自部署的云端 Key 代理（部署见 [cloud-proxy/README.md](../cloud-proxy/README.md)）：
+在**运行 App 的环境**设置两个变量（沿用旧中继配置语义，不是百度/讯飞 Key）：
+
+- `CCFLASH_RELAY_URL`：服务基址（http/https，可带路径前缀），例如 `https://cloud.example.com`；
+- `CCFLASH_RELAY_HOST_TOKEN`：访问令牌（≥32 字符，与服务端 `CCFLASH_CLOUD_TOKEN` 同值）。
+
+客户端即把文字 OCR 与语音转写转发到该服务的 `/cloud/ocr`、`/cloud/iflytek`，上游 Key 只存在云端代理。
+**本地凭据始终优先**：任一上游配了本地凭证就直连官方接口。注意桌面 App 从 Finder/Dock 启动不继承 shell 环境变量，
+macOS 用 `launchctl setenv CCFLASH_RELAY_URL …` 后重启 App（或从终端启动），Windows 配置用户级环境变量后重启。
 
 Android（需 SDK/NDK；签名由环境变量注入，未设置时产出 unsigned 包）：
 

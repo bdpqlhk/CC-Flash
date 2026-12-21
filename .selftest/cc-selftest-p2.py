@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """CC Flash 自测 第 2 遍：手机浏览器(iPhone 393×852 触屏) + iPad(820×1180) 视口"""
-import pathlib, sys
+import os, pathlib, sys
 
 OUT = pathlib.Path("/tmp/ccflash-selftest"); OUT.mkdir(exist_ok=True)
+PORT_FILE = pathlib.Path.home() / ".ccflash-port"
+PORT = os.environ.get("CCFLASH_SELFTEST_PORT") or (PORT_FILE.read_text().strip() if PORT_FILE.exists() else "1688")
+BASE_URL = f"http://127.0.0.1:{PORT}"
 RES = []
 def check(name, ok, detail=""):
     RES.append((name, bool(ok), detail))
@@ -30,7 +33,7 @@ with sync_playwright() as p:
     ctx = browser.new_context(**iphone, locale="zh-CN")
     page = ctx.new_page()
     overflows = []
-    page.goto("http://127.0.0.1:1688/", wait_until="networkidle")
+    page.goto(f"{BASE_URL}/", wait_until="networkidle")
     page.wait_for_timeout(1200)
     page.screenshot(path=str(OUT / "p2-mobile-01-initial.png"))
 
@@ -83,7 +86,7 @@ with sync_playwright() as p:
                                user_agent="Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
                                locale="zh-CN")
     ip = ipad.new_page()
-    ip.goto("http://127.0.0.1:1688/", wait_until="networkidle")
+    ip.goto(f"{BASE_URL}/", wait_until="networkidle")
     ip.wait_for_timeout(1000)
     ip.screenshot(path=str(OUT / "p2-ipad-01.png"))
     fs2 = ip.evaluate("parseFloat(getComputedStyle(document.querySelector('.tx-input')).fontSize)")

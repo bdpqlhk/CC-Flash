@@ -1,0 +1,53 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-12 至 12-16 六遍深检、架构落地批与包体积双形态</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #f2b441;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#fff7e6;border-left:4px solid #f2b441;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-12 至 12-16 六遍深检、架构落地批与包体积双形态</h1>
+<div class="meta">范围：v1.3.2.6 之后到 2026-12-16 的全部改动（补历史断档）。全程台账留痕于 <code>.deep-audit/LEDGER.md</code>；<b>本段全部改动留工作树未提交，等发版指令</b>。应用版本 1.3.2。</div>
+<div class="callout"><b>结论</b>本段主线：① 六遍顺序全量深检（61,000+ 行全量）修复 2 项中级（debug 目录分裂、诊断导出黑名单尾斜杠安全洞）；② 低危项 + 健壮性三遍批（含 relay 房间接管 host-replaced 通知与清理解耦）；③ 架构落地批——上传队列与悬浮球最后两块迁出 App.vue（7,415→6,262 行），WS 事件契约与上传域单测上线；④ 包体积方案A落地——鸿蒙/AirPlay 组件平台化 feature 门控，精简 release DMG 实测 5.83MB（全功能 11.1MB，-47.5%），CI 补全功能门禁。</div>
+
+<h2>一、六遍顺序全量深检（12-15）</h2>
+<table>
+<tr><th>遍次</th><th>视角</th><th>结论</th></tr>
+<tr><td>1</td><td>通读建图</td><td>61,000+ 行全量（Rust 44,441 + 前端 17,018 + relay 2,484）</td></tr>
+<tr><td>2</td><td>并发/竞态</td><td>A1 实锤（debug 目录分裂），其余并发面干净</td></tr>
+<tr><td>3</td><td>生命周期/资源</td><td>清理链完整（worker join/杀子进程幂等、App.vue onUnmounted）</td></tr>
+<tr><td>4</td><td>失败路径</td><td>生产 panic 面干净（54/53 处 panic 全在测试区）</td></tr>
+<tr><td>5</td><td>安全</td><td>B1 实锤（诊断导出/导入黑名单尾斜杠漏 .debug 目录）</td></tr>
+<tr><td>6</td><td>跨端契约/平台差异</td><td>版本/常量/端点契约一致</td></tr>
+</table>
+<p>修复 2 项中级：① [A1] Pet 窗关闭写 <code>pref-qr-float-enabled</code> 落 app_config_dir 而前端读 ui_pref_dir——debug 包关闭悬浮码重启复活，改为同源；② [B1·安全] diagnostics 导出/导入黑名单带尾斜杠漏掉 <code>com.ccflash.app.debug</code>，debug 包 webview XSS 可借 IPC 写出凭据——对齐 pin.rs 无尾斜杠口径。遗留低危观察项 A5/A8/A9/A10/A11 留档不修。</p>
+
+<h2>二、低危修复 + 健壮性三遍（12-15 晚）</h2>
+<ul>
+<li>stderr_reader <code>.take(120)</code> 提前关 pipe 读端致子进程 EPIPE——改持续排空到 EOF、只限记录前 120 行。</li>
+<li>pairing 与 discovery 的主机名优先级相反——对齐 COMPUTERNAME→HOSTNAME。</li>
+<li>airplay.rs x86_64 分支死代码——按 cfg 拆两个 new；phone_mirror input.rs 门控差异澄清为必要设计并留注释。</li>
+<li><b>relay 房间接管通知</b>：接管前向旧 host 发 <code>host-replaced</code>；宿主收到即<b>停止重连</b>（初版走重连会与对方互顶乒乓，健壮性审查第 1 遍当场修正），HOST_REPLACED_ERROR 常量单点对应。</li>
+<li>[W1] 消息循环内 <code>?</code>/return 提前退出跳过清理块致 writer 悬挂——exit_error 变量 + break 收敛，循环后统一清理。</li>
+</ul>
+
+<h2>三、架构落地批（12-15 深夜）</h2>
+<ul>
+<li><b>上传队列迁移（B2 最后遗留）</b>：<code>src/app/useUploads.js</code>（403 行）——并发闸 3/整文件 XHR 工作流/401 暂停恢复/幂等键/批次合并/中断回执核对；宿主所有 + 可写引用注入（B 系模式）。</li>
+<li><b>Pet 窗抽离</b>：<code>src/app/usePetWindow.js</code>（930 行）——几何落位/吸附/悬停轮询/自愈/拖入上传/开关跨窗同步整域。</li>
+<li><b>WS 事件契约测试</b> <code>src/ws-events-contract.test.js</code>：从两侧源码正则提取广播/监听清单双向比对，事件失聪/僵尸广播构建期拦截。</li>
+<li><b>上传域单测</b> <code>src/use-uploads.test.js</code>（FakeXHR 7 用例）。</li>
+<li>App.vue 7,415 → <b>6,262 行</b>（-1,153）；模板 0 触及（UI 零变化硬证据）。迁移事故 3 处（误吞开行/块闭合/导入来源）全程留痕并修复；教训：巨石分段删除必须每段删后立即验证语法。</li>
+</ul>
+
+<h2>四、UI 四档实机核验与事故（12-16 凌晨）</h2>
+<ul>
+<li>自测 3 遍全绿：9 端点链路 / 新页面截图 / 浏览器四档带数据截图（1280/980/560/320，320 单列无遮挡溢出）。</li>
+<li>560 桌面壳三栏形态：迁移版 vs stash 基线版逐像素同构——既有设计非回归。</li>
+<li>事故如实留痕：[S1] osascript 按进程名误操作正式包（debug/正式 AX 同名）——已按 PID 修复，教训=共存时必须按 unix id 甄别；[S2] 测试脚本端口硬编码——改动态探测；[S3] stash 对照实验顺序瑕疵。</li>
+</ul>
+
+<h2>五、方案A：包体积双形态（12-16）</h2>
+<ul>
+<li><b>feature 门控</b>：Cargo 新增 <code>mirror-harmony</code>/<code>mirror-airplay</code>（依赖 phone-mirror），default 转精简发行形态、<code>dist-full</code> 聚合全功能；build.rs 按 CARGO_FEATURE_* 条件嵌入（鸿蒙 hosscrcpy 4.09MiB + unpack200/bridge、AirPlay 接收器 1.66MiB），provider 返回「此版本未包含该组件」明确文案（编译期剔除，非运行期判空）。</li>
+<li><b>量化</b>：嵌入资源精简 0.75 MiB / 全功能 6.67 MiB（构建期 cargo:warning 报告逐组件列出）；精简 debug DMG 24.11 MiB vs 全功能 30.29 MiB；<b>release 精简 DMG 实测 5.83MB vs 全功能 11.1MB（-47.5%）</b>。</li>
+<li><b>CI 门禁</b>：ci.yml 新增 <code>test-full</code> 作业（dist-full clippy+单测）；release.yml 发版日 test 作业升全功能组合——mirror-* 门控模块从「CI 永不编译」到每次推送必测。check-size.sh 分项阈值已有（APK 9.6/DMG 13.5/EXE 10.0 MB）。</li>
+<li><b>验证</b>：精简组合 cargo 242 过/7 忽略、全功能 251 过/7 忽略（门控差值恰 9 用例）、node 127、clippy 0 双组合；双包 appId 共存冒烟、D 角标图标核验、干净退出。</li>
+</ul>
+
+<div class="small">CC Flash · 工作树批次 · 2026-12-12 → 2026-12-16（未发版）</div>
+</body></html>

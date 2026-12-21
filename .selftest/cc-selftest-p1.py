@@ -3,6 +3,9 @@
 import json, os, pathlib, sys, time, urllib.request
 
 OUT = pathlib.Path("/tmp/ccflash-selftest"); OUT.mkdir(exist_ok=True)
+PORT_FILE = pathlib.Path.home() / ".ccflash-port"
+PORT = os.environ.get("CCFLASH_SELFTEST_PORT") or (PORT_FILE.read_text().strip() if PORT_FILE.exists() else "1688")
+BASE_URL = f"http://127.0.0.1:{PORT}"
 RES = []
 def check(name, ok, detail=""):
     RES.append((name, bool(ok), detail))
@@ -16,7 +19,7 @@ html_f = OUT / html_name; html_f.write_text("<h1>x</h1>", encoding="utf-8")
 
 _op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def api_chat():
-    return json.loads(_op.open(_op_request("http://127.0.0.1:1688/api/chat"), timeout=8).read())
+    return json.loads(_op.open(_op_request(f"{BASE_URL}/api/chat"), timeout=8).read())
 def _op_request(url):
     return urllib.request.Request(url)
 
@@ -25,12 +28,12 @@ from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     ctx = browser.new_context(viewport={"width": 1280, "height": 840}, locale="zh-CN")
-    ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin="http://127.0.0.1:1688")
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE_URL)
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
-    page.goto("http://127.0.0.1:1688/", wait_until="networkidle")
+    page.goto(f"{BASE_URL}/", wait_until="networkidle")
     page.wait_for_timeout(1200)
     page.screenshot(path=str(OUT / "p1-desktop-01-initial.png"))
 
@@ -148,7 +151,7 @@ with sync_playwright() as p:
 
     # 9. WS 实时（第二页面发消息，第一页面即时可见）
     page2 = ctx.new_page()
-    page2.goto("http://127.0.0.1:1688/", wait_until="networkidle")
+    page2.goto(f"{BASE_URL}/", wait_until="networkidle")
     ws_text = f"WS 实时同步 {EPOCH}"
     page2.fill(".tx-input", ws_text)
     page2.keyboard.press("Enter")

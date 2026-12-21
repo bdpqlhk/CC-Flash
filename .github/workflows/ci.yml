@@ -58,6 +58,43 @@ jobs:
       - name: 文档一致性校验(版本/下线特性/历史数字)
         run: bash scripts/check-docs.sh
 
+  # 全功能 feature 组合门禁(方案A 2026-12-16): default 是精简发行形态,
+  # mirror-harmony/mirror-airplay 门控的鸿蒙/AirPlay 模块只有本作业编译+测试。
+  # 没有它, 门控模块的破坏在 CI 恒绿, 直到发版构建才第一次暴露。
+  test-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: 安装 Linux 系统依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 前端生产构建
+        run: npm run build
+
+      - name: Rust clippy（全功能组合, 零警告门禁）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- -D warnings
+
+      - name: Rust 单测（全功能组合, 串行）
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- --test-threads=1
+
   # PR 平台门禁: Linux 通过不代表 Windows/macOS 能编译。Windows 的 PE 版本资源、
   # macOS 的 Info.plist/窗口能力、平台 cfg 分支只在 release tag 才暴露会让发版卡住。
   platform-check:
@@ -84,6 +121,11 @@ jobs:
         run: npm run build
       - name: Rust 平台编译检查
         run: cargo check --manifest-path src-tauri/Cargo.toml
+      # mirror-* 门控模块带 target_os="macos" cfg: Linux 上的 dist-full 作业编译不到
+      # 它们——macOS 腿必须以 dist-full 跑 lint, 否则门控模块破坏恒绿到发版日(二轮遍6高1)
+      - name: Rust clippy（macOS 全功能组合）
+        if: matrix.os == 'macos-latest'
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- -D warnings
 
   # Android 门禁(2026-12-04): gen/android 的 Rust 侧类型/cfg/target 错误此前只能等
   # 发版日 release.yml 才暴露。cargo check 不做链接, 无需 NDK; Gradle/Kotlin 侧仍由

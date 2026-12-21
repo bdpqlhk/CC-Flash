@@ -1,0 +1,128 @@
+@font-face {
+    font-family: "Noto Sans SC Display";
+    src: url("/fonts/noto-sans-sc-112-800.woff2") format("woff2");
+    font-weight: 800;
+    font-display: swap;
+    unicode-range: U+684C;
+}
+@font-face {
+    font-family: "Noto Sans SC Display";
+    src: url("/fonts/noto-sans-sc-116-800.woff2") format("woff2");
+    font-weight: 800;
+    font-display: swap;
+    unicode-range: U+8FDE;
+}
+@font-face {
+    font-family: "Noto Sans SC Display";
+    src: url("/fonts/noto-sans-sc-117-800.woff2") format("woff2");
+    font-weight: 800;
+    font-display: swap;
+    unicode-range: U+5171, U+4EAB, U+5373, U+8FDE;
+}
+@font-face {
+    font-family: "Noto Sans SC Display";
+    src: url("/fonts/noto-sans-sc-118-800.woff2") format("woff2");
+    font-weight: 800;
+    font-display: swap;
+    unicode-range: U+9762;
+}
+@font-face {
+    font-family: "Noto Sans SC Display";
+    src: url("/fonts/noto-sans-sc-119-800.woff2") format("woff2");
+    font-weight: 800;
+    font-display: swap;
+    unicode-range: U+70B9, U+FF0C;
+}
+
+.main.remote-main {
+    padding: 0 !important;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+}
+
+.main.remote-main > .remote-workspace {
+    flex: 1;
+    min-height: 0;
+}
+
+/* Browser preview uses the real desktop information architecture from UI v5. */
+.shell.preview-remote .sidebar {
+    background: var(--panel);
+    border-right-color: var(--card-border);
+    color: var(--text);
+}
+
+.shell.preview-remote .brand .t,
+.shell.preview-remote .side-foot {
+    color: var(--text2);
+}
+
+.shell.preview-remote .brand .logo {
+    position: relative;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(145deg, var(--accent2), var(--accent));
+}
+
+.shell.preview-remote .brand .logo-img {
+    display: none;
+}
+
+.shell.preview-remote .brand .logo::before {
+    content: "CC";
+    color: var(--on-accent);
+    font: 800 10px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: -0.04em;
+}
+
+.shell.preview-remote .side-foot .side-ver {
+    display: none;
+}
+
+.shell.preview-remote .side-foot::before {
+    content: "● 服务在线";
+    color: var(--success);
+    font-size: 11px;
+    font-weight: 650;
+}
+
+.shell.preview-remote .nav-item {
+    color: var(--text2);
+    font-size: 12px;
+}
+
+.shell.preview-remote .nav-item:hover {
+    background: var(--card-hover);
+    color: var(--text);
+}
+
+.shell.preview-remote .nav-item.active {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+    background: var(--accent-bg);
+    color: var(--accent-text);
+}
+
+.shell.preview-remote .app-foot {
+    color: var(--text3);
+}
+
+@media (max-width: 980px) {
+    .shell.preview-remote .sidebar {
+        background: var(--panel);
+        border-bottom-color: var(--card-border);
+    }
+
+    .shell.preview-remote .sidebar .nav-item {
+        min-height: 44px;
+    }
+
+    .shell.preview-remote .sidebar .brand-home {
+        min-height: 44px;
+    }
+
+    .shell.preview-remote .sidebar .nav-label {
+        display: inline;
+    }
+}

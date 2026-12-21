@@ -301,7 +301,11 @@ body:has(.tx-composer) .toast-container { bottom: calc(92px + env(safe-area-inse
 body:has(.shell.has-mobile-tabs) .toast-container { bottom: calc(148px + env(safe-area-inset-bottom, 0px)); }
 body:has(.dialog-overlay) .toast-container { bottom: auto; top: calc(12px + env(safe-area-inset-top, 0px)); }
 
-.toast-msg { padding: 12px 18px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; box-shadow: var(--shadow-lg); animation: toastIn 0.3s ease; border: 1px solid var(--card-border); display: flex; align-items: center; gap: 12px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.toast-msg { padding: 12px 18px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; box-shadow: var(--shadow-lg); animation: toastIn 0.3s ease; border: 1px solid var(--card-border); display: flex; align-items: center; gap: 12px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; background: #1f2430; color: #ffffff; }
+
+/* info/未指定类型: 中性深底白字——所有 toast 必有底色, 杜绝透明底文字浮在页面上看不清 */
+.toast-info, .toast-msg:not([class*="toast-"]) { background: #1f2430; color: #ffffff; border-color: rgba(255,255,255,0.14); }
+.toast-msg > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* Toast 内操作(撤销): 文本色按钮, 不抢提示本身 */
 .toast-act { flex-shrink: 0; padding: 2px 6px; border: none; border-radius: 5px; background: transparent; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
@@ -315,9 +319,9 @@ body:has(.dialog-overlay) .toast-container { bottom: auto; top: calc(12px + env(
     .toast-container { left: 16px; right: 16px; max-width: none; align-items: flex-end; bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
 }
 
-.toast-success { background: rgba(52,201,124,0.2); color: #5de8a0; }
+.toast-success { background: #0f9d6a; color: #ffffff; }
 
-.toast-error { background: rgba(242,89,107,0.2); color: #f57483; }
+.toast-error { background: #d1435b; color: #ffffff; }
 
 /* 点对点发送弹框 */
 

@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 700" width="960" height="700" data-generator="fireworks-tech-graph" data-schema-version="1" data-text-metrics="heuristic-v1" data-style-id="4" data-visual-theme="Notion Clean" data-diagram-type="data-flow" data-motion-scene="" data-semantic-profile="generic" data-semantic-valid="true" data-quality-profile="standard" data-max-bends-per-edge="12" data-max-total-bends="100" data-max-route-stretch="5.0" data-max-bridged-crossings="8" data-min-node-gap="0.0" data-min-container-gutter="0.0" data-min-label-clearance="2.0" data-min-segment-length="0.0">
+  <defs>
+    <marker id="arrowA" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrowB" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrowC" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrowE" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrowF" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/>
+    </marker>
+    <marker id="arrowG" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/>
+    </marker>
+    <marker id="arrowH" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d1d5db"/>
+    </marker>
+    <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', 'Microsoft JhengHei', 'SimHei', sans-serif; }
+    .title { font-size: 18px; font-weight: 700; fill: #111827; }
+    .subtitle { font-size: 13px; font-weight: 500; fill: #9ca3af; }
+    .section { font-size: 13px; font-weight: 700; fill: #9ca3af; letter-spacing: 1.4px; }
+    .section-sub { font-size: 12px; font-weight: 500; fill: #d1d5db; }
+    .node-title { font-weight: 700; fill: #111827; }
+    .node-sub { font-size: 12px; font-weight: 500; fill: #374151; }
+    .node-type { font-size: 11px; font-weight: 700; fill: #9ca3af; letter-spacing: 0.08em; }
+    .arrow-label { font-size: 12px; font-weight: 600; fill: #6b7280; }
+    .legend { font-size: 12px; font-weight: 500; fill: #6b7280; }
+    .footnote { font-size: 12px; font-weight: 500; fill: #9ca3af; }
+    .metric-label { font-size: 8.5px; font-weight: 700; fill: #9ca3af; text-transform: uppercase; }
+    .metric-value { font-size: 9.5px; font-weight: 700; fill: #111827; }
+    </style>
+  </defs>
+  <rect data-graph-role="background" width="960.0" height="700.0" fill="#ffffff"/>
+  <text x="48.0" y="48" text-anchor="start" class="title">CC Flash 桌面共享 v5 媒体与输入数据流</text>
+  <text x="48.0" y="72" text-anchor="start" class="subtitle">只编最新帧；在途字节限制；输入按 epoch / seq 校验，过期立即释放</text>
+  <line x1="48" y1="100" x2="912.0" y2="100" stroke="#e5e7eb" stroke-width="1"/>
+  <g id="host" data-graph-role="container" data-container-id="host" data-semantic-role="boundary" data-graph-bounds="32,112,928,272">
+  <rect data-graph-role="container" x="32.0" y="112.0" width="896.0" height="160.0" rx="4.0" fill="none" stroke="#e5e7eb" stroke-width="1.4"/>
+  <text x="50.0" y="136.0" class="section">宿主媒体管线上游</text>
+    <rect id="host-header" data-graph-role="reserved" data-reserved-kind="container-header" x="40" y="118" width="134" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="viewer" data-graph-role="container" data-container-id="viewer" data-semantic-role="boundary" data-graph-bounds="32,318,928,448">
+  <rect data-graph-role="container" x="32.0" y="318.0" width="896.0" height="130.0" rx="4.0" fill="none" stroke="#e5e7eb" stroke-width="1.4"/>
+  <text x="50.0" y="342.0" class="section">浏览器观看端</text>
+    <rect id="viewer-header" data-graph-role="reserved" data-reserved-kind="container-header" x="40" y="324" width="108" height="30" fill="none" stroke="none"/>
+  </g>
+  <g id="feedback" data-graph-role="container" data-container-id="feedback" data-semantic-role="boundary" data-graph-bounds="32,492,928,634">
+  <rect data-graph-role="container" x="32.0" y="492.0" width="896.0" height="142.0" rx="4.0" fill="none" stroke="#e5e7eb" stroke-width="1.4"/>
+  <text x="50.0" y="516.0" class="section">反馈控制面</text>
+    <rect id="feedback-header" data-graph-role="reserved" data-reserved-kind="container-header" x="40" y="498" width="95" height="30" fill="none" stroke="none"/>
+  </g>
+  <path id="bitrate-encoder" data-graph-role="edge" data-edge-id="bitrate-encoder" data-source="bitrate" data-target="encoder" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="4" data-route-stretch="1.17" data-bridges="" d="M 569,534 L 569,500 L 850,500 L 892,500 L 892,230 L 850,230 L 841,230 L 841,206" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="browser-input" data-graph-role="edge" data-edge-id="browser-input" data-source="decode" data-target="datachannel" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="6" data-route-stretch="1.251" data-bridges="" d="M 694,370 L 673.6,370 L 673.6,350 L 451,350 L 451,379 L 451,408 L 252.4,408 L 252.4,370 L 232,370" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="watchdog-rtc-bridge-mask" data-graph-role="bridge-mask" data-owner="watchdog-rtc" d="M 694,563 L 680,563 L 680,513 L 761.38,513 L 761.38,505 A 5 5 0 0 0 761.38,495 L 761.38,430 L 680,430 L 569,430 L 569,408" fill="none" stroke="#ffffff" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="watchdog-rtc" data-graph-role="edge" data-edge-id="watchdog-rtc" data-source="watchdog" data-target="rtc" data-edge-kind="flow" data-topic-id="" data-flow="feedback" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="5" data-route-stretch="1.581" data-bridges="761.38,500" d="M 694,563 L 680,563 L 680,513 L 761.38,513 L 761.38,505 A 5 5 0 0 0 761.38,495 L 761.38,430 L 680,430 L 569,430 L 569,408" fill="none" stroke="#9ca3af" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowF)"/>
+  <path id="capture-latest" data-graph-role="edge" data-edge-id="capture-latest" data-source="capture" data-target="latest" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 208,178 L 246,178" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="latest-pace" data-graph-role="edge" data-edge-id="latest-pace" data-source="latest" data-target="pace" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 396,178 L 434,178" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="pace-inflight" data-graph-role="edge" data-edge-id="pace-inflight" data-source="pace" data-target="inflight" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 584,178 L 622,178" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="inflight-encoder" data-graph-role="edge" data-edge-id="inflight-encoder" data-source="inflight" data-target="encoder" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 772,178 L 800,178" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="encoder-rtc-bridge-mask" data-graph-role="bridge-mask" data-owner="encoder-rtc" d="M 859,206 L 859,225 A 5 5 0 0 1 859,235 L 859,278 L 569,278 L 569,350" fill="none" stroke="#ffffff" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="encoder-rtc" data-graph-role="edge" data-edge-id="encoder-rtc" data-source="encoder" data-target="rtc" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="859,230;569,350" d="M 859,206 L 859,225 A 5 5 0 0 1 859,235 L 859,278 L 569,278 L 569,350" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="rtc-decode" data-graph-role="edge" data-edge-id="rtc-decode" data-source="rtc" data-target="decode" data-edge-kind="flow" data-topic-id="" data-flow="read" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 656,379 L 657.62,379 L 657.62,388 L 694,388" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <path id="decode-ack-bridge-mask" data-graph-role="bridge-mask" data-owner="decode-ack" d="M 781,408 L 781,428.4 L 887,428.4 A 5 5 0 0 0 897,428.4 L 902,428.4 L 902,616 L 252.4,616 L 252.4,572 L 232,572" fill="none" stroke="#ffffff" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="decode-ack" data-graph-role="edge" data-edge-id="decode-ack" data-source="decode" data-target="ack" data-edge-kind="flow" data-topic-id="" data-flow="feedback" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="5" data-route-stretch="1.463" data-bridges="892,428.4" d="M 781,408 L 781,428.4 L 887,428.4 A 5 5 0 0 0 897,428.4 L 902,428.4 L 902,616 L 252.4,616 L 252.4,572 L 232,572" fill="none" stroke="#9ca3af" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowF)"/>
+  <path id="ack-qos" data-graph-role="edge" data-edge-id="ack-qos" data-source="ack" data-target="qos" data-edge-kind="flow" data-topic-id="" data-flow="feedback" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="" d="M 232,554 L 233,554 L 233,563 L 270,563" fill="none" stroke="#9ca3af" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowF)"/>
+  <path id="qos-bitrate" data-graph-role="edge" data-edge-id="qos-bitrate" data-source="qos" data-target="bitrate" data-edge-kind="flow" data-topic-id="" data-flow="feedback" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="0" data-route-stretch="1.0" data-bridges="" d="M 444,563 L 482,563" fill="none" stroke="#9ca3af" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowF)"/>
+  <path id="input-gate-bridge-mask" data-graph-role="bridge-mask" data-owner="input-gate" d="M 232,388 L 233,388 L 233,379 L 247.4,379 A 5 5 0 0 0 257.4,379 L 270,379" fill="none" stroke="#ffffff" stroke-width="6.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path id="input-gate" data-graph-role="edge" data-edge-id="input-gate" data-source="datachannel" data-target="inject" data-edge-kind="flow" data-topic-id="" data-flow="control" data-motion-role="" data-motion-stage="" data-motion-order="" data-protocol="" data-via="" data-critical-path-id="" data-critical-hop="" data-critical-hops="" data-critical="false" data-bends="2" data-route-stretch="1.0" data-bridges="252.4,379" d="M 232,388 L 233,388 L 233,379 L 247.4,379 A 5 5 0 0 0 257.4,379 L 270,379" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrowA)"/>
+  <g id="node-capture" data-graph-role="node" data-node-id="capture" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="58,150,208,206">
+  <rect x="58.0" y="150.0" width="150.0" height="56.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="133.0" y="178.0" text-anchor="middle" class="node-title" font-size="18.0">屏幕采集</text>
+  <text x="133.0" y="200.0" text-anchor="middle" class="node-sub">SCK / WGC / PipeWire</text>
+  </g>
+  <g id="node-latest" data-graph-role="node" data-node-id="latest" data-semantic-role="double_rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="246,150,396,206">
+  <rect x="246.0" y="150.0" width="150.0" height="56.0" rx="4.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="2.0"/>
+  <rect x="252.0" y="156.0" width="138.0" height="44.0" rx="4" fill="none" stroke="#93c5fd" stroke-width="1.2" opacity="0.65"/>
+  <text x="321.0" y="178.0" text-anchor="middle" class="node-title" font-size="17.12">LatestFrame</text>
+  <text x="321.0" y="200.0" text-anchor="middle" class="node-sub">单槽替换旧帧</text>
+  </g>
+  <g id="node-pace" data-graph-role="node" data-node-id="pace" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="434,150,584,206">
+  <rect x="434.0" y="150.0" width="150.0" height="56.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="509.0" y="178.0" text-anchor="middle" class="node-title" font-size="18.0">Pacer</text>
+  <text x="509.0" y="200.0" text-anchor="middle" class="node-sub">按时间戳取最新帧</text>
+  </g>
+  <g id="node-inflight" data-graph-role="node" data-node-id="inflight" data-semantic-role="double_rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="622,150,772,206">
+  <rect x="622.0" y="150.0" width="150.0" height="56.0" rx="4.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="2.0"/>
+  <rect x="628.0" y="156.0" width="138.0" height="44.0" rx="4" fill="none" stroke="#93c5fd" stroke-width="1.2" opacity="0.65"/>
+  <text x="697.0" y="178.0" text-anchor="middle" class="node-title" font-size="18.0">In-flight</text>
+  <text x="697.0" y="200.0" text-anchor="middle" class="node-sub">码率 × (RTT + 50ms)</text>
+  </g>
+  <g id="node-encoder" data-graph-role="node" data-node-id="encoder" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="800,150,900,206">
+  <rect x="800.0" y="150.0" width="100.0" height="56.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="850.0" y="178.0" text-anchor="middle" class="node-title" font-size="18.0">H.264</text>
+  <text x="850.0" y="200.0" text-anchor="middle" class="node-sub">硬件优先</text>
+  </g>
+  <g id="node-datachannel" data-graph-role="node" data-node-id="datachannel" data-semantic-role="double_rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="58,350,232,408">
+  <rect x="58.0" y="350.0" width="174.0" height="58.0" rx="4.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="2.0"/>
+  <rect x="64.0" y="356.0" width="162.0" height="46.0" rx="4" fill="none" stroke="#93c5fd" stroke-width="1.2" opacity="0.65"/>
+  <text x="145.0" y="379.0" text-anchor="middle" class="node-title" font-size="18.0">InputGate</text>
+  <text x="145.0" y="401.0" text-anchor="middle" class="node-sub">bounded 64 · coalesce</text>
+  </g>
+  <g id="node-inject" data-graph-role="node" data-node-id="inject" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="270,350,444,408">
+  <rect x="270.0" y="350.0" width="174.0" height="58.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="357.0" y="379.0" text-anchor="middle" class="node-title" font-size="18.0">系统输入注入</text>
+  <text x="357.0" y="401.0" text-anchor="middle" class="node-sub">键鼠 · release-all</text>
+  </g>
+  <g id="node-rtc" data-graph-role="node" data-node-id="rtc" data-semantic-role="double_rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="482,350,656,408">
+  <rect x="482.0" y="350.0" width="174.0" height="58.0" rx="4.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="2.0"/>
+  <rect x="488.0" y="356.0" width="162.0" height="46.0" rx="4" fill="none" stroke="#93c5fd" stroke-width="1.2" opacity="0.65"/>
+  <text x="569.0" y="379.0" text-anchor="middle" class="node-title" font-size="18.0">WebRTC</text>
+  <text x="569.0" y="401.0" text-anchor="middle" class="node-sub">DTLS · SRTP · DC</text>
+  </g>
+  <g id="node-decode" data-graph-role="node" data-node-id="decode" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="694,350,868,408">
+  <rect x="694.0" y="350.0" width="174.0" height="58.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="781.0" y="379.0" text-anchor="middle" class="node-title" font-size="18.0">浏览器解码</text>
+  <text x="781.0" y="401.0" text-anchor="middle" class="node-sub">video + playinline</text>
+  </g>
+  <g id="node-ack" data-graph-role="node" data-node-id="ack" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="58,534,232,592">
+  <rect x="58.0" y="534.0" width="174.0" height="58.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="145.0" y="563.0" text-anchor="middle" class="node-title" font-size="18.0">Frame ACK</text>
+  <text x="145.0" y="585.0" text-anchor="middle" class="node-sub">arrival + RTT</text>
+  </g>
+  <g id="node-qos" data-graph-role="node" data-node-id="qos" data-semantic-role="double_rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="270,534,444,592">
+  <rect x="270.0" y="534.0" width="174.0" height="58.0" rx="4.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="2.0"/>
+  <rect x="276.0" y="540.0" width="162.0" height="46.0" rx="4" fill="none" stroke="#93c5fd" stroke-width="1.2" opacity="0.65"/>
+  <text x="357.0" y="563.0" text-anchor="middle" class="node-title" font-size="18.0">QoS 控制器</text>
+  <text x="357.0" y="585.0" text-anchor="middle" class="node-sub">queue / loss / FPS</text>
+  </g>
+  <g id="node-bitrate" data-graph-role="node" data-node-id="bitrate" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="482,534,656,592">
+  <rect x="482.0" y="534.0" width="174.0" height="58.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="569.0" y="563.0" text-anchor="middle" class="node-title" font-size="18.0">码率 / 分辨率</text>
+  <text x="569.0" y="585.0" text-anchor="middle" class="node-sub">降级阶梯</text>
+  </g>
+  <g id="node-watchdog" data-graph-role="node" data-node-id="watchdog" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="694,534,868,592">
+  <rect x="694.0" y="534.0" width="174.0" height="58.0" rx="4.0" fill="#f9fafb" stroke="#e5e7eb" stroke-width="1.8"/>
+  <text x="781.0" y="563.0" text-anchor="middle" class="node-title" font-size="18.0">Watchdog</text>
+  <text x="781.0" y="585.0" text-anchor="middle" class="node-sub">3 × heartbeat → stop</text>
+  </g>
+  <g id="capture-latest-label" data-graph-role="label" data-owner="capture-latest" data-graph-bounds="202.6,124,251.4,144">
+  <rect x="202.6" y="124.0" width="48.8" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="227.0" y="138.0" text-anchor="middle" class="arrow-label">frame</text>
+  </g>
+  <g id="latest-pace-label" data-graph-role="label" data-owner="latest-pace" data-graph-bounds="372.6,124,457.4,144">
+  <rect x="372.6" y="124.0" width="84.8" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="415.0" y="138.0" text-anchor="middle" class="arrow-label">take latest</text>
+  </g>
+  <g id="pace-inflight-label" data-graph-role="label" data-owner="pace-inflight" data-graph-bounds="562.16,124,643.84,144">
+  <rect x="562.16" y="124.0" width="81.67999999999999" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="603.0" y="138.0" text-anchor="middle" class="arrow-label">wait window</text>
+  </g>
+  <g id="encoder-rtc-label" data-graph-role="label" data-owner="encoder-rtc" data-graph-bounds="693.08,247,734.92,267">
+  <rect x="693.08" y="247.0" width="41.839999999999996" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="714.0" y="261.0" text-anchor="middle" class="arrow-label">H264</text>
+  </g>
+  <g id="decode-ack-label" data-graph-role="label" data-owner="decode-ack" data-graph-bounds="559.2,603,595.2,623">
+  <rect x="559.2" y="603.0" width="36.0" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="577.2" y="617.0" text-anchor="middle" class="arrow-label">ACK</text>
+  </g>
+  <g id="ack-qos-label" data-graph-role="label" data-owner="ack-qos" data-graph-bounds="221.7,509,281.3,529">
+  <rect x="221.7" y="509.0" width="59.599999999999994" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="251.5" y="523.0" text-anchor="middle" class="arrow-label">samples</text>
+  </g>
+  <g id="qos-bitrate-label" data-graph-role="label" data-owner="qos-bitrate" data-graph-bounds="435.12,509,490.88,529">
+  <rect x="435.12" y="509.0" width="55.76" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="463.0" y="523.0" text-anchor="middle" class="arrow-label">adjust</text>
+  </g>
+  <g id="bitrate-encoder-label" data-graph-role="label" data-owner="bitrate-encoder" data-graph-bounds="681.62,469,737.38,489">
+  <rect x="681.62" y="469.0" width="55.76" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="709.5" y="483.0" text-anchor="middle" class="arrow-label">target</text>
+  </g>
+  <g id="input-gate-label" data-graph-role="label" data-owner="input-gate" data-graph-bounds="198.3,325,304.7,345">
+  <rect x="198.3" y="325.0" width="106.4" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="251.5" y="339.0" text-anchor="middle" class="arrow-label">validated input</text>
+  </g>
+  <g id="watchdog-rtc-label" data-graph-role="label" data-owner="watchdog-rtc" data-graph-bounds="603.58,417,645.42,437">
+  <rect x="603.58" y="417.0" width="41.839999999999996" height="20" rx="6" fill="#ffffff" opacity="0.96"/>
+  <text x="624.5" y="431.0" text-anchor="middle" class="arrow-label">stop</text>
+  </g>
+  <g id="footer" data-graph-role="reserved" data-graph-bounds="48,672,209,688">
+  <text x="48.0" y="684.0" class="footnote">v5 · 最新帧优先、在途有限、输入过期即释放</text>
+  </g>
+</svg>

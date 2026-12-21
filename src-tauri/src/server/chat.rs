@@ -56,6 +56,41 @@ pub struct FileEvent {
 
 pub(crate) const FILE_EVENT_MAX: usize = 200;
 
+/// .bad-{stamp} 残留回收(遍B低5): pref 盘持续异常时每次启动都新增一个,
+/// 无界增长。改名保留前先清掉同名前缀的旧 bad 文件, 仅留最近 1 个。
+fn prune_stale_bad_files(path: &std::path::Path, prefix: &str) {
+    let dir = match path.parent() {
+        Some(dir) => dir,
+        None => return,
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut bads: Vec<(std::path::PathBuf, std::time::SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(prefix)
+                .then(|| {
+                    entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .map(|modified| (entry.path(), modified))
+                        .ok()
+                })
+                .flatten()
+        })
+        .collect();
+    if bads.len() < 2 {
+        return;
+    }
+    bads.sort_by_key(|(_, modified)| *modified);
+    for (stale, _) in bads[..bads.len() - 1].iter() {
+        let _ = std::fs::remove_file(stale);
+    }
+}
+
 pub(crate) fn file_events_file() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
@@ -77,6 +112,7 @@ pub(crate) fn file_events() -> &'static Mutex<VecDeque<FileEvent>> {
             Err(e) => {
                 // 与聊天历史同策略: 损坏文件不能静默按空表继续, 否则下一次
                 // record_file_event 会覆盖原文件, 历史永久消失。
+                prune_stale_bad_files(&path, "file-history.json.bad-");
                 let stamp = now_f64().trunc() as u64;
                 let bad = path.with_file_name(format!("file-history.json.bad-{stamp}"));
                 let kept = std::fs::rename(&path, &bad).is_ok();
@@ -124,7 +160,9 @@ pub(crate) fn load_chat_next_id() -> u64 {
 
 pub(crate) fn schedule_chat_next_id_save(id: u64) {
     static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(path) = chat_next_id_file() else { return };
+    let Some(path) = chat_next_id_file() else {
+        return;
+    };
     if PENDING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -136,7 +174,10 @@ pub(crate) fn schedule_chat_next_id_save(id: u64) {
             let (cur, ok) = {
                 let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
                 let cur = NEXT_CHAT_ID.load(Ordering::SeqCst).max(id);
-                (cur, write_secret_atomic(&path, cur.to_string().as_bytes()).is_ok())
+                (
+                    cur,
+                    write_secret_atomic(&path, cur.to_string().as_bytes()).is_ok(),
+                )
             };
             if !ok {
                 // 写失败不空转重试(否则磁盘故障+持续发消息会变成热自旋):
@@ -167,6 +208,7 @@ pub(crate) fn load_chat_history() -> VecDeque<ChatMsg> {
         Err(e) => {
             // 损坏时不能直接按空历史继续: 下一条消息会用新队列覆盖原文件, 旧记录
             // 永久消失。把原文件改名保留(用户/开发者还可人工恢复), 再以空历史启动。
+            prune_stale_bad_files(&path, "chat-history.json.bad-");
             let stamp = now_f64().trunc() as u64;
             let bad = path.with_file_name(format!("chat-history.json.bad-{stamp}"));
             let kept = std::fs::rename(&path, &bad).is_ok();
@@ -193,7 +235,8 @@ pub(crate) fn load_chat_history() -> VecDeque<ChatMsg> {
 
 /// 聊天历史落盘串行化: 调用方在锁内只做内存序列化, 慢磁盘 IO 交给 spawn_blocking。
 /// 序号保证"较新的快照不会被迟到的旧写覆盖"; 固定 tmp 名由保存锁串行化, 不会互相踩踏。
-pub(crate) static CHAT_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static CHAT_SAVE_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn chat_save_lock() -> &'static Mutex<u64> {
     static SAVED_SEQ: Mutex<u64> = Mutex::new(0);
     &SAVED_SEQ
@@ -220,7 +263,11 @@ pub(crate) fn chat_save_seq() -> u64 {
     CHAT_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-pub(crate) fn commit_chat_snapshot(saved: &Mutex<u64>, seq: u64, write: impl FnOnce() -> bool) -> bool {
+pub(crate) fn commit_chat_snapshot(
+    saved: &Mutex<u64>,
+    seq: u64,
+    write: impl FnOnce() -> bool,
+) -> bool {
     let mut saved = saved.lock().unwrap_or_else(|e| e.into_inner());
     if seq <= *saved {
         return true;
@@ -233,7 +280,9 @@ pub(crate) fn commit_chat_snapshot(saved: &Mutex<u64>, seq: u64, write: impl FnO
 }
 
 pub(crate) fn persist_chat_snapshot(path: &Path, seq: u64, json: &[u8]) {
-    if !commit_chat_snapshot(chat_save_lock(), seq, || write_chat_history_bytes(path, json)) {
+    if !commit_chat_snapshot(chat_save_lock(), seq, || {
+        write_chat_history_bytes(path, json)
+    }) {
         push_log_err("聊天历史落盘失败：请检查磁盘空间/权限，当前消息可能在重启后丢失".into());
     }
 }
@@ -256,8 +305,10 @@ pub(crate) fn schedule_chat_save(seq: u64, json: Option<Vec<u8>>) {
 }
 
 /// 文件事件的落盘与聊天同款：合并窗口 + 序号，确保迟到的旧快照不会覆盖新快照。
-pub(crate) static FILE_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub(crate) static FILE_SAVED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static FILE_SAVE_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+pub(crate) static FILE_SAVED_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn file_save_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
@@ -303,7 +354,12 @@ pub(crate) fn schedule_file_events_save() {
 }
 
 /// 上传完成后记账为一条"文件消息"，并广播 chat:new 让所有端刷新时间线。
-pub(crate) fn record_file_event(name: String, size: u64, uploader: String, sender_id: Option<String>) {
+pub(crate) fn record_file_event(
+    name: String,
+    size: u64,
+    uploader: String,
+    sender_id: Option<String>,
+) {
     {
         let mut q = file_events().lock().unwrap_or_else(|e| e.into_inner());
         // 同名重传只保留最新一条: 否则同一路径会在时间线里出现多张卡片
@@ -329,10 +385,10 @@ pub(crate) fn record_file_event(name: String, size: u64, uploader: String, sende
 /// 启动时判断是否需要额外告警"上次可能异常退出, 部分文件可能残留"。P5 崩溃自检。
 pub(crate) static NEXT_CHAT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 分配下一条聊天消息 id。落盘调度(schedule_chat_next_id_save 会 spawn OS 线程)
+/// 由调用方在锁外调用 —— 不能在 chat_log 临界区内起线程(遍2 P3-6)。
 pub(crate) fn next_chat_id() -> u64 {
-    let id = NEXT_CHAT_ID.fetch_add(1, Ordering::SeqCst) + 1;
-    schedule_chat_next_id_save(id);
-    id
+    NEXT_CHAT_ID.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// 单条消息计入历史预算的字符数(昵称 + 正文 + 引用快照)。
@@ -362,7 +418,6 @@ pub(crate) fn chat_log() -> &'static Mutex<VecDeque<ChatMsg>> {
         Mutex::new(q)
     })
 }
-
 
 // ---------------------------------------------------------------- //
 // WebSocket: 事件推送(聊天/列表/状态), 轮询为降级通道
@@ -526,11 +581,19 @@ pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
     // debug 构建(本地验证包)必须与正式包使用不同数据目录: 否则两者共用
     // discovery-id, 同时运行会让对端把同一 id 看到两个端口, 发送预检
     // (discoveredPeer 按 id 精确单条匹配)直接判"目标已更改", 且地址簿/收藏互相污染。
-    let dir_name = if cfg!(debug_assertions) { "com.ccflash.app.debug" } else { "com.ccflash.app" };
+    let dir_name = if cfg!(debug_assertions) {
+        "com.ccflash.app.debug"
+    } else {
+        "com.ccflash.app"
+    };
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").ok()?;
-        Some(Path::new(&home).join("Library/Application Support").join(dir_name))
+        Some(
+            Path::new(&home)
+                .join("Library/Application Support")
+                .join(dir_name),
+        )
     }
     #[cfg(target_os = "windows")]
     {
@@ -542,7 +605,11 @@ pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
         let base = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".config")))?;
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| Path::new(&h).join(".config"))
+            })?;
         Some(base.join(dir_name))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -620,8 +687,6 @@ pub(crate) async fn ctrl_status() -> Response {
     .into_response()
 }
 
-
-
 // ---------------------------------------------------------------- //
 // 聊天 REST API(自 api.rs 并入): GET/POST/DELETE /api/chat 与引用清洗
 // ---------------------------------------------------------------- //
@@ -679,10 +744,14 @@ pub(crate) async fn chat_get(
             return err(StatusCode::INTERNAL_SERVER_ERROR, "聊天历史序列化失败");
         }
     };
-    ([
-        (header::CONTENT_TYPE, "application/json"),
-        (header::CACHE_CONTROL, "no-store"),
-    ], body).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -706,7 +775,10 @@ pub(crate) struct ChatIn {
 /// 引用预览最多保留 200 个字符(与前端 startQuote 的 clampChars(200) 一致)。
 pub(crate) const QUOTE_PREVIEW_CHARS: usize = 200;
 pub(crate) fn quote_text(raw: &str) -> String {
-    let cleaned: String = raw.chars().filter(|c| *c != '\0' && *c != '\u{1}').collect();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| *c != '\0' && *c != '\u{1}')
+        .collect();
     let mut out: String = cleaned.chars().take(QUOTE_PREVIEW_CHARS).collect();
     if cleaned.chars().count() > QUOTE_PREVIEW_CHARS {
         out.push('…');
@@ -805,7 +877,12 @@ pub(crate) async fn chat_post(
             })
         };
         if let Some((nickname, message)) = stored {
-            return Some(ChatQuote { id, nickname, message, external: false });
+            return Some(ChatQuote {
+                id,
+                nickname,
+                message,
+                external: false,
+            });
         }
         // 只有直发通道允许客户端快照兜底(对端没有本机历史); 房间内未命中的 id
         // 一律丢弃, 不再接受客户端任意昵称/正文伪造引用。
@@ -827,7 +904,11 @@ pub(crate) async fn chat_post(
         }
         Some(ChatQuote {
             id: 0,
-            nickname: if fallback_nick.is_empty() { DEFAULT_NICK.into() } else { fallback_nick },
+            nickname: if fallback_nick.is_empty() {
+                DEFAULT_NICK.into()
+            } else {
+                fallback_nick
+            },
             message: fallback_msg,
             external: true,
         })
@@ -853,14 +934,9 @@ pub(crate) async fn chat_post(
             // ip 随历史落盘是 skip_serializing: 重启加载后 ip="" —— 此时回退为
             // 仅按 client_id 判重(客户端 UUID, 跨设备碰撞可忽略), 否则"响应丢失+
             // 服务重启后重试"会产生重复消息(X2-4)。新消息仍严格比对来源。
-            if let Some(existing) = q
-                .iter()
-                .rev()
-                .find(|m| {
-                    m.client_id.as_deref() == Some(cid)
-                        && (m.ip == peer_s || m.ip.is_empty())
-                })
-            {
+            if let Some(existing) = q.iter().rev().find(|m| {
+                m.client_id.as_deref() == Some(cid) && (m.ip == peer_s || m.ip.is_empty())
+            }) {
                 return Json(serde_json::json!({
                     "ok": true, "id": existing.id, "duplicate": true
                 }))
@@ -894,6 +970,8 @@ pub(crate) async fn chat_post(
         let seq = chat_save_seq();
         (msg, snap, seq)
     };
+    // id 高水位落盘调度会 spawn OS 线程: 挪到临界区之外(遍2 P3-6)
+    schedule_chat_next_id_save(msg.id);
     let save = chat_history_json(&snap);
     schedule_chat_save(seq, save);
     let id = msg.id;
@@ -955,5 +1033,3 @@ pub(crate) async fn chat_delete(
     broadcast_event("chat:changed");
     Json(serde_json::json!({ "ok": true })).into_response()
 }
-
-

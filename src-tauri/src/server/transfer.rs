@@ -36,10 +36,10 @@ pub(crate) fn collect_files(
     // 用 >= 而非 >: 否则 8 层目录里的文件(9 段)会进列表, 但 safe_rel_path 拒收 9 段,
     // 出现"列得出、下载/删除全 400"的自相矛盾
     if depth >= UPLOAD_MAX_DEPTH {
-        return false;   // 深度剪枝不是"文件过多"截断
+        return false; // 深度剪枝不是"文件过多"截断
     }
     if *visited >= FILES_LIST_MAX * 4 {
-        return true;   // 目录访问预算; 文件数预算在"确认可列"后判断(覆盖目录边界)
+        return true; // 目录访问预算; 文件数预算在"确认可列"后判断(覆盖目录边界)
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return false;
@@ -51,7 +51,9 @@ pub(crate) fn collect_files(
         }
         *visited += 1;
         let p = e.path();
-        let Some(rel) = relative_api_name(base, &p) else { continue };
+        let Some(rel) = relative_api_name(base, &p) else {
+            continue;
+        };
         // 先看自身类型再 follow: 指向目录的符号链接若先 metadata 会递归到共享目录之外
         // (并可形成环); 列表/下载/删除的越界校验虽会拒绝，也不能把界外文件名/metadata 列出来。
         let Ok(ft) = e.file_type() else { continue };
@@ -194,11 +196,16 @@ pub(crate) async fn files(
     .await;
     let Ok(Ok((out, _visited, truncated))) = collected else {
         // 闭包内 read_dir 失败或任务 panic: 明确报错而不是回空列表
-        return err(StatusCode::SERVICE_UNAVAILABLE, "共享目录暂时不可读，请检查磁盘或权限");
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "共享目录暂时不可读，请检查磁盘或权限",
+        );
     };
-    ([
-        (header::CACHE_CONTROL, "no-store"),
-    ], Json(serde_json::json!({ "files": out, "truncated": truncated }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "files": out, "truncated": truncated })),
+    )
+        .into_response()
 }
 
 pub(crate) async fn download(
@@ -429,7 +436,10 @@ pub(crate) async fn download(
                         Ok(Ok(0)) => None,
                         Ok(Ok(n)) => {
                             progress.fetch_add(n as u64, Ordering::Relaxed);
-                            Some((Ok(axum::body::Bytes::copy_from_slice(&buf[..n])), (r, guard, false, buf)))
+                            Some((
+                                Ok(axum::body::Bytes::copy_from_slice(&buf[..n])),
+                                (r, guard, false, buf),
+                            ))
                         }
                         Ok(Err(e)) => Some((Err(e), (r, guard, true, buf))),
                         Err(_) => Some((
@@ -638,7 +648,11 @@ pub(crate) async fn upload(
         .collect::<String>();
     let upload_id = (!upload_id.is_empty()).then_some(upload_id);
     // 请求头未经过 axum 解码, 在此解一次; safe_rel_path 不再解码(避免双重解码)
-    let Some(name) = percent_decode_str(raw).decode_utf8().ok().and_then(|s| safe_rel_path(&s, true)) else {
+    let Some(name) = percent_decode_str(raw)
+        .decode_utf8()
+        .ok()
+        .and_then(|s| safe_rel_path(&s, true))
+    else {
         return err(StatusCode::BAD_REQUEST, "缺少或非法的文件名");
     };
     // Windows MAX_PATH(260) 预检: 深目录整目录上传时 create_dir_all/open 会报
@@ -719,7 +733,9 @@ pub(crate) async fn upload(
     // 长文件名请求会在共享目录里留下列表不展示、应用内也删不掉的空目录。
     let base_for_len = name.rsplit('/').next().unwrap_or(name.as_str());
     if base_for_len.len() + 6 > 249 {
-        push_log_warn(format!("上传拒绝 {name}: 文件名过长(含 .ccup 标记超出上限)"));
+        push_log_warn(format!(
+            "上传拒绝 {name}: 文件名过长(含 .ccup 标记超出上限)"
+        ));
         return err(
             StatusCode::BAD_REQUEST,
             "文件名过长（含上传标记超出系统上限），请缩短文件名",
@@ -781,15 +797,23 @@ pub(crate) async fn upload(
         return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
     }
     let temp = import_temp_name(path.parent().expect("validated relative filename"));
-    let (mut stage, mut file) = match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
-        Ok(Ok((stage, file))) => (stage, tokio::fs::File::from_std(file)),
-        Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("创建临时文件失败: {e}")),
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "创建临时文件失败"),
-    };
+    let (mut stage, mut file) =
+        match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
+            Ok(Ok((stage, file))) => (stage, tokio::fs::File::from_std(file)),
+            Ok(Err(e)) => {
+                // UploadStage 未建成功(无 Drop 兜底): 补清刚建的父目录(遍3中低5)
+                if let Some(p) = path.parent() {
+                    prune_empty_dir_async(p.to_path_buf()).await;
+                }
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("创建临时文件失败: {e}"),
+                )
+            }
+            Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "创建临时文件失败"),
+        };
     if log_admit(peer) {
-        push_log(format!(
-            "上传开始 {name} (声明 {}) ← {peer}", humans(size)
-        ));
+        push_log(format!("上传开始 {name} (声明 {}) ← {peer}", humans(size)));
     }
     let started = std::time::Instant::now();
     let mut kick = ws_kick().subscribe(); // 停服信号: 立刻中止在途上传并清理
@@ -949,23 +973,38 @@ pub(crate) async fn upload(
         let _op = file_dir_lock(&canon_dir).blocking_lock();
         let candidate = dedup_rel_name(&share, &dest_name);
         let dest = share.join(&candidate);
-        let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
-        if base.len() + 6 > 249 { return Err(std::io::ErrorKind::InvalidInput.into()); }
+        let base = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        if base.len() + 6 > 249 {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
-            if dest.with_file_name(format!(".{base}.ccup")).as_os_str().encode_wide().count() > 259 {
+            if dest
+                .with_file_name(format!(".{base}.ccup"))
+                .as_os_str()
+                .encode_wide()
+                .count()
+                > 259
+            {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }
         stage.publish(&dest)?;
         Ok::<_, std::io::Error>(candidate)
-    }).await {
+    })
+    .await
+    {
         Ok(Ok(n)) => n,
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists =>
-            return err(StatusCode::CONFLICT, "同名文件或上传标记已存在"),
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput =>
-            return err(StatusCode::BAD_REQUEST, "文件名或路径过长"),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return err(StatusCode::CONFLICT, "同名文件或上传标记已存在")
+        }
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput => {
+            return err(StatusCode::BAD_REQUEST, "文件名或路径过长")
+        }
         Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("转正失败: {e}")),
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "转正失败"),
     };
@@ -984,12 +1023,24 @@ pub(crate) async fn upload(
     if !uploader.is_empty() {
         let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
         evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
-        up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
+        up.insert(
+            final_name.clone(),
+            UpMeta {
+                val: uploader.clone(),
+                seq: next_meta_seq(),
+            },
+        );
     }
     if let Some(sid) = sender_id.as_deref().filter(|s| !s.is_empty()) {
         let mut senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
         evict_oldest_meta(&mut senders, UPLOADERS_CAP - 1_000);
-        senders.insert(final_name.clone(), UpMeta { val: sid.to_string(), seq: next_meta_seq() });
+        senders.insert(
+            final_name.clone(),
+            UpMeta {
+                val: sid.to_string(),
+                seq: next_meta_seq(),
+            },
+        );
     }
     // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
     // 时间线仍能看到发送过的文件; 内部会广播 chat:new 让所有端刷新。
@@ -1283,7 +1334,9 @@ pub(crate) async fn upload_cancel(
     // 永不相等, 且集合只写不读 —— 该分支从未生效, 已删除(审查 S4)。
     let id = id.to_owned();
     let removed = tokio::task::spawn_blocking(move || {
-        if part.parent().and_then(|p| p.canonicalize().ok())
+        if part
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
             .zip(share.canonicalize().ok())
             .is_none_or(|(dir, root)| !dir.starts_with(root))
             || session_meta_id(&meta).as_deref() != Some(id.as_str())
@@ -1360,7 +1413,13 @@ pub(crate) async fn delete_file(
     .await
     .unwrap_or(fallback);
     let op_guard = file_dir_lock(&del_dir).lock().await;
-    if is_stage_name(&resolved_name.rsplit('/').next().unwrap_or("").to_ascii_lowercase()) {
+    if is_stage_name(
+        &resolved_name
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase(),
+    ) {
         return err(StatusCode::CONFLICT, "上传临时文件不可删除");
     }
     // 在途上传保护: active_uploads 的登记键是 .ccimport-*.ccpart 临时路径, 按最终名查
@@ -1376,7 +1435,9 @@ pub(crate) async fn delete_file(
             let base = name2.rsplit('/').next().unwrap_or("").to_string();
             let is_ccup = base.to_ascii_lowercase().ends_with(".ccup");
             let system_ccup = is_ccup && is_system_ccup(&share2.join(&name2));
-            let uploading = share2.join(&name2).parent()
+            let uploading = share2
+                .join(&name2)
+                .parent()
                 .and_then(|parent| read_ccup_prefix(&parent.join(format!(".{base}.ccup")), 256))
                 .is_some_and(|s| is_upload_token(ccup_marker_token(&s).0));
             (system_ccup, uploading)
@@ -1467,13 +1528,18 @@ pub(crate) async fn delete_file(
             resp
         }
         Err(e) => {
-            if log_admit(peer) {
-                push_log_err(format!("删除失败 {name}: {e} ← {}", peer));
+            if e.kind() == std::io::ErrorKind::NotFound {
+                // resolve(锁前)与删除之间文件被并发删除: 按资源不存在回报 404,
+                // 500 会让前端把竞态误判成服务端故障(遍2 P3-7)
+                err(StatusCode::NOT_FOUND, "文件不存在")
+            } else {
+                if log_admit(peer) {
+                    push_log_err(format!("删除失败 {name}: {e} ← {}", peer));
+                }
+                err(StatusCode::INTERNAL_SERVER_ERROR, format!("删除失败: {e}"))
             }
-            err(StatusCode::INTERNAL_SERVER_ERROR, format!("删除失败: {e}"))
         }
     };
     drop(op_guard);
     res
 }
-

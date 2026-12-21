@@ -1,0 +1,1337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>CC Flash 共享桌面</title>
+  <style>
+    :root,
+    [data-theme="signal"] {
+      --bg: #0b0e0d; --bg2: #101412; --panel: #141916; --card: #171d18;
+      --card-border: rgba(242,180,65,.12); --card-hover: #1b231c;
+      --text: #ece7d9; --text2: #a6b0a4; --text3: #8b968c;
+      --accent: #f2b441; --accent2: #c98b2d;
+      --accent-bg: rgba(242,180,65,.10); --accent-text: #f2c66b;
+      --on-accent: #17130a;
+      --success: #8fe0b0; --success-bg: rgba(143,224,176,.10);
+      --danger: #e86f5a; --danger-bg: rgba(232,111,90,.12);
+      --warning: #f2b441; --warning-bg: rgba(242,180,65,.12);
+    }
+    [data-theme="default"] {
+      --bg: #0d1017; --bg2: #111620; --panel: #151a23; --card: #161b26;
+      --card-border: rgba(255,255,255,.06); --card-hover: rgba(30,36,55,.9);
+      --text: #e1e4ed; --text2: #a6adc2; --text3: #7f89a5;
+      --accent: #4f8af7; --accent2: #7c6ff7; --accent-bg: rgba(79,138,247,.10); --accent-text: #7fb0ff;
+      --on-accent: #0b0e0d;
+      --success: #34c97c; --success-bg: rgba(52,201,124,.10);
+      --danger: #f2596b; --danger-bg: rgba(242,89,107,.10);
+      --warning: #f5a623; --warning-bg: rgba(245,166,35,.12);
+    }
+    [data-theme="rose"] {
+      --bg: #16151a; --bg2: #1a1920; --panel: #1f1e26; --card: #252430;
+      --card-border: rgba(235,150,175,.10); --card-hover: rgba(52,38,48,.95);
+      --text: #e8e2e8; --text2: #c2b2be; --text3: #a491a5;
+      --accent: #d96386; --accent2: #e4839f; --accent-bg: rgba(217,99,134,.10); --accent-text: #efa0b8;
+    }
+    [data-theme="purple"] {
+      --bg: #15121d; --bg2: #1a1626; --panel: #201a2e; --card: #261f36;
+      --card-border: rgba(190,160,255,.10); --card-hover: rgba(44,36,62,.95);
+      --text: #e6e1f2; --text2: #b2a9cf; --text3: #9890bf;
+      --accent: #a78bfa; --accent2: #8b7cf6; --accent-bg: rgba(167,139,250,.10); --accent-text: #c4b5fd;
+    }
+    [data-theme="amber"] {
+      --bg: #141109; --bg2: #191409; --panel: #1e1810; --card: #241d13;
+      --card-border: rgba(240,178,90,.10); --card-hover: rgba(56,44,24,.95);
+      --text: #ece4d2; --text2: #cbbd9f; --text3: #9c8f70;
+      --accent: #e59a2e; --accent2: #cf7d22; --accent-bg: rgba(229,154,46,.10); --accent-text: #eebc66;
+    }
+    [data-theme="mint"] {
+      --bg: #0f1712; --bg2: #131c16; --panel: #17221b; --card: #1c2a21;
+      --card-border: rgba(120,220,180,.10); --card-hover: rgba(28,52,40,.95);
+      --text: #e0ece4; --text2: #aecab9; --text3: #82a08f;
+      --accent: #35c299; --accent2: #6ed4b6; --accent-bg: rgba(53,194,153,.10); --accent-text: #86e0c5;
+    }
+    [data-mode="light"] {
+      --bg: #f4f6fa; --bg2: #edf0f5; --panel: #ffffff; --card: #ffffff;
+      --card-border: rgba(15,23,42,.10); --card-hover: rgba(15,23,42,.05);
+      --text: #232936; --text2: #5c6575; --text3: #59626f;
+      --accent-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --accent-text: color-mix(in srgb, var(--accent) 58%, #101828);
+      --success: #1f7a4d; --success-bg: rgba(31,122,77,.10);
+      --danger: #b3362a; --danger-bg: rgba(179,54,42,.10);
+      --warning: #8a5a12; --warning-bg: rgba(138,90,18,.12);
+    }
+    [data-mode="light"][data-theme="signal"] {
+      --bg: #f1efe7; --bg2: #e8e5db; --panel: #f8f6ef; --card: #fffdf7;
+      --card-border: rgba(27,33,28,.15); --card-hover: #efebe0;
+      --text: #1b211c; --text2: #4b544b; --text3: #4f5a51;
+      --accent: #a96f12; --accent2: #c28a2e;
+      --accent-bg: rgba(169,111,18,.12); --accent-text: #754d09;
+      --on-accent: #fffdf7;
+      --success: #287a56; --success-bg: rgba(40,122,86,.10);
+      --danger: #b84332; --danger-bg: rgba(184,67,50,.10);
+      --warning: #a96f12; --warning-bg: rgba(169,111,18,.12);
+    }
+    :root {
+      --ink: var(--text);
+      --muted: var(--text2);
+      --faint: var(--text3);
+      --line: var(--card-border);
+      --line-strong: color-mix(in srgb, var(--card-border) 70%, var(--text3));
+      --ground: var(--bg);
+      --paper: var(--card);
+      --blue: var(--accent);
+      --blue-soft: var(--accent-bg);
+      --mint: var(--success);
+      --mint-soft: var(--success-bg);
+      --amber: var(--warning);
+      --amber-soft: var(--warning-bg);
+      --coral: var(--danger);
+      --coral-soft: var(--danger-bg);
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--ground); color: var(--ink); }
+    body { font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; }
+    button:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+    .page { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; }
+    header {
+      min-height: 64px; padding: 10px clamp(16px, 4vw, 42px);
+      display: flex; align-items: center; justify-content: space-between; gap: 18px;
+      background: var(--panel); border-bottom: 1px solid var(--line);
+      position: sticky; top: 0; z-index: 8; backdrop-filter: blur(14px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; }
+    .brand-mark {
+      width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center;
+      background: linear-gradient(145deg,var(--accent2),var(--accent)); color: var(--on-accent);
+      font: 800 11px/1 var(--sans); box-shadow: 0 7px 18px rgba(15,23,42,.18);
+    }
+    .secure {
+      display: inline-flex; align-items: center; gap: 7px; color: var(--success);
+      font-size: 11px; font-weight: 700; padding: 6px 10px; border-radius: 999px;
+      background: var(--mint-soft); border: 1px solid var(--line);
+    }
+    .secure i, .state-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); }
+    main { width: min(1180px, 100%); margin: 0 auto; padding: 22px; }
+    .landing { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(300px, .9fr); gap: 20px; }
+    .intro-copy { padding: 32px; border-radius: 18px; background: var(--paper); border: 1px solid var(--line); }
+    h1 { margin: 0; font-size: clamp(34px, 4.8vw, 56px); line-height: 1; letter-spacing: -.035em; font-weight: 800; }
+    h1 span { color: var(--blue); }
+    .lead { margin: 17px 0 0; max-width: 60ch; color: var(--muted); line-height: 1.75; font-size: 14px; }
+    .join-box { margin-top: 24px; padding: 16px; border-radius: 14px; background: var(--blue-soft); border: 1px solid var(--line-strong); }
+    .join-box b { display: block; font-size: 14px; margin-bottom: 6px; }
+    .join-box p { margin: 0 0 13px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .button {
+      min-height: 40px; padding: 8px 13px; border-radius: 11px; border: 1px solid var(--line-strong);
+      background: var(--paper); color: var(--ink); display: inline-flex; align-items: center; justify-content: center;
+      gap: 7px; font-size: 12px; font-weight: 700; cursor: pointer;
+      transition: background .18s ease, border-color .18s ease, transform .18s ease;
+    }
+    .button:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--line-strong); background: var(--card-hover); }
+    .button.primary { background: var(--blue); border-color: var(--blue); color: var(--on-accent); box-shadow: 0 8px 18px color-mix(in srgb, var(--accent) 22%, transparent); }
+    .button.primary:hover:not(:disabled) { background: var(--accent2); border-color: var(--accent2); }
+    .button.danger { color: var(--danger); border-color: var(--line); background: var(--coral-soft); }
+    .button:disabled { opacity: .5; cursor: not-allowed; }
+    .landing-side { min-height: 330px; padding: 18px; border-radius: 18px; border: 1px solid var(--line); background: var(--paper); }
+    .landing-side-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; font-weight: 700; }
+    .landing-art {
+      position: relative; min-height: 210px; margin: 16px 0; overflow: hidden; border-radius: 14px;
+      background: radial-gradient(circle at 68% 20%, color-mix(in srgb, var(--on-accent) 22%, transparent), transparent 12rem), linear-gradient(145deg,var(--accent2),var(--accent));
+    }
+    .landing-art::before { content: ""; position: absolute; left: 13%; right: 13%; top: 16%; bottom: 18%; border: 1px solid color-mix(in srgb, var(--on-accent) 55%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--on-accent) 14%, transparent); }
+    .landing-art b { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); color: var(--on-accent); font-size: 14px; white-space: nowrap; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .fact { padding: 10px; border-radius: 10px; background: var(--bg2); border: 1px solid var(--line); }
+    .fact span, .fact b { display: block; }
+    .fact span { color: var(--muted); font-size: 11px; }
+    .fact b { margin-top: 3px; font-size: 12px; }
+    .session { display: none; }
+    .session.active { display: block; }
+    .viewer-stage { overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); box-shadow: 0 18px 46px rgba(23,33,52,.08); }
+    .viewer-top { min-height: 56px; display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--paper); color: var(--muted); font-size: 12px; }
+    .viewer-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; font-size: 11px; }
+    .viewer-top > b { font-size: 13px; white-space: nowrap; }
+    .state-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--bg2); color: var(--muted);
+      font-size: 11px; font-weight: 700; white-space: nowrap;
+    }
+    .host-inline { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    .security-pill { padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg2); color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .security-pill b { color: var(--ink); font-family: var(--mono); }
+    .link-button { min-height: 34px; padding: 6px 4px; border: 0; background: transparent; color: var(--blue); font-size: 12px; font-weight: 700; cursor: pointer; }
+    .viewer-canvas {
+      position: relative; min-height: 560px; overflow: hidden; background: var(--bg2);
+    }
+    .viewer-desktop {
+      position: absolute; inset: 0;
+      background: radial-gradient(circle at 68% 20%, color-mix(in srgb, var(--on-accent) 20%, transparent), transparent 18rem), linear-gradient(145deg,var(--accent2),var(--accent));
+    }
+    .viewer-desktop::after { content: ""; position: absolute; left: 70%; top: 18%; width: 18%; height: 38%; border: 1px solid color-mix(in srgb, var(--on-accent) 55%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--on-accent) 15%, transparent); }
+    .viewer-window { position: absolute; left: 10%; top: 16%; width: 54%; height: 52%; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-shadow: 0 18px 42px rgba(15,23,42,.20); }
+    .viewer-window-bar { height: 24px; display: flex; align-items: center; gap: 4px; padding: 0 9px; border-bottom: 1px solid var(--line); }
+    .viewer-window-bar i { width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+    .viewer-window-body { height: calc(100% - 24px); display: grid; grid-template-columns: 1fr 2fr; }
+    .viewer-window-side { border-right: 1px solid var(--line); background: var(--bg2); }
+    .viewer-window-lines { display: grid; align-content: start; gap: 9px; padding: 22px; }
+    .viewer-window-lines i { height: 7px; border-radius: 3px; background: var(--line-strong); }
+    .viewer-window-lines i:nth-child(1) { width: 40%; background: var(--accent); }
+    .viewer-window-lines i:nth-child(2) { width: 76%; }
+    .viewer-window-lines i:nth-child(3) { width: 58%; }
+    .viewer-window-lines i:nth-child(4) { width: 84%; margin-top: 12px; }
+    .remote-video {
+      position: absolute; inset: 0; z-index: 2; display: none; width: 100%; height: 100%;
+      background: #080a0f; object-fit: contain;
+    }
+    .viewer-canvas.streaming .remote-video { display: block; }
+    .viewer-canvas.streaming .viewer-desktop,
+    .viewer-canvas.streaming .empty { display: none; }
+    .viewer-canvas.input-active { outline: 3px solid var(--blue); outline-offset: -3px; }
+    .viewer-canvas.input-active .remote-video { cursor: none; }
+    .viewer-canvas.info-open .empty { visibility: hidden; opacity: 0; pointer-events: none; }
+    .empty {
+      position: absolute; left: 50%; top: 50%; z-index: 2; width: min(420px, calc(100% - 44px));
+      transform: translate(-50%,-50%); padding: 22px; border: 1px solid var(--line-strong);
+      border-radius: 14px; background: var(--paper); text-align: center; box-shadow: 0 16px 36px rgba(15,23,42,.16);
+      backdrop-filter: blur(12px);
+    }
+    .empty b { display: block; font-size: 15px; }
+    .empty span { display: block; margin-top: 7px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .viewer-banner {
+      position: absolute; left: 50%; top: 16px; z-index: 4; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--line);
+      border-radius: 8px; background: var(--paper); color: var(--success); font-size: 11px;
+      white-space: nowrap; box-shadow: 0 8px 22px rgba(15,23,42,.12);
+    }
+    .viewer-side {
+      position: absolute; top: 56px; right: 12px; z-index: 4; width: min(230px, calc(100% - 24px));
+      padding: 11px; border: 1px solid var(--line); border-radius: 10px;
+      background: var(--paper); box-shadow: 0 12px 28px rgba(15,23,42,.14);
+      color: var(--muted); font-size: 11px; backdrop-filter: blur(12px);
+    }
+    .viewer-side.hidden { display: none; }
+    .viewer-side > b { display: block; margin-bottom: 7px; color: var(--ink); font-size: 12px; }
+    .viewer-side .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 4px; border-top: 1px solid var(--line); }
+    .viewer-side .row:first-of-type { border-top: 0; padding-top: 8px; }
+    .viewer-side .row span { color: var(--muted); }
+    .viewer-side .row b { color: var(--ink); text-align: right; font-size: 11px; }
+    .viewer-toolbar {
+      position: absolute; left: 50%; bottom: 16px; z-index: 5; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 7px; max-width: calc(100% - 24px); padding: 7px;
+      border: 1px solid var(--line); border-radius: 12px; background: var(--paper);
+      box-shadow: 0 13px 32px rgba(15,23,42,.18);
+    }
+    .viewer-toolbar .button { min-height: 34px; }
+    .viewer-toolbar #reconnectButton:disabled { display: none; }
+    .viewer-toolbar .spacer { flex: 1; min-width: 4px; }
+    .icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .notice { display: none; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--amber-soft); color: var(--warning); font-size: 12px; line-height: 1.55; }
+    .notice.show { display: block; }
+    .notice.error { color: var(--danger); background: var(--coral-soft); border-color: var(--line); }
+    @media (max-width: 860px) {
+      main { padding: 16px; }
+      .landing { grid-template-columns: 1fr; }
+      .viewer-canvas { min-height: 500px; }
+    }
+    @media (max-width: 620px) {
+      header { min-height: 58px; padding: 9px 12px; }
+      .brand span:last-child { display: none; }
+      main { padding: 11px; }
+      .intro-copy { padding: 22px 18px; border-radius: 16px; }
+      h1 { font-size: clamp(34px, 12vw, 48px); }
+      .viewer-stage { border-radius: 15px; }
+      .viewer-top { min-height: 52px; padding: 8px 10px; }
+      .viewer-top > b, .host-inline, .security-pill { display: none; }
+      .viewer-top .link-button { margin-left: auto; }
+      .viewer-canvas { min-height: 440px; }
+      .viewer-window { left: 7%; top: 18%; width: 66%; height: 46%; }
+      .viewer-banner { max-width: calc(100% - 22px); overflow: hidden; text-overflow: ellipsis; }
+      .viewer-side { display: none; top: 52px; right: 10px; left: 10px; width: auto; }
+      .viewer-side.open { display: block; }
+      .viewer-side.hidden { display: none; }
+      .viewer-toolbar { left: 10px; right: 10px; bottom: 10px; transform: none; max-width: none; flex-wrap: wrap; }
+      .viewer-toolbar .button { flex: 1 1 auto; }
+      .viewer-toolbar .spacer { display: none; }
+    }
+    @media (max-width: 380px) {
+      .viewer-toolbar .button { padding: 7px 9px; }
+      .viewer-toolbar .button.danger { flex: 0 1 auto; }
+      .viewer-canvas { min-height: 410px; }
+    }
+    @media (max-width: 620px), (pointer: coarse) {
+      .button,
+      .link-button,
+      .viewer-toolbar .button {
+        min-height: 44px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .button { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div class="brand"><span class="brand-mark">CC</span><span>CC Flash 远程桌面</span></div>
+      <div class="secure"><i></i><span>连接码控制</span></div>
+    </header>
+    <main>
+      <section id="landing" class="landing">
+        <div class="intro-copy">
+          <h1>远程桌面，<br><span>连接后直接控制</span></h1>
+          <p class="lead">CC Flash 使用固定连接码找到目标设备。设备身份验证通过后直接建立控制；画面和输入只在当前会话租约内有效。</p>
+          <div class="join-box">
+            <b>连接远程设备</b>
+            <p id="ticketHint">正在校验本次控制票据。</p>
+            <button id="joinButton" class="button primary" type="button">开始控制</button>
+          </div>
+          <div id="landingNotice" class="notice"></div>
+        </div>
+        <div class="landing-side">
+          <div class="landing-side-head"><b>会话安全边界</b><span class="state-pill"><i></i>等待加入</span></div>
+          <div class="landing-art"><b>连接码直接控制</b></div>
+          <div class="facts">
+            <div class="fact"><span>连接</span><b>签名校验 / 自动接通</b></div>
+            <div class="fact"><span>恢复</span><b>当前控制窗口 / 5 分钟</b></div>
+          </div>
+        </div>
+      </section>
+      </section>
+
+      <section id="phoneMirrorPanel" class="panel phone-panel" hidden>
+        <div class="phone-panel-head">
+          <div>
+            <b>手机投屏</b>
+            <small id="phoneMirrorState">未启动</small>
+          </div>
+          <button id="phoneMirrorToggle" type="button">启动手机画面</button>
+        </div>
+        <div id="phoneMirrorStage" class="phone-stage" tabindex="0">
+          <video id="phoneVideo" autoplay playsinline></video>
+          <div id="phoneStageHint" class="phone-hint">启动后此处显示手机画面；点按/拖动/滚轮直接操控手机。</div>
+        </div>
+      </section>
+
+
+      <section id="session" class="session">
+        <div class="viewer-stage">
+          <div class="viewer-top">
+            <span class="brand-mark">CC</span>
+            <b>CC Flash · 远程桌面</b>
+            <span id="statePill" class="state-pill"><i></i><span>正在连接</span></span>
+            <span id="hostName" class="host-inline">共享会话</span>
+            <span class="security-pill">安全码 <b id="safetyCode">----</b></span>
+            <button id="toggleInfoButton" class="link-button" type="button" aria-expanded="true" aria-controls="viewerInfo">连接信息</button>
+          </div>
+          <div id="consoleStage" class="viewer-canvas" tabindex="0" aria-label="共享桌面画面">
+            <div class="viewer-desktop" aria-hidden="true">
+              <div class="viewer-window">
+                <div class="viewer-window-bar"><i></i><i></i><i></i></div>
+                <div class="viewer-window-body">
+                  <div class="viewer-window-side"></div>
+                  <div class="viewer-window-lines"><i></i><i></i><i></i><i></i></div>
+                </div>
+              </div>
+            </div>
+            <video id="remoteVideo" class="remote-video" autoplay playsinline></video>
+            <div id="stageEmpty" class="empty">
+              <b id="stageTitle">正在建立直接控制</b>
+              <span id="stageCopy">设备身份和连接码验证通过后会立即建立加密画面并启用输入。</span>
+            </div>
+            <div class="viewer-banner">
+              <svg class="icon" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+              <span id="viewerBannerText">正在建立连接码直接控制</span>
+            </div>
+            <aside id="viewerInfo" class="viewer-side" aria-label="连接信息">
+              <b>连接信息</b>
+              <div class="row"><span>路径</span><b id="transportText">局域网直连</b></div>
+              <div class="row"><span>会话</span><b id="viewState">正在连接</b></div>
+              <div class="row"><span>控制</span><b id="inputState">未启用</b></div>
+              <div class="row"><span>媒体</span><b id="mediaState">正在连接</b></div>
+              <div class="row"><span>画质</span><b id="qualityText">等待媒体</b></div>
+              <div class="row"><span>链路</span><b id="linkState">等待媒体</b></div>
+              <div class="row"><span>恢复</span><b id="resumeState">等待加入</b></div>
+            </aside>
+            <div class="viewer-toolbar" aria-label="观看端工具条">
+              <button id="controlButton" class="button primary" type="button" disabled>正在连接</button>
+              <button id="reconnectButton" class="button" type="button" disabled>重新连接</button>
+              <span class="spacer"></span>
+              <button id="fullscreenButton" class="button" type="button" aria-label="全屏">
+                <svg class="icon" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+              </button>
+              <button id="disconnectButton" class="button danger" type="button">断开</button>
+            </div>
+          </div>
+        </div>
+        <div id="sessionNotice" class="notice"></div>
+      </section>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const SESSION_KEY = "ccflash-share-session";
+      const THEME_IDS = new Set(["signal", "default", "rose", "mint", "purple", "amber"]);
+      const stage = $("consoleStage");
+      const video = $("remoteVideo");
+      const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+      let snapshot = null;
+      let socket = null;
+      let sessionId = "";
+      let pingTimer = 0;
+      let resumeDeadline = 0;
+      let resumeClock = 0;
+      let closedByUser = false;
+      let peerConnection = null;
+      let controlChannel = null;
+      let inputSeq = 0;
+      let startInputEpoch = 0;
+      let pointerPending = null;
+      let pointerRaf = 0;
+      let autoControlRequestKey = "";
+      let videoReady = false;
+      let telemetryTimer = 0;
+      let currentAppearanceMode = "dark";
+
+      function applyAppearance(theme, mode) {
+        const currentTheme = document.documentElement.dataset.theme || "signal";
+        const currentMode = document.documentElement.dataset.mode || "dark";
+        const nextTheme = THEME_IDS.has(theme) ? theme : currentTheme;
+        const requestedMode = ["light", "dark", "system"].includes(mode) ? mode : currentMode;
+        currentAppearanceMode = requestedMode;
+        const resolvedMode = requestedMode === "system"
+          ? (systemDark.matches ? "dark" : "light")
+          : requestedMode;
+        document.documentElement.dataset.theme = nextTheme;
+        document.documentElement.dataset.mode = resolvedMode;
+        document.documentElement.style.colorScheme = resolvedMode;
+      }
+      applyAppearance("signal", "dark");
+      systemDark.addEventListener?.("change", () => {
+        if (currentAppearanceMode === "system") applyAppearance(undefined, "system");
+      });
+      fetch("/api/info", { credentials: "same-origin", cache: "no-store" })
+        .then((response) => response.ok ? response.json() : null)
+        .then((info) => {
+          if (info && (info.uiTheme || info.uiMode)) applyAppearance(info.uiTheme, info.uiMode);
+        })
+        .catch(() => {});
+      const ticket = (() => {
+        const raw = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+        const value = new URLSearchParams(raw).get("t") || "";
+        return /^[A-Za-z0-9_-]{20,256}$/.test(value) ? value : "";
+      })();
+      try { sessionId = sessionStorage.getItem(SESSION_KEY) || ""; } catch (_) {}
+
+      function viewerPresentation(next) {
+        const mediaReady = !!next.capabilities?.media;
+        switch (next.state) {
+          case "waiting-approval":
+            return {
+              label: "正在连接", tone: "amber", banner: "正在建立连接码直接控制",
+              mediaLabel: "正在连接", stageTitle: "正在建立控制连接",
+              stageCopy: "正在校验设备身份和连接码。",
+              controlLabel: "正在连接"
+            };
+          case "view-only":
+            return {
+              label: "正在启用控制", tone: "amber", banner: "画面已连接 · 正在启用输入",
+              mediaLabel: mediaReady ? "媒体已连接" : "正在建立画面",
+              stageTitle: "正在启用远程输入",
+              stageCopy: next.capabilities?.reason || "正在完成控制通道。",
+              controlLabel: "正在启用控制"
+            };
+          case "control-requested":
+            return {
+              label: "正在启用控制", tone: "amber", banner: "正在完成控制通道",
+              mediaLabel: mediaReady ? "媒体已连接" : "正在建立画面",
+              stageTitle: "正在启用远程输入",
+              stageCopy: "连接码已验证，无需宿主再次批准。",
+              controlLabel: "正在启用控制"
+            };
+          case "control-granted":
+            return {
+              label: "控制已授权", tone: "amber", banner: "控制已授权 · 正在启用输入",
+              mediaLabel: mediaReady ? "媒体已连接" : "正在建立画面",
+              stageTitle: "正在启用远程输入",
+              stageCopy: "输入通道准备就绪后会自动启用，不需要重复批准。",
+              controlLabel: "释放控制"
+            };
+          case "input-active":
+            return {
+              label: "控制中", tone: "mint", banner: "控制中 · 输入仅在当前租约内有效",
+              mediaLabel: "画面已连接", stageTitle: "控制已启用",
+              stageCopy: "键盘和指针输入仅在当前会话和控制租约内有效。",
+              controlLabel: "释放控制"
+            };
+          case "reconnecting":
+            return {
+              label: "正在恢复", tone: "amber", banner: "正在恢复控制 · 输入已释放",
+              mediaLabel: "正在恢复", stageTitle: "正在重新建立媒体连接",
+              stageCopy: "控制已经释放，加密媒体恢复后会自动继续。",
+              controlLabel: "等待恢复"
+            };
+          case "suspended":
+            return {
+              label: "已暂停", tone: "amber", banner: "共享已暂停 · 输入已释放",
+              mediaLabel: "已暂停", stageTitle: "共享已暂停",
+              stageCopy: "画面和输入均已停止，宿主恢复后按当前共享策略继续。",
+              controlLabel: "已暂停"
+            };
+          case "ended":
+            return {
+              label: "已安全结束", tone: "danger", banner: "控制已结束 · 当前票据不可再次使用",
+              mediaLabel: "已结束", stageTitle: "共享已结束",
+              stageCopy: next.endedReason === "host-ended"
+                ? "宿主已结束本次共享，票据和恢复凭证均已销毁。"
+                : "本次控制已关闭，请返回 CC Flash 重新连接。",
+              controlLabel: "共享已结束"
+            };
+          default:
+            return {
+              label: "等待状态", tone: "muted", banner: "正在读取共享状态",
+              mediaLabel: "等待状态", stageTitle: "正在读取共享状态",
+              stageCopy: "请稍候，正在同步当前会话权限。",
+              controlLabel: "正在读取控制状态"
+            };
+        }
+      }
+
+      function toneColor(tone) {
+        return {
+          mint: "var(--mint)",
+          amber: "var(--amber)",
+          danger: "var(--coral)",
+          muted: "var(--faint)"
+        }[tone] || "var(--faint)";
+      }
+
+      function setNotice(id, text, error) {
+        const node = $(id);
+        node.textContent = text || "";
+        node.classList.toggle("show", !!text);
+        node.classList.toggle("error", !!error);
+      }
+
+      function rememberSession(id) {
+        if (!id) return;
+        try { sessionStorage.setItem(SESSION_KEY, id); } catch (_) {}
+      }
+
+      function forgetSession() {
+        try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+      }
+
+      function updateResumeClock() {
+        const remaining = resumeDeadline
+          ? Math.max(0, Math.ceil((resumeDeadline - Date.now()) / 1000))
+          : 0;
+        $("resumeState").textContent = snapshot?.viewer
+          ? (snapshot.state === "ended" ? "已结束" : `${remaining} 秒`)
+          : "等待加入";
+      }
+
+      function startResumeClock() {
+        if (!resumeClock) {
+          resumeClock = setInterval(updateResumeClock, 1000);
+        }
+        updateResumeClock();
+      }
+
+      function stopResumeClock() {
+        clearInterval(resumeClock);
+        resumeClock = 0;
+        resumeDeadline = 0;
+        updateResumeClock();
+      }
+
+      function wsUrl() {
+        return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/share";
+      }
+
+      function send(payload) {
+        if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+        socket.send(JSON.stringify({ v: 5, sessionId, ...payload }));
+        return true;
+      }
+
+      function closeSocket() {
+        clearInterval(pingTimer);
+        pingTimer = 0;
+        if (socket) {
+          socket.onclose = null;
+          socket.close(1000, "viewer-closed");
+          socket = null;
+        }
+      }
+
+      function closePeer() {
+        clearInterval(telemetryTimer);
+        telemetryTimer = 0;
+        if (pointerRaf) cancelAnimationFrame(pointerRaf);
+        pointerRaf = 0;
+        pointerPending = null;
+        videoReady = false;
+        video.pause();
+        video.srcObject = null;
+        stage.classList.remove("streaming", "input-active");
+        if (controlChannel) {
+          controlChannel.onopen = null;
+          controlChannel.onclose = null;
+          controlChannel.onerror = null;
+          controlChannel.onmessage = null;
+          try { controlChannel.close(); } catch (_) {}
+          controlChannel = null;
+        }
+        if (peerConnection) {
+          peerConnection.ontrack = null;
+          peerConnection.ondatachannel = null;
+          peerConnection.onconnectionstatechange = null;
+          try { peerConnection.close(); } catch (_) {}
+          peerConnection = null;
+        }
+      }
+
+      function startTelemetry(connection) {
+        clearInterval(telemetryTimer);
+        let lastBytes = 0;
+        let lastAt = performance.now();
+        telemetryTimer = setInterval(async () => {
+          if (peerConnection !== connection || socket?.readyState !== WebSocket.OPEN) return;
+          try {
+            const report = await connection.getStats();
+            let framesDecoded = 0;
+            let framesDropped = 0;
+            let bytesReceived = 0;
+            let rttMs = 0;
+            let queueMs = 0;
+            report.forEach((item) => {
+              if (item.type === "inbound-rtp" && item.kind === "video") {
+                framesDecoded = item.framesDecoded || 0;
+                framesDropped = item.framesDropped || 0;
+                bytesReceived = item.bytesReceived || 0;
+                queueMs = item.jitterBufferEmittedCount
+                  ? Math.round((item.jitterBufferDelay || 0) / item.jitterBufferEmittedCount * 1000)
+                  : 0;
+              }
+              if (item.type === "candidate-pair" && item.state === "succeeded") {
+                rttMs = Math.round((item.currentRoundTripTime || 0) * 1000);
+              }
+            });
+            const now = performance.now();
+            const bitrateBps = Math.max(0, Math.round(
+              (bytesReceived - lastBytes) * 8 / Math.max(0.001, (now - lastAt) / 1000)
+            ));
+            lastBytes = bytesReceived;
+            lastAt = now;
+            send({
+              type: "telemetry",
+              framesDecoded,
+              framesDropped,
+              queueMs,
+              rttMs,
+              bitrateBps
+            });
+          } catch (_) {}
+        }, 1000);
+      }
+
+      function setStage(title, copy) {
+        $("stageTitle").textContent = title;
+        $("stageCopy").textContent = copy;
+        $("stageEmpty").style.display = "";
+      }
+
+      function setVideoReady(ready) {
+        videoReady = ready;
+        stage.classList.toggle("streaming", ready);
+        if (ready) {
+          $("mediaState").textContent = "画面已连接";
+          setNotice("sessionNotice", "", false);
+        }
+      }
+
+      function isInputActive() {
+        return snapshot?.state === "input-active"
+          && snapshot?.capabilities?.input
+          && controlChannel?.readyState === "open";
+      }
+
+      function sendInput(event) {
+        if (!isInputActive()) return false;
+        inputSeq += 1;
+        try {
+          controlChannel.send(JSON.stringify({
+            v: 5,
+            type: "input",
+            epoch: snapshot.epoch,
+            seq: inputSeq,
+            sourceRevision: snapshot.metrics?.sourceRevision || "unavailable",
+            event
+          }));
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function attachControlChannel(channel) {
+        controlChannel = channel;
+        channel.binaryType = "arraybuffer";
+        channel.onopen = () => {
+          if (snapshot?.state === "control-granted") requestInputActivation();
+        };
+        channel.onclose = () => {
+          if (controlChannel === channel) controlChannel = null;
+        };
+        channel.onerror = () => {
+          if (snapshot?.state === "input-active") {
+            setNotice("sessionNotice", "输入通道中断，控制已不可用。", true);
+          }
+        };
+        channel.onmessage = (event) => {
+          let message;
+          try { message = JSON.parse(event.data); } catch (_) { return; }
+          if (message?.type === "input-error") {
+            setNotice("sessionNotice", "远程输入未被接受，正在等待控制通道重新就绪。", true);
+          }
+        };
+      }
+
+      function waitForIceGathering(connection) {
+        return new Promise((resolve) => {
+          if (connection.iceGatheringState === "complete") {
+            resolve();
+            return;
+          }
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            connection.removeEventListener("icegatheringstatechange", onChange);
+            clearTimeout(timer);
+            resolve();
+          };
+          const onChange = () => {
+            if (connection.iceGatheringState === "complete") finish();
+          };
+          const timer = setTimeout(finish, 6000);
+          connection.addEventListener("icegatheringstatechange", onChange);
+        });
+      }
+
+      async function acceptWebRtcOffer(message) {
+        if (message.sessionId !== sessionId || typeof message.sdp !== "string") return;
+        if (typeof RTCPeerConnection !== "function") {
+          setStage("当前控制窗口不支持媒体直连", "请更新 CC Flash 后重试。");
+          return;
+        }
+        if (!message.sdp.startsWith("v=0") || message.sdp.length > 160 * 1024) {
+          setNotice("sessionNotice", "宿主返回的媒体描述无效。", true);
+          return;
+        }
+        closePeer();
+        setStage("正在建立加密画面", "已收到宿主媒体描述，正在完成浏览器直连协商。");
+        const connection = new RTCPeerConnection({
+          iceServers: [],
+          bundlePolicy: "max-bundle"
+        });
+        peerConnection = connection;
+        connection.ontrack = (event) => {
+          if (peerConnection !== connection) return;
+          video.srcObject = event.streams[0] || new MediaStream([event.track]);
+          video.play().catch(() => {
+            setStage("画面需要手动播放", "浏览器阻止了自动播放，点击共享画面即可继续。");
+          });
+        };
+        connection.ondatachannel = (event) => {
+          if (event.channel.label === "cc-control") attachControlChannel(event.channel);
+        };
+        connection.onconnectionstatechange = () => {
+          if (peerConnection !== connection) return;
+          const state = connection.connectionState;
+          if (state === "connected") {
+            $("mediaState").textContent = videoReady ? "画面已连接" : "媒体已连接";
+            startTelemetry(connection);
+          } else if (state === "failed" || state === "closed") {
+            $("mediaState").textContent = "连接中断";
+            setStage("媒体连接中断", "控制已释放，正在等待宿主重新建立加密媒体。");
+            closePeer();
+          } else if (state === "disconnected") {
+            $("mediaState").textContent = "连接波动";
+            setStage("媒体连接波动", "输入必须先释放；连接无法恢复时会自动重新协商。");
+          }
+        };
+        try {
+          await connection.setRemoteDescription({ type: "offer", sdp: message.sdp });
+          const answer = await connection.createAnswer();
+          await connection.setLocalDescription(answer);
+          await waitForIceGathering(connection);
+          if (peerConnection !== connection) return;
+          const sdp = connection.localDescription?.sdp || "";
+          if (!sdp.startsWith("v=0")) throw new Error("answer 生成失败");
+          if (!send({ type: "media-answer", sdp })) {
+            throw new Error("远程控制连接已断开");
+          }
+          $("mediaState").textContent = "正在验证媒体";
+        } catch (error) {
+          if (peerConnection === connection) closePeer();
+          setStage("媒体协商失败", error?.message || "无法完成浏览器与宿主的 WebRTC 协商。");
+          setNotice("sessionNotice", "媒体协商失败，请确认两台设备处于同一局域网后重试。", true);
+        }
+      }
+
+      function requestInputActivation() {
+        if (!snapshot || snapshot.state !== "control-granted") return;
+        if (startInputEpoch === snapshot.epoch) return;
+        if (!send({ type: "start-input", epoch: snapshot.epoch })) return;
+        startInputEpoch = snapshot.epoch;
+        setNotice("sessionNotice", "控制已获批准，正在启用输入通道…", false);
+      }
+
+      function render(next) {
+        snapshot = next;
+        sessionId = next.sessionId;
+        if (next.uiTheme || next.uiMode) applyAppearance(next.uiTheme, next.uiMode);
+        const presentation = viewerPresentation(next);
+        if (next.state === "ended") {
+          forgetSession();
+          stopResumeClock();
+        } else {
+          rememberSession(sessionId);
+          resumeDeadline = Date.now() + Math.max(0, Number(next.viewer?.resumeExpiresInSec || 0)) * 1000;
+          startResumeClock();
+        }
+        $("landing").style.display = "none";
+        $("session").classList.add("active");
+        $("hostName").textContent = next.sourceLabel || "共享会话";
+        $("safetyCode").textContent = next.safetyCode
+          || (next.state === "ended" ? "已销毁" : "待媒体建立");
+        $("statePill").querySelector("span").textContent = presentation.label;
+        $("statePill").querySelector("i").style.background = toneColor(presentation.tone);
+        $("viewState").textContent = next.capabilities?.view ? "已批准" : next.state === "ended" ? "已结束" : "未批准";
+        $("inputState").textContent = next.capabilities?.input ? "输入已启用" : next.state === "control-granted" ? "已授权，正在连接" : "未启用";
+        $("mediaState").textContent = videoReady ? "画面已连接" : presentation.mediaLabel;
+        const targetWidth = Number(next.metrics?.targetWidth || 1280);
+        const targetHeight = Number(next.metrics?.targetHeight || 720);
+        const targetFps = Number(next.metrics?.targetFps || 15);
+        const qualityLabel = targetHeight >= 1080 ? "1080p" : `${targetHeight}p`;
+        const qualityText = `${qualityLabel} · ${targetFps} fps`;
+        $("qualityText").textContent = `${qualityText} · ${targetWidth}×${targetHeight}`;
+        $("linkState").textContent = next.capabilities?.media
+          ? `${qualityText}${next.metrics?.viewerRttMs ? ` · ${next.metrics.viewerRttMs} ms` : ""}`
+          : "等待媒体";
+        $("viewerBannerText").textContent = presentation.banner;
+        updateResumeClock();
+        $("transportText").textContent = next.transport?.path === "lan-direct"
+          ? "局域网直连"
+          : next.transport?.path || "未知路径";
+        const canRequestControl = next.state === "view-only" && !!next.capabilities?.requestControl;
+        const canReleaseControl = next.state === "control-granted" || next.state === "input-active";
+        $("controlButton").disabled = !canRequestControl && !canReleaseControl;
+        $("controlButton").textContent = presentation.controlLabel;
+        const autoControlKey = `${next.sessionId}:${next.revision}`;
+        if (canRequestControl && autoControlRequestKey !== autoControlKey) {
+          autoControlRequestKey = autoControlKey;
+          send({ type: "request-control", revision: next.revision });
+          $("controlButton").disabled = true;
+          $("controlButton").textContent = "正在启用控制";
+          setTimeout(() => {
+            if (autoControlRequestKey === autoControlKey) autoControlRequestKey = "";
+          }, 3000);
+        } else if (canReleaseControl) {
+          autoControlRequestKey = "";
+        }
+        $("reconnectButton").disabled = next.state !== "ended" && socket?.readyState === WebSocket.OPEN;
+        stage.classList.toggle("input-active", next.state === "input-active" && !!next.capabilities?.input);
+        if (next.state === "input-active" && next.capabilities?.input && document.activeElement !== stage) {
+          stage.focus({ preventScroll: true });
+        }
+        if (next.state === "waiting-approval") {
+          closePeer();
+          setStage(presentation.stageTitle, presentation.stageCopy);
+          setNotice("sessionNotice", "正在校验目标设备身份并建立控制连接。", false);
+        } else if (next.state === "ended") {
+          closeSocket();
+          closePeer();
+          setStage(presentation.stageTitle, presentation.stageCopy);
+          setNotice("sessionNotice", "当前控制票据不可再次使用。", true);
+        } else if (next.state === "suspended") {
+          closePeer();
+          setStage(presentation.stageTitle, presentation.stageCopy);
+          setNotice("sessionNotice", "宿主已暂停本次共享。", false);
+        } else if (next.state === "reconnecting") {
+          closePeer();
+          setStage(presentation.stageTitle, presentation.stageCopy);
+          setNotice("sessionNotice", "媒体连接中断，正在恢复；恢复后自动重建控制。", false);
+        } else {
+          if (next.pausedReason === "webrtc-disconnected") {
+            if (!videoReady) setStage("正在重新建立媒体连接", "输入已经释放，媒体恢复后会自动继续控制。");
+            setNotice("sessionNotice", "媒体连接已中断，输入已释放，正在自动恢复。", false);
+          } else if (!videoReady) {
+            if (next.capabilities?.media) {
+              setStage("已连接，等待首帧", "加密媒体已经建立，正在等待桌面首帧。");
+              setNotice("sessionNotice", "媒体通道已建立，正在等待首帧。", false);
+            } else {
+              setStage(presentation.stageTitle, presentation.stageCopy);
+              setNotice("sessionNotice", "", false);
+            }
+          }
+          if (next.state === "view-only") startInputEpoch = 0;
+          if (next.state === "control-granted") requestInputActivation();
+        }
+      }
+
+      function connect() {
+        if (!sessionId) return;
+        closeSocket();
+        closePeer();
+        closedByUser = false;
+        startInputEpoch = 0;
+        setNotice("sessionNotice", "正在恢复远程控制连接…", false);
+        socket = new WebSocket(wsUrl());
+        socket.onopen = () => {
+          send({ type: "hello", sessionId });
+          clearInterval(pingTimer);
+          pingTimer = setInterval(() => send({ type: "ping" }), 20000);
+        };
+        socket.onmessage = (event) => {
+          let message;
+          try { message = JSON.parse(event.data); } catch (_) { return; }
+          if (message.type === "state" && message.session) {
+            setNotice("sessionNotice", "", false);
+            render(message.session);
+          } else if (message.type === "webrtc-offer") {
+            acceptWebRtcOffer(message);
+          } else if (message.type === "phone-mirror-offer") {
+            acceptPhoneMirrorOffer(message);
+          } else if (message.type === "phone-mirror-answer-accepted") {
+            setPhoneState("WebRTC 协商完成，等待画面…");
+          } else if (message.type === "error" && String(message.code || "").startsWith("phone-mirror-")) {
+            setPhoneState(message.message || "手机投屏请求失败", true);
+            stopPhoneMirror(false);
+          } else if (message.type === "webrtc-answer-accepted") {
+            $("mediaState").textContent = "正在验证媒体";
+          } else if (message.type === "ping") {
+            resumeDeadline = Date.now() + 120000;
+            startResumeClock();
+          } else if (message.type === "pong") {
+            resumeDeadline = Date.now() + 120000;
+            startResumeClock();
+          } else if (message.type === "error") {
+            const text = message.message || "会话请求失败";
+            setNotice(snapshot ? "sessionNotice" : "landingNotice", text, true);
+            if (["resume-invalid", "session-ended", "viewer-expired"].includes(message.code)) {
+              forgetSession();
+              stopResumeClock();
+            }
+            if (message.close) closeSocket();
+          }
+        };
+        socket.onclose = () => {
+          stopPhoneMirror(false);
+          clearInterval(pingTimer);
+          pingTimer = 0;
+          socket = null;
+          closePeer();
+          if (!closedByUser && snapshot?.state !== "ended") {
+            $("reconnectButton").disabled = false;
+            setNotice("sessionNotice", "控制连接已断开。5 分钟内可恢复；宿主仍可随时在本机断开。", true);
+          }
+          if (!snapshot) {
+            $("joinButton").disabled = !sessionId;
+            $("joinButton").textContent = sessionId ? "重新恢复控制" : "开始控制";
+          }
+        };
+        socket.onerror = () => {
+          setNotice("sessionNotice", "连接失败，请确认电脑端服务仍在运行。", true);
+        };
+      }
+
+      async function join() {
+        if (!ticket) {
+          if (sessionId) {
+            $("joinButton").disabled = true;
+            $("joinButton").textContent = "正在恢复…";
+            connect();
+            return;
+          }
+          setNotice("landingNotice", "没有可恢复的控制会话，请返回 CC Flash 重新输入连接码。", true);
+          return;
+        }
+        $("joinButton").disabled = true;
+        $("joinButton").textContent = "正在加入…";
+        try {
+          const response = await fetch("/api/share/v5/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ ticket })
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.ok) {
+            throw new Error(data.error || "控制票据已失效");
+          }
+          rememberSession(data.session.sessionId);
+          history.replaceState(null, "", location.pathname);
+          render(data.session);
+          connect();
+        } catch (error) {
+          setNotice("landingNotice", error.message || "连接失败，请返回 CC Flash 重试。", true);
+          $("joinButton").disabled = false;
+          $("joinButton").textContent = "重新尝试加入";
+        }
+      }
+
+      $("joinButton").addEventListener("click", join);
+      $("controlButton").addEventListener("click", () => {
+        if (!snapshot) return;
+        $("controlButton").disabled = true;
+        const releasing = snapshot.state === "control-granted" || snapshot.state === "input-active";
+        const payload = releasing
+          ? { type: "release-control" }
+          : { type: "request-control", revision: snapshot.revision };
+        if (!send(payload)) {
+          setNotice("sessionNotice", "连接未就绪，请重新连接后再试。", true);
+        }
+      });
+      $("reconnectButton").addEventListener("click", connect);
+      const infoMedia = window.matchMedia("(max-width: 620px)");
+      let infoExpanded = !infoMedia.matches;
+      const applyInfoState = () => {
+        const info = $("viewerInfo");
+        stage.classList.toggle("info-open", infoMedia.matches && infoExpanded);
+        info.classList.toggle("hidden", !infoMedia.matches && !infoExpanded);
+        info.classList.toggle("open", infoMedia.matches && infoExpanded);
+        $("toggleInfoButton").setAttribute("aria-expanded", String(infoExpanded));
+      };
+      $("toggleInfoButton").addEventListener("click", () => {
+        infoExpanded = !infoExpanded;
+        applyInfoState();
+      });
+      infoMedia.addEventListener("change", () => {
+        infoExpanded = !infoMedia.matches;
+        applyInfoState();
+      });
+      applyInfoState();
+      $("fullscreenButton").addEventListener("click", async () => {
+        try {
+          if (document.fullscreenElement) {
+            await document.exitFullscreen();
+          } else {
+            await $("consoleStage").requestFullscreen();
+          }
+        } catch (_) {}
+      });
+      $("disconnectButton").addEventListener("click", () => {
+        closedByUser = true;
+        closeSocket();
+        closePeer();
+        setNotice("sessionNotice", "控制连接已断开；重新连接后会自动恢复控制。", false);
+        $("reconnectButton").disabled = false;
+      });
+
+      video.addEventListener("playing", () => setVideoReady(true));
+      video.addEventListener("loadeddata", () => setVideoReady(true));
+      video.addEventListener("emptied", () => setVideoReady(false));
+      stage.addEventListener("click", () => {
+        if (videoReady && isInputActive()) stage.focus({ preventScroll: true });
+      });
+
+      function videoPoint(event, clamp) {
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const videoWidth = video.videoWidth || Number(snapshot?.metrics?.targetWidth) || 0;
+        const videoHeight = video.videoHeight || Number(snapshot?.metrics?.targetHeight) || 0;
+        let x = (event.clientX - rect.left) / rect.width;
+        let y = (event.clientY - rect.top) / rect.height;
+        if (videoWidth > 0 && videoHeight > 0) {
+          const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
+          const visibleWidth = videoWidth * scale;
+          const visibleHeight = videoHeight * scale;
+          const offsetX = (rect.width - visibleWidth) / 2;
+          const offsetY = (rect.height - visibleHeight) / 2;
+          x = (event.clientX - rect.left - offsetX) / visibleWidth;
+          y = (event.clientY - rect.top - offsetY) / visibleHeight;
+        }
+        if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+        return {
+          type: "pointer-move",
+          x: Math.min(1, Math.max(0, x)),
+          y: Math.min(1, Math.max(0, y))
+        };
+      }
+
+      stage.addEventListener("pointerdown", (event) => {
+        if (!isInputActive()) return;
+        const point = videoPoint(event, false);
+        if (!point) return;
+        event.preventDefault();
+        stage.focus({ preventScroll: true });
+        try { stage.setPointerCapture(event.pointerId); } catch (_) {}
+        sendInput(point);
+        if (event.button <= 2) sendInput({ type: "pointer-button", button: event.button, down: true });
+      });
+      stage.addEventListener("pointerup", (event) => {
+        if (event.button <= 2) sendInput({ type: "pointer-button", button: event.button, down: false });
+      });
+      stage.addEventListener("pointercancel", () => sendInput({ type: "release-all" }));
+      stage.addEventListener("pointermove", (event) => {
+        if (!isInputActive()) return;
+        pointerPending = videoPoint(event, true);
+        if (!pointerPending) return;
+        if (!pointerRaf) {
+          pointerRaf = requestAnimationFrame(() => {
+            pointerRaf = 0;
+            if (pointerPending) sendInput(pointerPending);
+            pointerPending = null;
+          });
+        }
+      });
+      stage.addEventListener("wheel", (event) => {
+        if (!isInputActive()) return;
+        event.preventDefault();
+        sendInput({ type: "wheel", dx: Math.round(event.deltaX), dy: Math.round(event.deltaY) });
+      }, { passive: false });
+      stage.addEventListener("contextmenu", (event) => {
+        if (isInputActive()) event.preventDefault();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (!isInputActive() || document.activeElement !== stage) return;
+        event.preventDefault();
+        event.stopPropagation();
+        sendInput({ type: "key", code: event.code, down: true });
+      }, true);
+      document.addEventListener("keyup", (event) => {
+        if (!isInputActive() || document.activeElement !== stage) return;
+        event.preventDefault();
+        event.stopPropagation();
+        sendInput({ type: "key", code: event.code, down: false });
+      }, true);
+      stage.addEventListener("paste", (event) => {
+        if (!isInputActive()) return;
+        const text = event.clipboardData?.getData("text/plain");
+        if (!text) return;
+        event.preventDefault();
+        sendInput({ type: "text", text: text.slice(0, 4096) });
+      });
+      window.addEventListener("blur", () => {
+        if (isInputActive()) sendInput({ type: "release-all" });
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && isInputActive()) sendInput({ type: "release-all" });
+      });
+
+      if (!ticket) {
+        if (sessionId) {
+          $("ticketHint").textContent = "检测到当前控制会话。服务端会在最后一次活动后的 5 分钟内允许重新连接。";
+          $("joinButton").textContent = "恢复控制会话";
+        } else {
+          $("ticketHint").textContent = "当前窗口没有控制票据，请返回 CC Flash 重新输入连接码。";
+          $("joinButton").disabled = true;
+        }
+      } else {
+        $("ticketHint").textContent = "点击开始控制后才会消费本次票据。";
+      }
+    })();
+      // ── 手机投屏（phone-mirror）面板 ─────────────────────────────
+      // 通道：WS 文字帧（phone-mirror-start/answer/input/stop）
+      // 交互：绝对坐标触摸 + 滚轮 + 键盘（宿主按平台注入：安卓 scrcpy / 鸿蒙 hosscrcpy）
+      const phoneVideo = $("phoneVideo");
+      const phoneStage = $("phoneMirrorStage");
+      let phonePeer = null;
+      let phoneActive = false;
+      const phoneKeyCodes = {
+        Backspace: 67, Delete: 112, Enter: 66, Escape: 4, Tab: 61,
+        ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
+        Home: 122, End: 123, PageUp: 92, PageDown: 93,
+      };
+      const printableKeys = {
+        "/": 55, "\\": 73, "-": 69, "=": 70, "[": 71, "]": 72,
+        "'": 75, ";": 74, ",": 76, ".": 77, "`": 68, " ": 62,
+      };
+
+      function setPhoneState(text, isError = false) {
+        const el = $("phoneMirrorState");
+        el.textContent = text;
+        el.style.color = isError ? "var(--danger, #d64545)" : "";
+      }
+
+      function sendPhoneInput(event) {
+        if (!socket || socket.readyState !== WebSocket.OPEN || !phoneActive) return false;
+        try {
+          socket.send(JSON.stringify({ type: "phone-mirror-input", event }));
+          return true;
+        } catch (_) { return false; }
+      }
+
+      function phonePoint(event) {
+        const rect = phoneVideo.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return {
+          kind: "touch",
+          phase: "move",
+          x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+          y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+          width: phoneVideo.videoWidth || 1080,
+          height: phoneVideo.videoHeight || 2400,
+        };
+      }
+
+      function phoneTouch(phase, event) {
+        const point = phonePoint(event) || { x: 0, y: 0, width: 1080, height: 2400 };
+        sendPhoneInput({ ...point, phase });
+      }
+
+      function startPhoneMirror() {
+        if (phoneActive) return;
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+          setPhoneState("控制连接未就绪，请先连接会话", true);
+          return;
+        }
+        if (!isInputActive()) {
+          setPhoneState("需要控制权限：请先在画面区域取得控制", true);
+          return;
+        }
+        phoneActive = true;
+        $("phoneMirrorToggle").textContent = "停止手机画面";
+        setPhoneState("请求手机画面…");
+        if (!send({ type: "phone-mirror-start" })) {
+          stopPhoneMirror(false);
+        }
+      }
+
+      function stopPhoneMirror(notifyHost = true) {
+        if (!phoneActive && !phonePeer) return;
+        phoneActive = false;
+        if (notifyHost && socket && socket.readyState === WebSocket.OPEN) {
+          try { socket.send(JSON.stringify({ type: "phone-mirror-stop" })); } catch (_) {}
+        }
+        if (phonePeer) {
+          try { phonePeer.close(); } catch (_) {}
+          phonePeer = null;
+        }
+        phoneVideo.srcObject = null;
+        phoneStage.classList.remove("streaming");
+        $("phoneMirrorToggle").textContent = "启动手机画面";
+        setPhoneState("未启动");
+      }
+
+      async function acceptPhoneMirrorOffer(message) {
+        try {
+          setPhoneState("建立 WebRTC…");
+          phonePeer = new RTCPeerConnection({
+            iceServers: Array.isArray(message.ice) ? message.ice : [],
+          });
+          phonePeer.addTransceiver("video", { direction: "recvonly" });
+          phonePeer.ontrack = (event) => {
+            phoneVideo.srcObject = event.streams[0] || new MediaStream([event.track]);
+            phoneStage.classList.add("streaming");
+            setPhoneState("手机画面已连接（点按/拖动/滚轮直接操控）");
+            phoneVideo.play().catch(() => {});
+          };
+          phonePeer.onconnectionstatechange = () => {
+            if (phonePeer && ["failed", "disconnected", "closed"].includes(phonePeer.connectionState)) {
+              setPhoneState("手机画面连接中断", true);
+            }
+          };
+          await phonePeer.setRemoteDescription({ type: "offer", sdp: message.sdp });
+          const answer = await phonePeer.createAnswer();
+          await phonePeer.setLocalDescription(answer);
+          if (!send({ type: "phone-mirror-answer", sdp: (phonePeer.localDescription || {}).sdp || "" })) {
+            throw new Error("控制连接不可用");
+          }
+          setPhoneState("已应答，等待媒体…");
+        } catch (error) {
+          setPhoneState(error?.message || "手机画面建立失败", true);
+          stopPhoneMirror(false);
+        }
+      }
+
+      let phonePending = null;
+      let phoneRaf = 0;
+      phoneStage.addEventListener("pointerdown", (event) => {
+        if (!phoneActive) return;
+        event.preventDefault();
+        phoneStage.focus({ preventScroll: true });
+        try { phoneStage.setPointerCapture(event.pointerId); } catch (_) {}
+        phoneTouch("down", event);
+      });
+      phoneStage.addEventListener("pointermove", (event) => {
+        if (!phoneActive) return;
+        const point = phonePoint(event);
+        if (!point) return;
+        phonePending = { ...point, phase: "move" };
+        if (!phoneRaf) {
+          phoneRaf = requestAnimationFrame(() => {
+            phoneRaf = 0;
+            if (phonePending) sendPhoneInput(phonePending);
+            phonePending = null;
+          });
+        }
+      });
+      phoneStage.addEventListener("pointerup", (event) => {
+        if (!phoneActive) return;
+        phoneTouch("up", event);
+      });
+      phoneStage.addEventListener("pointercancel", () => {
+        if (phoneActive) sendPhoneInput({ kind: "touch", phase: "cancel", x: 0, y: 0, width: 1080, height: 2400 });
+      });
+      phoneStage.addEventListener("wheel", (event) => {
+        if (!phoneActive) return;
+        event.preventDefault();
+        const point = phonePoint(event) || { x: 0, y: 0, width: 1080, height: 2400 };
+        sendPhoneInput({
+          kind: "scroll",
+          horizontal: Math.round(event.deltaX),
+          vertical: Math.round(event.deltaY),
+          x: point.x, y: point.y,
+          width: point.width, height: point.height,
+        });
+      }, { passive: false });
+      phoneStage.addEventListener("contextmenu", (event) => event.preventDefault());
+
+      phoneStage.addEventListener("keydown", (event) => {
+        if (!phoneActive || event.isComposing) return;
+        event.preventDefault();
+        const meta = (event.ctrlKey || event.metaKey) ? 4096 : (event.shiftKey ? 1 : 0);
+        if (event.key === "Enter" || event.key === "Backspace" || event.key === "Escape" || event.key === "Tab") {
+          const code = phoneKeyCodes[event.key];
+          if (code) sendPhoneInput({ kind: "key", code, down: true, meta });
+          return;
+        }
+        if (event.key.length === 1) {
+          const lower = event.key.toLowerCase();
+          let code = phoneKeyCodes[event.key];
+          if (!code && /[a-z]/.test(lower)) code = 29 + lower.charCodeAt(0) - 97;
+          if (!code && /[0-9]/.test(event.key)) code = 7 + Number(event.key);
+          if (!code && printableKeys[event.key]) code = printableKeys[event.key];
+          if (code) sendPhoneInput({ kind: "key", code, down: true, meta });
+          return;
+        }
+        const code = phoneKeyCodes[event.key];
+        if (code) sendPhoneInput({ kind: "key", code, down: true, meta });
+      });
+      phoneStage.addEventListener("keyup", (event) => {
+        if (!phoneActive) return;
+        const meta = (event.ctrlKey || event.metaKey) ? 4096 : (event.shiftKey ? 1 : 0);
+        const lower = event.key.toLowerCase();
+        let code = phoneKeyCodes[event.key] || printableKeys[event.key];
+        if (!code && /^[a-z]$/.test(lower)) code = 29 + lower.charCodeAt(0) - 97;
+        if (!code && /^[0-9]$/.test(event.key)) code = 7 + Number(event.key);
+        if (code) sendPhoneInput({ kind: "key", code, down: false, meta });
+      });
+
+      $("phoneMirrorToggle").addEventListener("click", () => {
+        if (phoneActive) stopPhoneMirror(true);
+        else startPhoneMirror();
+      });
+
+  </script>
+</body>
+</html>

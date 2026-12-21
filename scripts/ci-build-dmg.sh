@@ -48,7 +48,7 @@ else
 fi
 # No second PKCS#12 import by Tauri, and no credentials passed to build scripts.
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
-npm run tauri -- build --ci --target "$target" --bundles app
+npm run tauri -- build --ci --target "$target" --features share-v6,phone-mirror,mirror-harmony,mirror-airplay --bundles app
 [[ -d "$app" ]]
 if [[ -n "$identity" ]]; then
   codesign --verify --deep --strict -R="certificate leaf = H\"$identity\"" "$app"

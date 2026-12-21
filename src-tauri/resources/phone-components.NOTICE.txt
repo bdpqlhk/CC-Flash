@@ -1,0 +1,41 @@
+iPhone capture:
+- Implementation is adapted from the Arcflow iPhone AVFoundation/CoreMediaIO
+  capture path.
+- Built from resources/iphone-capture.swift by build.rs.
+- The helper records the iPhone screen through Apple's screen capture device.
+
+Harmony capture:
+- HOScrcpy SDK: 1.0.18-beta.
+- Upstream:
+  https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy
+- SHA-256:
+  2ce60b1893cc2be471a8cd7eab7e4127e41921f1f89a32a134c730ba15c8c0fd
+- The Pack200 payload removes only classes and metadata that are not referenced
+  by HOScrcpy's public API or its transitive runtime dependencies. The trimmed
+  source JAR SHA-256 is
+  155b1a9329b66e6c12d14c49a170a766edd20ea2b752aba6df68c82a6f39052f;
+  the verified materialized JAR SHA-256 is
+  e0abf54ff271e219f380ac60ce22298da1efa1df3cf6280332b904f5762fb6f3.
+- Pack200 also strips optional debug attributes (`-G`); executable bytecode,
+  native libraries, JNI resources and public API classes are retained.
+- resources/harmony-bridge.jar is built from resources/HarmonyMirror.java.
+- resources/harmony-video-bridge.swift is adapted from Arcflow's
+  VideoToolbox normalization bridge.
+- resources/hosscrcpy.pack.gz is the Pack200 representation of the trimmed
+  HOScrcpy runtime. The build repacks it with zstd to reduce installation size;
+  the materialized JAR SHA-256 remains unchanged.
+- Source JAR SHA-256:
+  2ce60b1893cc2be471a8cd7eab7e4127e41921f1f89a32a134c730ba15c8c0fd
+- OpenJDK source:
+  https://github.com/openjdk/jdk8u/tree/jdk8u514-b01
+- resources/unpack200-aarch64 and resources/unpack200-x86_64 come from
+  Azul Zulu OpenJDK 8.0.514 (8.98.0.201), build 8u514-b01.
+- Upstream:
+  https://www.azul.com/downloads/?package=jdk
+- License and assembly exception:
+  resources/unpack200.LICENSE.txt
+  resources/unpack200.ASSEMBLY_EXCEPTION.txt
+- The Java bridge and native video bridge are executed as separate processes.
+
+The HOScrcpy redistribution terms must be reviewed before public distribution.
+See hosscrcpy.LICENSE.txt for the upstream supplied notice.

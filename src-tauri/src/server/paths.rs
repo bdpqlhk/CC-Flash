@@ -228,10 +228,12 @@ pub(crate) fn is_inline_safe(name: &str) -> bool {
 /// 的首行会话 id 经 FNV 后与文件名指纹一致。用户自己恰好命名的
 /// `xxx.0123456789abcdef.ccpart` 没有匹配 meta, 不会被隐藏/清理。
 pub(crate) fn session_part_meta_matches(file: &Path, low: &str) -> bool {
-    let record = low.strip_suffix(".ccpart.meta.tmp")
+    let record = low
+        .strip_suffix(".ccpart.meta.tmp")
         .or_else(|| low.strip_suffix(UPLOAD_PART_META_SUFFIX));
     // part_meta_path appends the full metadata suffix to the part path.
-    let Some(hash) = record.map(|pre| pre.strip_suffix(UPLOAD_PART_SUFFIX).unwrap_or(pre))
+    let Some(hash) = record
+        .map(|pre| pre.strip_suffix(UPLOAD_PART_SUFFIX).unwrap_or(pre))
         .or_else(|| low.strip_suffix(UPLOAD_PART_SUFFIX))
         .and_then(|pre| pre.rsplit_once('.'))
         .filter(|(base, _)| !base.is_empty())
@@ -260,7 +262,11 @@ pub(crate) fn session_meta_id(meta: &Path) -> Option<String> {
     let content = {
         use std::io::Read;
         let mut buf = String::new();
-        let n = std::fs::File::open(meta).ok()?.take(4096).read_to_string(&mut buf).ok()?;
+        let n = std::fs::File::open(meta)
+            .ok()?
+            .take(4096)
+            .read_to_string(&mut buf)
+            .ok()?;
         if n == 4096 && !buf.contains('\n') {
             return None;
         }
@@ -272,10 +278,16 @@ pub(crate) fn session_meta_id(meta: &Path) -> Option<String> {
 
 /// 共享目录遍历时跳过断点产物(中间文件与其 meta 及原子写临时名; 大小写不敏感——exFAT/U盘 拷来的变体同样跳)
 pub(crate) fn is_stage_name(lower: &str) -> bool {
-    let Some((pid, seq)) = lower.strip_prefix(".ccimport-")
+    let Some((pid, seq)) = lower
+        .strip_prefix(".ccimport-")
         .and_then(|s| s.strip_suffix(".ccpart"))
-        .and_then(|s| s.split_once('-')) else { return false };
-    [pid, seq].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    [pid, seq]
+        .iter()
+        .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(crate) fn is_part_artifact(path: &Path, fname: &str) -> bool {
@@ -337,9 +349,7 @@ pub(crate) const FILE_DIR_SHARDS: usize = 16;
 pub(crate) fn file_dir_lock(dir: &std::path::Path) -> &'static tokio::sync::Mutex<()> {
     use std::hash::Hasher;
     static SHARDS: OnceLock<[tokio::sync::Mutex<()>; FILE_DIR_SHARDS]> = OnceLock::new();
-    let shards = SHARDS.get_or_init(|| {
-        std::array::from_fn(|_| tokio::sync::Mutex::new(()))
-    });
+    let shards = SHARDS.get_or_init(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
     // DefaultHasher::new() 固定 key: 同一目录每次调用必须命中同一分片
     let mut h = std::collections::hash_map::DefaultHasher::new();
     h.write(dir.to_string_lossy().as_bytes());
@@ -397,18 +407,24 @@ pub(crate) fn read_ccup_prefix(path: &Path, max: usize) -> Option<String> {
     let f = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     f.take(max as u64 + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() > max { return None; }
+    if buf.len() > max {
+        return None;
+    }
     let s = String::from_utf8(buf).ok()?;
     let mut lines = s.lines();
     let first = lines.next()?;
     let (token, legacy) = ccup_marker_token(&s);
-    if first != token || !(legacy || is_upload_token(token)) { return None; }
+    if first != token || !(legacy || is_upload_token(token)) {
+        return None;
+    }
     if let Some(size) = lines.next() {
         if size.parse::<u64>().is_err() || !size.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
     }
-    if lines.next().is_some() { return None; }
+    if lines.next().is_some() {
+        return None;
+    }
     Some(s)
 }
 
@@ -449,15 +465,30 @@ impl UploadStage {
         let _op = file_op_lock().blocking_lock();
         let file = std::fs::File::create_new(&path)?;
         let key = active_key(&path);
-        *active_uploads().lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
-        Ok((Self { path, key, moved: false }, file))
+        *active_uploads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.clone())
+            .or_default() += 1;
+        Ok((
+            Self {
+                path,
+                key,
+                moved: false,
+            },
+            file,
+        ))
     }
 
     pub(crate) fn publish(&mut self, dest: &Path) -> std::io::Result<()> {
         self.publish_with(dest, |from, to| std::fs::hard_link(from, to))
     }
 
-    pub(crate) fn publish_with(&mut self, dest: &Path, link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    pub(crate) fn publish_with(
+        &mut self,
+        dest: &Path,
+        link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         require_free_marker(dest)?;
         match link(&self.path, dest) {
             Ok(()) => {
@@ -487,7 +518,9 @@ impl Drop for UploadStage {
         let clean = move || {
             match std::fs::remove_file(&path) {
                 Ok(()) => {
-                    if let Some(parent) = path.parent() { prune_empty_parents(parent); }
+                    if let Some(parent) = path.parent() {
+                        prune_empty_parents(parent);
+                    }
                 }
                 Err(e) => push_log_warn(format!("临时文件未清理 {}: {e}", path.display())),
             }
@@ -554,7 +587,12 @@ pub(crate) fn ticket_file_matches(share: &Path, name: &str, size: u64, etag: &st
 }
 
 /// 票据文件指纹校验的 blocking 版本: middleware/下载链路不得直接做磁盘 IO
-pub(crate) async fn ticket_file_matches_async(share: &Path, name: &str, size: u64, etag: &str) -> bool {
+pub(crate) async fn ticket_file_matches_async(
+    share: &Path,
+    name: &str,
+    size: u64,
+    etag: &str,
+) -> bool {
     let share = share.to_path_buf();
     let name = name.to_string();
     let etag = etag.to_string();
@@ -636,7 +674,10 @@ pub(crate) async fn share_ticket(
         // 共享同一出口 IP 的多台设备共享 256 张, 正常使用(每页 10 张/10 分钟)足够。
         let same_issuer = tickets.values().filter(|t| t.issuer == peer).count();
         if same_issuer >= 256 {
-            return err(StatusCode::TOO_MANY_REQUESTS, "该设备分享链接生成过多，请稍后再试");
+            return err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "该设备分享链接生成过多，请稍后再试",
+            );
         }
         // 全局满额时优先回收最早过期的票, 而不是让合法分享直接 503;
         // 已发出的票仍有 10 分钟窗口, 攻击者也无法永久占满。
@@ -692,7 +733,10 @@ pub(crate) async fn media_session(
         m.retain(|_, s| s.expires_at > now);
         // 每来源最多 16 个会话: 单台设备不能刷满全局表让其他人预览 503。
         if m.values().filter(|s| s.peer == peer).count() >= 16 {
-            return err(StatusCode::TOO_MANY_REQUESTS, "该设备媒体会话过多，请稍后再试");
+            return err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "该设备媒体会话过多，请稍后再试",
+            );
         }
         // 全局满额回收最早过期的会话(预览可按需重新取令牌), 不硬拒绝合法用户
         if m.len() >= 2048 {
@@ -967,7 +1011,8 @@ pub(crate) fn clear_share_tickets() {
 
 /// 无效票据猜码限流(按来源 IP): 24bit 空间虽小, 但不限流时局域网可全速穷举。
 /// 返回 true = 允许本次尝试; 连续失败达到阈值后暂停受理。
-pub(crate) fn ticket_fails() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+pub(crate) fn ticket_fails() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>
+{
     static FAILS: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
     FAILS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -996,14 +1041,16 @@ pub(crate) fn ticket_admit(peer: std::net::IpAddr) -> bool {
 /// 防止单个 LAN 客户端(或本机页面)灌满 2048 张票据表, 让合法分享返回 503。
 pub(crate) const TICKET_ISSUE_PER_MIN: u32 = 60;
 
-pub(crate) fn ticket_issue_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+pub(crate) fn ticket_issue_rate(
+) -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
     static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
     RATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// 媒体会话独立限流桶: 曾与分享票据共用 60/min, 悬停预取会把缩略图挤成 429(X2-6)
-pub(crate) fn media_issue_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+pub(crate) fn media_issue_rate(
+) -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
     static M: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1052,13 +1099,15 @@ pub(crate) const CHAT_PER_MIN: u32 = 60;
 
 /// 聊天读取/写入并发闸: 历史最多 200 万字符，一次 GET 会构造数 MB JSON；
 /// 不限制时局域网并发拉到 GB 级，panic=abort 下直接终止进程。
+/// 闸值用 config.rs 的 CHAT_*_PERMITS 专用常量, 不再跨域借用
+/// BODY_GATE_GLOBAL/UPLOAD_META_PERMITS(遍1缓办收口)。
 pub(crate) fn chat_read_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(BODY_GATE_GLOBAL))
+    S.get_or_init(|| tokio::sync::Semaphore::new(CHAT_READ_PERMITS))
 }
 pub(crate) fn chat_write_permits() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    S.get_or_init(|| tokio::sync::Semaphore::new(UPLOAD_META_PERMITS))
+    S.get_or_init(|| tokio::sync::Semaphore::new(CHAT_WRITE_PERMITS))
 }
 
 pub(crate) fn chat_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
@@ -1114,7 +1163,8 @@ pub(crate) fn ocr_admit(peer: std::net::IpAddr) -> bool {
 /// 删除消息限流: 每次删除都会重写整段历史, 不限制时单来源可用 DELETE 洪水
 /// 持续占用磁盘 IO(移动端还有闪存磨损)。60 次/分钟对正常用户足够。
 pub(crate) const CHAT_DEL_PER_MIN: u32 = 60;
-pub(crate) fn chat_del_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+pub(crate) fn chat_del_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>
+{
     static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
     RATE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1336,9 +1386,8 @@ pub(crate) fn err(status: StatusCode, msg: impl Into<String>) -> Response {
     let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], body).into_response();
     // 429 自动附 Retry-After: 客户端据此避免无脑重试加剧拥塞
     if status == StatusCode::TOO_MANY_REQUESTS {
-        resp.headers_mut().insert(header::RETRY_AFTER, "5".parse().unwrap());
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, "5".parse().unwrap());
     }
     resp
 }
-
-

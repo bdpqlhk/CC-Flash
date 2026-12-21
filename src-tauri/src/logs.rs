@@ -137,7 +137,7 @@ pub(crate) fn push_log_lvl(level: &str, line: String) {
     req_log()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push(level, entry);   // 锁内仅 push/pop_front, O(1)
+        .push(level, entry); // 锁内仅 push/pop_front, O(1)
 }
 
 #[track_caller]
@@ -186,34 +186,48 @@ pub(crate) fn log_admit_key(key: std::net::IpAddr) -> bool {
     true
 }
 
-
 #[cfg(test)]
 mod log_ring_tests {
     use super::*;
 
     #[test]
     fn log_ring_keeps_warn_reserve_and_merges_in_ts_order() {
-        let _g = crate::server::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::server::tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_logs();
         // 普通日志刷满 ROUTINE_CAP: 最早的 info 被淘汰, 但 warn 全保留
         for i in 0..(ROUTINE_CAP + 50) {
             push_log_lvl("info", format!("filler {i}"));
         }
         push_log_warn("安全事件: PIN 锁定".into());
-        let snap = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        let snap = req_log()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
         let warns: Vec<&LogEntry> = snap.iter().filter(|e| e.level == "warn").collect();
-        assert!(warns.iter().any(|w| w.msg.contains("PIN 锁定")), "warn 预留区被普通日志挤占");
+        assert!(
+            warns.iter().any(|w| w.msg.contains("PIN 锁定")),
+            "warn 预留区被普通日志挤占"
+        );
         assert!(snap.iter().filter(|e| e.level != "warn").count() <= ROUTINE_CAP);
         // 归并输出按 ts 单调(容许并列)
         for w in snap.windows(2) {
-            assert!(w[0].ts <= w[1].ts, "snapshot 顺序错乱: {} > {}", w[0].ts, w[1].ts);
+            assert!(
+                w[0].ts <= w[1].ts,
+                "snapshot 顺序错乱: {} > {}",
+                w[0].ts,
+                w[1].ts
+            );
         }
         clear_logs();
     }
 
     #[test]
     fn log_ring_warn_cap_bounded_and_clear_empties_both() {
-        let _g = crate::server::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::server::tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_logs();
         for i in 0..(WARN_CAP + 30) {
             push_log_lvl("warn", format!("w {i}"));
@@ -225,7 +239,10 @@ mod log_ring_tests {
         assert!(q.routine.iter().any(|e| e.msg == "info-only"));
         drop(q);
         clear_logs();
-        let snap = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        let snap = req_log()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
         // clear 已清双队列(自身补一条标记); 并行噪声条目不做精确计数
         assert!(snap.iter().any(|e| e.msg.contains("日志已清空")));
         assert!(snap.iter().all(|e| !e.msg.contains("info-only")));
@@ -235,13 +252,15 @@ mod log_ring_tests {
 #[cfg(test)]
 mod log_ring_bench {
     use super::*;
-    use std::sync::atomic::Ordering;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
     #[test]
     fn log_ring_bench_multi_thread_throughput() {
-        let _serial = crate::server::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = crate::server::tests::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_logs();
         let done = Arc::new(AtomicUsize::new(0));
         let start = std::time::Instant::now();
@@ -255,12 +274,17 @@ mod log_ring_bench {
                 done.fetch_add(1, Ordering::Relaxed);
             }));
         }
-        for h in handles { let _ = h.join(); }
+        for h in handles {
+            let _ = h.join();
+        }
         let elapsed = start.elapsed();
         let total = 8u64 * 10_000;
         println!(
             "[bench] log_ring: {} tasks x 10k = {} 条, {:?} ({:.0} 条/秒)",
-            8, total, elapsed, total as f64 / elapsed.as_secs_f64()
+            8,
+            total,
+            elapsed,
+            total as f64 / elapsed.as_secs_f64()
         );
         clear_logs();
         // 健全性: 8 并发线程全部完成, 环容量受控

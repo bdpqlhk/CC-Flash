@@ -27,15 +27,17 @@ pub(crate) fn upload_permits() -> &'static tokio::sync::Semaphore {
 /// 不阻塞任何请求路径 —— 仅作为可观测性输出。
 pub(crate) fn start_permit_watermark_watch() {
     static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() { return; }
-    std::thread::spawn(|| {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-            if !is_running() { continue; }
-            warn_permit_watermark("upload", upload_permits(), UPLOAD_PERMITS);
-            warn_permit_watermark("download", download_permits(), DOWNLOAD_PERMITS);
-            warn_permit_watermark("ws", ws_permits(), WS_PERMITS);
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        if !is_running() {
+            continue;
         }
+        warn_permit_watermark("upload", upload_permits(), UPLOAD_PERMITS);
+        warn_permit_watermark("download", download_permits(), DOWNLOAD_PERMITS);
+        warn_permit_watermark("ws", ws_permits(), WS_PERMITS);
     });
 }
 
@@ -259,20 +261,23 @@ pub(crate) fn platform_default_dir() -> Option<&'static Path> {
 
 pub(crate) fn share_slot() -> &'static Mutex<PathBuf> {
     static SHARE: OnceLock<Mutex<PathBuf>> = OnceLock::new();
-    SHARE.get_or_init(|| Mutex::new({
-        // 测试进程绝不能读写用户真实共享目录(N2-1): 统一注入进程级临时目录,
-        // e2e 的 __e2e_* 文件、启动清理都落在 temp, 不碰 ~/CC-Flash
-        #[cfg(test)]
-        {
-            let d = std::env::temp_dir().join(format!("ccflash-test-share-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&d);
-            d
-        }
-        #[cfg(not(test))]
-        {
-            default_share_dir()
-        }
-    }))
+    SHARE.get_or_init(|| {
+        Mutex::new({
+            // 测试进程绝不能读写用户真实共享目录(N2-1): 统一注入进程级临时目录,
+            // e2e 的 __e2e_* 文件、启动清理都落在 temp, 不碰 ~/CC-Flash
+            #[cfg(test)]
+            {
+                let d =
+                    std::env::temp_dir().join(format!("ccflash-test-share-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&d);
+                d
+            }
+            #[cfg(not(test))]
+            {
+                default_share_dir()
+            }
+        })
+    })
 }
 
 pub fn share_dir() -> PathBuf {
@@ -349,7 +354,12 @@ pub fn open_with_system(target: &str) -> Result<(), String> {
         }
     };
     // (iOS 已在函数开头 return; 这里把它从 xdg-open 分支排除只是避免编译不可达代码)
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
         c.arg(target);
@@ -549,5 +559,3 @@ pub fn lan_ip() -> String {
     // 全部失败才回落探测值/回环(此时二维码应配合 UI 提示"未检测到局域网地址")
     probe.unwrap_or_else(|| "127.0.0.1".into())
 }
-
-

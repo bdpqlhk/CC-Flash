@@ -18,9 +18,11 @@ Tech stack: **Tauri 2 + Rust (axum) + Vue 3 + Vite**.
 - **Conversational transfer** — files and messages share one timeline. Uploads appear as file cards with live progress, cancel, retry, batch groups, Markdown messages, and unread state.
 - **File handling** — drag & drop / click / paste / whole-folder upload, large-file streaming, never overwrite same-name files, Range-resume downloads; downloads grey out the file card once clicked, and shared/copied links are bare URLs (one-time ticket links when the access token is on).
 - **Nearby devices** — automatically discover other CC Flash nodes on the same LAN; across subnets it scans the local and previously-seen networks, and it automatically scans the local /16 (covering different VLANs on the same LAN) and previously-seen /24s — no CIDR configuration needed. Favorited devices join an address book that keeps probing after a network change. Tap to send directly, multi-select, or use manual `IP:port` / `#shortcode` sending. Devices that can be heard but not reached are marked "unreachable" and blocked from sending; the diagnostics dialog shows a per-device discovery log.
+- **Remote desktop (desktop app only)** — two CC Flash desktops act as either end of a session: one shares its screen, the other joins via a connect code or LAN discovery to watch it live; keyboard/mouse control requires explicit authorization and only lasts for the session, and can be paused, resumed, or ended at any time. WebRTC end-to-end encryption; direct connections within the same LAN only — no public relay fallback.
+- **Phone mirroring (desktop app only)** — Android phones mirror over USB or Wi-Fi; HarmonyOS uses its native mirroring component; iPhone / iPad mirror wirelessly (AirPlay receiver with a custom name and optional 4-digit PIN). Note: the AirPlay receiver ships for Apple Silicon only and is absent on Intel Macs. Packages ship components by distribution form: the full build includes all three platforms, the slim build omits the HarmonyOS and iPhone wireless components (with a clear notice at the entry) — Android mirroring is unaffected.
 - **Desktop floating QR** — an edge-docked QR dot for instant browser access, with multi-monitor support, edge snapping, and service-state hints.
 - **Shared clipboard** — optionally sync the system clipboard, or send text to a specific device from the Send panel.
-- **Voice input**: Tap the mic in the input box for iFlytek streaming speech-to-text (live transcription, Chinese/English mixed). Keys stay server-side; is desktop-app only; falls back to built-in recognition where available when not configured.
+- **Voice input**: Tap the mic in the input box for iFlytek streaming speech-to-text (live transcription, Chinese/English mixed). Keys stay server-side; is desktop-app only; falls back to built-in recognition where available when not configured. With no local keys, a self-hosted cloud key proxy can be used via `CCFLASH_RELAY_URL` + `CCFLASH_RELAY_HOST_TOKEN` (local keys always take priority).
 - **In-image QR recognition**: Right-click / long-press an image file to auto-detect QR codes and copy the content; phone browsers also get a scan entry in the input box.
 - **Consistent everywhere** — macOS / Windows / Android apps plus desktop and mobile browsers, all sharing the same timeline and interaction model.
 - **Unified look** — six low-saturation themes × light / dark / follow-system; browsers and the mobile app follow the desktop's theme. 16px inputs and 40px touch targets, tuned for 320–1280px viewports.
@@ -66,7 +68,8 @@ Guides (Chinese): [step-by-step guide](docs/guides/保姆级使用说明.html) �
 # Prerequisites: Rust 1.99+, Node.js 20+; macOS needs Xcode CLT, Windows needs MSVC Build Tools + WebView2
 npm ci
 npm run tauri dev      # dev mode: frontend HMR + incremental Rust builds
-npm run tauri build    # release build: .app / .dmg / .exe, etc.
+npm run tauri build    # release build: .app / .dmg / .exe, etc. (slim form by default)
+npx tauri build --features dist-full   # full build: adds HarmonyOS / iPhone wireless mirroring components
 ```
 
 Tests and releases:

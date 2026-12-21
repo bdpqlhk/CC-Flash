@@ -72,7 +72,10 @@ export function useLogs({
   async function clearLogs() {
     try {
       if (isDesktop) await tauriInvoke("control_clear_logs_cmd");
-      else await apiFetch(apiBase.value + API.logsClear, { method: "POST" });
+      else {
+        const r = await apiFetch(apiBase.value + API.logsClear, { method: "POST" });
+        if (r && !r.ok) throw new Error(`清空日志失败(HTTP ${r.status})`);
+      }
       logs.value = [];
       logQuery.value = "";
       showToast("日志已清空");

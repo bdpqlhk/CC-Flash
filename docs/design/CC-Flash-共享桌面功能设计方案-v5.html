@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 共享桌面功能设计方案 v5</title>
+<link rel="stylesheet" href="assets/v5-docs.css">
+</head>
+<body>
+<a class="skip-link" href="#main">跳到正文</a>
+<header class="site-head">
+  <div class="head-inner">
+    <a class="brand" href="#top"><span class="brand-orb">CC</span><span><b>CC Flash</b><small>DESKTOP SHARE / V5</small></span></a>
+    <nav class="head-nav" aria-label="页面导航">
+      <a href="#decision">结论</a>
+      <a href="#research">调研</a>
+      <a href="#flow">体验</a>
+      <a href="#recovery">恢复</a>
+      <a href="#acceptance">验收</a>
+    </nav>
+    <div class="head-links">
+      <a href="CC-Flash-桌面共享UI设计稿-v5.html">UI 设计稿</a>
+      <a class="primary" href="CC-Flash-共享桌面技术实现方案-v5.html">技术实现方案</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <h1>共享桌面，<br><span>受控交接。</span></h1>
+    <p class="hero-lead">v5 在 CC Flash 现有本地服务上增加一条独立的实时会话链路：桌面宿主负责采集、编码和输入注入，浏览器负责观看，默认只读；观看和控制分别批准，断线、锁屏、换源、暂停和结束都先释放输入。</p>
+    <div class="hero-meta">
+      <span class="chip blue">WebRTC 首发</span>
+      <span class="chip green">最新帧优先</span>
+      <span class="chip yellow">逐会话批准</span>
+      <span class="chip coral">本地停止不可遮挡</span>
+      <span class="chip">文件服务不改</span>
+    </div>
+    <figure class="hero-visual">
+      <img src="../assets/diagrams/v5/architecture.svg" alt="CC Flash 桌面共享 v5 架构图">
+      <figcaption class="hero-caption">主进程掌握会话与授权；媒体 worker 掌握画面和输入；现有 HTTP / WS 文件服务继续按原路径运行。</figcaption>
+    </figure>
+  </section>
+
+  <section id="decision">
+    <div class="section-head">
+      <h2>先保证能停，再保证能看。</h2>
+      <p class="section-intro">共享桌面不是文件服务的一条新路由，而是一条高权限实时链路。v5 的产品判断是：授权、停止和恢复必须始终独立于画面质量。</p>
+    </div>
+    <div class="grid-4">
+      <article class="panel blue">
+        <span class="panel-label">产品边界</span>
+        <h3>桌面宿主，浏览器观看</h3>
+        <p>v5.0 只支持 Windows / macOS 作为被控宿主；手机和平板只观看与控制，不成为被控端。一对一、单观看者、单控制器。</p>
+      </article>
+      <article class="panel green">
+        <span class="panel-label">最小改动</span>
+        <h3>复用现有本地服务</h3>
+        <p>文件、聊天、剪贴板、访问码、分享票据、服务生命周期和请求闸门保持原有行为；共享能力放进独立 feature 和独立路由。</p>
+      </article>
+      <article class="panel yellow">
+        <span class="panel-label">安全底线</span>
+        <h3>链接只负责找到会话</h3>
+        <p>一次性链接不授予控制权。宿主看到设备、来源和安全码后先批准观看；请求控制时再次批准。</p>
+      </article>
+      <article class="panel coral">
+        <span class="panel-label">故障策略</span>
+        <h3>先释放输入，再恢复画面</h3>
+        <p>网络切换、锁屏、媒体 worker 崩溃、解码中断和宿主撤销都进入同一关闭顺序，不允许“看不见却在操作”。</p>
+      </article>
+    </div>
+    <div class="callout blue"><strong>v5 的核心判断：</strong>共享桌面首先是一台电脑的高权限交接，其次才是低延迟视频。质量优化必须服从“谁在看、谁能控、怎么立即停”。</div>
+  </section>
+
+  <section id="research">
+    <div class="section-head">
+      <h2>三套开源实现，只取能被 CC Flash 验证的纪律。</h2>
+      <p class="section-intro">不把 GPL / AGPL 代码带进 MIT 工程，也不把三套完整栈同时塞进 Tauri。下面只保留能映射到会话、媒体、输入和恢复的产品与工程原则。</p>
+    </div>
+    <div class="source-grid">
+      <article class="source-card">
+        <header><h3>AirHand</h3><span class="license">MIT</span></header>
+        <p><strong>采用：</strong>Noise + SPAKE2 + TOFU 的握手纪律；一次性以及可恢复的会话凭证；控制数据报与流分离；输入携带发送时刻，过期即释放；最新帧、在途字节限制和换路反馈。</p>
+        <p><strong>不直接搬：</strong>QUIC 全链路、完整中转服务和多平台大栈。浏览器兼容和 CC Flash 最小改动优先，v5.0 仍以 WebRTC 为唯一首发传输。</p>
+        <div class="metric"><span>参考提交</span><span class="mono">7a627b0</span></div>
+      </article>
+      <article class="source-card">
+        <header><h3>CrossDesk</h3><span class="license">GPL-3.0</span></header>
+        <p><strong>采用：</strong>ID / IP 双模式、Ed25519 挑战签名、可信设备语义、HostOnly ICE 直连、单槽最新帧、有界事件队列、首帧重试和 generation 失效。</p>
+        <p><strong>不直接搬：</strong>MiniRTC、Slint GUI、信令服务和 C++ 传输层。GPL 代码与 CC Flash MIT 不兼容，且会显著扩大包体和构建面。</p>
+        <div class="metric"><span>参考提交</span><span class="mono">5214e17</span></div>
+      </article>
+      <article class="source-card">
+        <header><h3>RustDesk</h3><span class="license">AGPL-3.0</span></header>
+        <p><strong>借鉴：</strong>隐私暂停与断开后释放、可信设备凭证、控制/文件/音频/网络能力分面。</p>
+        <p><strong>不直接搬：</strong>AGPL 代码、Sciter / Flutter 双 UI、虚拟显示驱动、账号与中继体系，以及反馈驱动码率 / FPS 的复杂 QoS。</p>
+        <div class="metric"><span>参考提交</span><span class="mono">8a94172</span></div>
+      </article>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>维度</th><th>AirHand</th><th>CrossDesk</th><th>RustDesk</th><th>CC Flash v5 取舍</th></tr></thead>
+        <tbody>
+          <tr><td><strong>传输</strong></td><td>QUIC 多 lane、帧级流</td><td>MiniRTC / DTLS / SRTP</td><td>自有 TCP / KCP / WebRTC 兼容面</td><td>WebRTC 首发，Transport Adapter 预留 QUIC</td></tr>
+          <tr><td><strong>认证</strong></td><td>Noise IK / XX / XXpsk3</td><td>设备签名 + 可信设备 + 密码</td><td>可信设备凭证 + 2FA</td><td>服务端会话身份 + ticket + 宿主批准 + 安全码</td></tr>
+          <tr><td><strong>画面</strong></td><td>最新帧、每帧参考、长期参考帧</td><td>单槽 LatestFrame + generation</td><td>ABR / FPS 反馈控制</td><td>默认 smooth 720p15 / 2.5Mbps；可选 hd 1080p30 / 6Mbps，每 2 秒关键帧</td></tr>
+          <tr><td><strong>输入</strong></td><td>过时输入释放、队列合并、手柄刷新</td><td>按键集合、远程输入确认</td><td>输入注入平台适配广</td><td>epoch / seq、64 条有界队列、release-all 高优先</td></tr>
+          <tr><td><strong>恢复</strong></td><td>直连 / 中转切换，重连凭证</td><td>首帧重试、generation 重置</td><td>多路径与恢复经验</td><td>观看自动恢复，控制不自动恢复，媒体 worker 崩溃结束控制</td></tr>
+          <tr><td><strong>安全收尾</strong></td><td>本地停止、锁屏/防窥模式</td><td>焦点丢失释放输入</td><td>隐私模式退出先锁屏</td><td>固定关闭顺序 + 本地托盘停止 + 断线释放</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout coral"><strong>许可证边界：</strong>CrossDesk 与 RustDesk 只做 clean-room 行为分析和架构借鉴，不复制源码、不静态链接、不引入其运行时依赖。AirHand 虽为 MIT，也不整体 vendoring；若后续采用具体算法或代码，逐文件登记来源和许可证。</div>
+  </section>
+
+  <section id="flow">
+    <div class="section-head">
+      <h2>一次完整交接，只有两种权限。</h2>
+      <p class="section-intro">宿主批准观看后，观看端先进入只读。需要操作时再请求控制；控制批准后仍需观看端主动点击“开始控制”，避免批准即接管。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><span class="panel-label">步骤 1</span><h3>创建共享</h3><p>选择屏幕或窗口，预览画面，默认仅观看。系统即时检测屏幕录制与输入注入权限。</p></article>
+      <article class="panel"><span class="panel-label">步骤 2</span><h3>发送链接</h3><p>生成一次性和短期链接。设备码只用于手动兜底，不是授权凭证。</p></article>
+      <article class="panel"><span class="panel-label">步骤 3</span><h3>核对与批准</h3><p>宿主看到设备名、来源网络、安全码和请求级别；默认高亮“仅允许观看”。</p></article>
+      <article class="panel"><span class="panel-label">步骤 4</span><h3>观看</h3><p>浏览器进入只读，显示网络路径、首帧、FPS、码率和 RTT。控制按钮始终可见但不可用。</p></article>
+      <article class="panel"><span class="panel-label">步骤 5</span><h3>请求控制</h3><p>观看端点击“请求控制”，宿主再次批准。批准后签发短期 controller lease。</p></article>
+      <article class="panel"><span class="panel-label">步骤 6</span><h3>暂停或结束</h3><p>宿主、托盘和浏览器都能发起结束，但宿主本地停止永远优先且不依赖网络。</p></article>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>状态</th><th>宿主看到</th><th>观看端看到</th><th>控制</th><th>可执行动作</th></tr></thead>
+        <tbody>
+          <tr><td><strong>等待批准</strong></td><td>设备名、来源、安全码、请求级别</td><td>等待主机允许</td><td><span class="chip coral">未启用</span></td><td>仅观看、允许控制、拒绝</td></tr>
+          <tr><td><strong>只读</strong></td><td>1 人观看，网络路径与质量</td><td>实时画面，请求控制</td><td><span class="chip coral">未启用</span></td><td>暂停、结束、撤销 viewer</td></tr>
+          <tr><td><strong>控制待开始</strong></td><td>已批准控制，等待 viewer 开始</td><td>“已批准，点击开始控制”</td><td><span class="chip yellow">待激活</span></td><td>开始控制、放弃控制</td></tr>
+          <tr><td><strong>控制中</strong></td><td>输入已启用，可立即撤销</td><td>触控板/键盘，释放控制</td><td><span class="chip green">启用</span></td><td>释放、暂停、结束</td></tr>
+          <tr><td><strong>网络切换</strong></td><td>正在换路，输入已释放</td><td>画面恢复中，控制按钮禁用</td><td><span class="chip coral">已释放</span></td><td>等待观看恢复、重新请求控制</td></tr>
+          <tr><td><strong>宿主锁屏</strong></td><td>共享暂停</td><td>主机已锁屏</td><td><span class="chip coral">已释放</span></td><td>宿主解锁后手动恢复</td></tr>
+          <tr><td><strong>已结束</strong></td><td>票据销毁，worker 退出</td><td>共享已结束</td><td><span class="chip coral">已释放</span></td><td>重新创建共享</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="minimal-change">
+    <div class="section-head">
+      <h2>改动收敛在一条新链路。</h2>
+      <p class="section-intro">v5 不改现有文件协议，不把屏幕流塞进 `/ws`，也不让宿主控制接口暴露到局域网。</p>
+    </div>
+    <div class="grid-2">
+      <article class="panel green">
+        <span class="panel-label">保持不变</span>
+        <h3>现有能力原样运行</h3>
+        <ul class="list green">
+          <li>`/api/files`、上传、下载、预览、Range 续传与分享票据。</li>
+          <li>聊天、共享剪贴板、设备发现、访问码、PIN 防爆破和服务生命周期。</li>
+          <li>Tauri 托盘、单实例、窗口路由和现有六套主题。</li>
+          <li>桌面与移动壳的现有构建路径；移动端构建不携带宿主媒体依赖。</li>
+        </ul>
+      </article>
+      <article class="panel blue">
+        <span class="panel-label">新增</span>
+        <h3>一个会话域，一个媒体 worker</h3>
+        <ul class="list">
+          <li>主进程 `ShareSupervisor`：状态、票据、批准、租约、审计、看门狗。</li>
+          <li>同一可执行文件的 `--share-host` 子进程：采集、编码、WebRTC、输入注入。</li>
+          <li>浏览器观看页 `/share` 与专用 `/ws/share`；不复用文件聊天 WebSocket。</li>
+          <li>宿主 UI 仅通过 Tauri 命令创建、批准、暂停、撤销和结束。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout yellow"><strong>安全修正：</strong>v5 不把“创建、批准、结束、导出诊断”放在局域网 HTTP API。宿主控制面只走 Tauri IPC；浏览器只拿到加入会话所需的 viewer 协议，不能调用宿主管理动作。</div>
+  </section>
+
+  <section id="recovery">
+    <div class="section-head">
+      <h2>断线只恢复观看，控制必须重新确认。</h2>
+      <p class="section-intro">恢复的目标是让画面回来，而不是让旧输入继续。任何路径切换和权限异常都先执行 release-all。</p>
+    </div>
+    <figure class="diagram">
+      <img src="../assets/diagrams/v5/media-flow.svg" alt="媒体、输入和反馈数据流">
+      <figcaption>采集 → 固定帧率限流 → H.264 → WebRTC；输入走独立 DataChannel 和 InputGate，遥测回到 `/ws/share`。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>故障</th><th>系统动作</th><th>用户看到</th><th>后续</th></tr></thead>
+        <tbody>
+          <tr><td><strong>网络短断</strong></td><td>释放输入，保留观看会话与 resume 凭证</td><td>正在恢复，控制暂停</td><td>画面可自动恢复；控制重新请求</td></tr>
+          <tr><td><strong>持续断线</strong></td><td>5 分钟内允许 resume；仍无重连则结束 viewer</td><td>正在重连或连接已中断</td><td>退回邀请页或重新创建链接</td></tr>
+          <tr><td><strong>媒体 worker 崩溃</strong></td><td>超时 kill，撤销租约，结束控制与会话媒体</td><td>共享服务正在重启</td><td>文件与聊天继续可用；需重新共享</td></tr>
+          <tr><td><strong>编码失败</strong></td><td>降低分辨率/FPS，再失败则暂停媒体</td><td>画面质量降低或已暂停</td><td>不能继续接受输入</td></tr>
+          <tr><td><strong>宿主锁屏</strong></td><td>停止采集，release-all，进入 Suspended</td><td>主机已锁屏</td><td>解锁后手动恢复观看</td></tr>
+          <tr><td><strong>浏览器页面关闭</strong></td><td>释放输入，租约失效</td><td>宿主回到等待连接</td><td>resume 凭证可在短期内恢复一次观看</td></tr>
+          <tr><td><strong>撤销控制</strong></td><td>先 release-all，再递增 epoch</td><td>回到只读</td><td>观看不中断，控制可再次申请</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="security">
+    <div class="section-head">
+      <h2>浏览器在 HTTP 局域网里，安全模型必须落地。</h2>
+      <p class="section-intro">当前 CC Flash 观看页是局域网 HTTP。v5 不依赖浏览器 WebCrypto 的长期设备身份，而用服务端会话、一次性票据、宿主批准和 DTLS 指纹安全码完成“这一次会话”的认证。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><span class="panel-label">身份</span><h3>会话身份，不是浏览器长期身份</h3><p>v5.0 不承诺浏览器跨会话可信设备。浏览器关闭或清 Cookie 后需要重新加入；原生客户端 TOFU 留给后续版本。</p></article>
+      <article class="panel"><span class="panel-label">链接</span><h3>一次性短期 ticket</h3><p>ticket 放在链接 fragment，claim 后立即消费并只保存摘要。页面重载走 resume Cookie，不复活 ticket。</p></article>
+      <article class="panel"><span class="panel-label">比对</span><h3>DTLS 指纹安全码</h3><p>双方显示同一段短安全码，用于人工确认媒体连接。安全码只显示，不写审计、日志或诊断包。</p></article>
+    </div>
+    <div class="callout green"><strong>默认隐私：</strong>不录屏、不录音、不自动同步剪贴板；文件拖放和远程终端不进入 v5.0；诊断只含平台、权限、ICE 状态、编码器和错误码。</div>
+  </section>
+
+  <section id="acceptance">
+    <div class="section-head">
+      <h2>验收看闭环，不看演示帧率。</h2>
+      <p class="section-intro">所有性能数字是 v5.0 目标值，必须在指定设备、浏览器、网络和构建签名条件下采样。</p>
+    </div>
+    <div class="grid-2">
+      <article class="panel">
+        <span class="panel-label">功能验收</span>
+        <ul class="list">
+          <li>未批准观看时，任何媒体路径都拿不到画面。</li>
+          <li>未批准控制或未激活租约时，任何输入都不产生副作用。</li>
+          <li>链接只能 claim 一次；resume 凭证不能创建新 viewer。</li>
+          <li>控制恢复遵循会话创建时的可信策略；InputActive 仍需等待媒体和输入能力重新就绪。</li>
+          <li>宿主托盘结束共享不依赖 viewer、网络或媒体 worker 响应。</li>
+          <li>关闭 feature 后文件、聊天、剪贴板和移动端构建无行为变化。</li>
+        </ul>
+      </article>
+      <article class="panel">
+        <span class="panel-label">性能与稳定性目标</span>
+        <ul class="list green">
+          <li>默认 smooth：720p / 15fps / H.264 / 2.5Mbps；可选 hd：1080p / 30fps / 6Mbps。</li>
+          <li>压力持续 3 个样本时按“先帧率、再码率、最后分辨率”降级；连续 8 个健康样本逐级恢复。</li>
+          <li>LAN 首帧 P95 ≤ 2.5s，端到端延迟 P50 ≤ 150ms、P95 ≤ 250ms。</li>
+          <li>网络恢复画面 ≤ 8s；控制不自动恢复。</li>
+          <li>输入批次 120Hz 上限，移动合并到 60Hz；释放事件优先。</li>
+          <li>30 分钟连续会话、50 次重连、8 小时空闲资源回归。</li>
+          <li>媒体 worker 崩溃不导致主 HTTP 服务退出；无僵尸子进程。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="rollout">
+    <div class="section-head">
+      <h2>分四阶段交付，每一步都能单独回滚。</h2>
+    </div>
+    <div class="grid-4">
+      <article class="panel"><span class="panel-label">Phase 0</span><h3>技术验证</h3><p>str0m + H.264 + 浏览器回放；SCK / WGC 采集；输入注入；签名与 TCC；记录包体、首帧和延迟。</p></article>
+      <article class="panel"><span class="panel-label">Phase 1</span><h3>会话骨架</h3><p>Supervisor、ticket、claim、resume、宿主批准、WebSocket 信令和只读观看。未批准不建立媒体。</p></article>
+      <article class="panel"><span class="panel-label">Phase 2</span><h3>受控操作</h3><p>InputGate、租约、epoch/seq、release-all、锁屏/暂停/断线释放和手机触控板。</p></article>
+      <article class="panel"><span class="panel-label">Phase 3</span><h3>小范围灰度</h3><p>Windows / macOS 分组开放；统计首帧、崩溃、控制撤销、重连和停止路径；无达标不扩大。</p></article>
+    </div>
+    <div class="callout coral"><strong>回滚开关：</strong>关闭 `share-desktop` 后立即终止当前会话、释放输入、销毁票据并隐藏入口。不是“只禁止新建会话”，也不等待进程退出。</div>
+  </section>
+
+  <section id="sources">
+    <div class="section-head">
+      <h2>依据与口径</h2>
+      <p class="section-intro">调研快照为 2026-12-11 主分支。第三方许可证以各仓库根目录为准；采用任何具体代码前仍须逐文件审计。</p>
+    </div>
+    <div class="grid-3">
+      <article class="panel"><h3>AirHand</h3><p>MIT · `7a627b0`。参考端到端握手、会话恢复、最新帧、输入过期释放、直连选路。</p><a href="https://github.com/sqlpxc/airhand">github.com/sqlpxc/airhand</a></article>
+      <article class="panel"><h3>CrossDesk</h3><p>GPL-3.0 · `5214e17`。参考设备身份、HostOnly 直连、有界事件、单槽帧与首帧重试。</p><a href="https://github.com/kunkundi/crossdesk">github.com/kunkundi/crossdesk</a></article>
+      <article class="panel"><h3>RustDesk</h3><p>AGPL-3.0 · `8a94172`。参考隐私暂停、可信设备凭证和能力分面，不引入多观看者 QoS。</p><a href="https://github.com/rustdesk/rustdesk">github.com/rustdesk/rustdesk</a></article>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <p><strong>CC Flash · 共享桌面功能设计方案 v5</strong> · 基线 `4993e56 / v1.3.2` · 2026-12-11</p>
+  <p>配套文档：<a href="CC-Flash-桌面共享UI设计稿-v5.html">UI 设计稿 v5</a> · <a href="CC-Flash-共享桌面技术实现方案-v5.html">技术实现方案 v5</a></p>
+</footer>
+</body>
+</html>

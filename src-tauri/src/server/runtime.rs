@@ -17,9 +17,7 @@ pub(crate) async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
     let make_dual = || -> std::io::Result<tokio::net::TcpListener> {
         let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
         sock.set_only_v6(false)?;
-        sock.bind(
-            &std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, p)).into(),
-        )?;
+        sock.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, p)).into())?;
         sock.listen(1024)?;
         sock.set_nonblocking(true)?;
         tokio::net::TcpListener::from_std(sock.into())
@@ -88,22 +86,37 @@ pub(crate) async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
 struct LifecycleState {
     stopping: std::sync::atomic::AtomicBool,
     stop_in_flight: std::sync::atomic::AtomicBool,
+    pending_stop: std::sync::atomic::AtomicBool,
     last_preferred_port: std::sync::atomic::AtomicU16,
-    port: std::sync::atomic::AtomicU16,   // 本机服务当前监听端口(0=未启动), 原 ws.rs 散件收拢
+    port: std::sync::atomic::AtomicU16, // 本机服务当前监听端口(0=未启动), 原 ws.rs 散件收拢
 }
 static LIFECYCLE: LifecycleState = LifecycleState {
     stopping: std::sync::atomic::AtomicBool::new(false),
     stop_in_flight: std::sync::atomic::AtomicBool::new(false),
+    pending_stop: std::sync::atomic::AtomicBool::new(false),
     last_preferred_port: std::sync::atomic::AtomicU16::new(0),
     port: std::sync::atomic::AtomicU16::new(0),
 };
-pub(crate) fn service_port() -> &'static std::sync::atomic::AtomicU16 { &LIFECYCLE.port }
-pub(crate) fn stopping() -> &'static std::sync::atomic::AtomicBool { &LIFECYCLE.stopping }
+pub(crate) fn service_port() -> &'static std::sync::atomic::AtomicU16 {
+    &LIFECYCLE.port
+}
+pub(crate) fn stopping() -> &'static std::sync::atomic::AtomicBool {
+    &LIFECYCLE.stopping
+}
 /// stop() 在途标志: 优雅关闭在 running_slot 锁外进行(最长约 2.3s), 生命周期锁拦不住
 /// 并发 start —— 旧 listener 未释放时 start 会顺延绑到下一个端口(地址/二维码漂移失效)。
 /// start 在拿到同一把生命周期锁后等待此标志清除再绑定。
 /// 已有一个 stop 在优雅关闭中: 第二个 stop 不能把 stopping 提前清掉。
-pub(crate) fn stop_in_flight() -> &'static std::sync::atomic::AtomicBool { &LIFECYCLE.stop_in_flight }
+pub(crate) fn stop_in_flight() -> &'static std::sync::atomic::AtomicBool {
+    &LIFECYCLE.stop_in_flight
+}
+/// 挂起的停止请求(遍2 P2-3): stop() 抢不到生命周期锁超时返回时不再复位
+/// stopping/stop_in_flight(那会把用户"停止"意图静默丢弃, 在途上传从"中止"
+/// 退回"继续"), 改为落此标志 —— 下一次 start() 拿到生命周期锁后先执行真实
+/// 停止再继续启动, 用户重试 stop() 也放行。
+pub(crate) fn pending_stop() -> &'static std::sync::atomic::AtomicBool {
+    &LIFECYCLE.pending_stop
+}
 
 /// 端口偏好持久化文件(与目录偏好同目录; Android 放 app 专属目录)
 pub(crate) fn port_pref_file() -> PathBuf {
@@ -140,12 +153,32 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
     // 后者覆写 running_slot 时 drop 前者的 shutdown Sender → 前一个服务自杀式关停
     // 等在途 stop 收尾再拿锁(stop 入口先置 STOPPING 再抢同一把锁, 顺序天然互斥),
     // 拿到锁后复查一次 —— 关闭"检查通过后 stop 才开始"的残余空档, 地址不再漂移
+    // 锁获取带 10s 上限(遍3中2): 一次网络盘卡死的启动线程若永久持有
+    // lifecycle 锁, 无超时的 lock() 会让所有后续启动/托盘启停永久阻塞(只能重启)。
     let _guard = loop {
         let stop_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
+        let lock_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while stopping().load(Ordering::SeqCst) && std::time::Instant::now() < stop_deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let g = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let g = loop {
+            if let Ok(g) = lifecycle_lock().try_lock() {
+                break g;
+            }
+            if std::time::Instant::now() >= lock_deadline {
+                return Err("启动超时：上一次启停操作仍在进行（共享目录可能暂不可达），请稍后重试".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        if pending_stop().swap(false, Ordering::SeqCst) {
+            // 上一次 stop 因生命周期锁被占而超时挂起: 用户"停止"意图不能丢,
+            // 拿到锁后先执行真实停止再继续本次启动(遍2 P2-3)。
+            drop(g);
+            // 超时分支特意保持 stop_in_flight=true(挂起语义), 手动放行本次真实停止
+            stop_in_flight().store(false, Ordering::SeqCst);
+            stop();
+            continue;
+        }
         if !stopping().load(Ordering::SeqCst) {
             break g;
         }
@@ -183,7 +216,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 // 崩溃恢复自检(P5): 运行标记残留 = 上次未正常退出(崩溃/被杀/断电)
                 if running_mark_file().exists() {
                     push_log_warn(
-                        "上次可能未正常退出，部分上传临时文件已自动清理；如有异常请检查共享目录".into(),
+                        "上次可能未正常退出，部分上传临时文件已自动清理；如有异常请检查共享目录"
+                            .into(),
                     );
                 }
                 clean_stale_parts(&share);
@@ -245,24 +279,28 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         if want_lan {
             ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
             restore_cached_devices(); // 恢复上次在线设备(离线标记, 宣告后自动上线)
-            // 持久化预热: chat/file-events/剪贴板/上传账本/地址簿首次访问在 handler
-            // 里同步读盘(chat-history 可达数 MB), 慢速/网络 HOME 会卡住 tokio worker。
-            // 启动本身在 blocking 线程, 此处统一触发加载(第二轮深检 P3)
-            {
-                let _ = crate::server::chat::chat_log();
-                let _ = crate::server::chat::file_events();
-                let _ = crate::server::clipboard::shared_clip();
-                let _ = crate::server::discovery::upload_results();
-                let _ = crate::server::discovery::favorites();
-            }
-            start_permit_watermark_watch(); // 并发闸水位巡检(仅启动一次)
         }
-                            // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
-                            // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
+        // 持久化预热: chat/file-events/剪贴板/上传账本/地址簿首次访问在 handler
+        // 里同步读盘(chat-history 可达数 MB), 慢速/网络 HOME 会卡住 tokio worker。
+        // 启动本身在 blocking 线程, 此处统一触发加载(第二轮深检 P3)。
+        // 安全模式(仅回环)同样预热: 首个本地页面请求也命中同一批读盘(二轮 P2-4)。
+        {
+            let _ = crate::server::chat::chat_log();
+            let _ = crate::server::chat::file_events();
+            let _ = crate::server::clipboard::shared_clip();
+            let _ = crate::server::discovery::upload_results();
+            let _ = crate::server::discovery::favorites();
+        }
+        start_permit_watermark_watch(); // 并发闸水位巡检(仅启动一次)
+        // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
+        // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
         // 无条件落盘(首次运行也算): 首启 1688 被占顺延到 1689 时, 若只记忆"用户选过"
         // 的端口, 下次启动 1688 已释放会回到 1688, 之前分享给手机的 1689 链接全部
         // 失效(第二轮深检 P3)。原子写防半截端口。
-        let _ = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes());
+        if let Err(e) = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes()) {
+            // 写盘失败静默会让端口偏好丢失, 重启后地址漂移、手机上旧地址全失效(遍4中低)
+            push_log_warn(format!("端口偏好写盘失败，重启后端口可能漂移: {e}"));
+        }
         // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
         let _ = std::fs::write(running_mark_file(), port.to_string().as_bytes());
         push_log_ok(format!("服务已启动 端口 {port} 目录 {}", share.display()));
@@ -384,6 +422,10 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         announce_burst();
         send_discovery_probe();
         scan_if_silent(false);
+        #[cfg(all(
+            feature = "share-device-id",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
         Ok(port)
     })
 }
@@ -448,7 +490,8 @@ pub(crate) fn clean_stale_parts(share: &Path) {
             let Ok(md) = e.metadata() else { continue }; // DirEntry::metadata 不跟随符号链接
             if md.is_dir() {
                 walk(&p, n, depth + 1, budget);
-            } else if md.is_file() && expired(&md)
+            } else if md.is_file()
+                && expired(&md)
                 && p.file_name()
                     .and_then(|s| s.to_str())
                     // A stage name or a .meta.tmp suffix alone proves nothing after restart.
@@ -496,10 +539,18 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
         let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let rc = unsafe {
-            libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(),
-                libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE)
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
         };
-        if rc != 0 { return Err(std::io::Error::last_os_error()); }
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     #[cfg(windows)]
     {
@@ -510,7 +561,9 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
             let mut s: Vec<_> = p.as_os_str().encode_wide().collect();
-            if s.contains(&0) { return Err(std::io::ErrorKind::InvalidInput.into()); }
+            if s.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
             s.push(0);
             Ok(s)
         };
@@ -519,9 +572,19 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
     }
-    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android", windows))]
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    ))]
     return Ok(());
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android", windows)))]
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -534,13 +597,24 @@ pub(crate) fn require_absent(path: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn require_free_marker(dest: &Path) -> std::io::Result<()> {
-    let base = dest.file_name().and_then(|s| s.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let base = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
     require_absent(&dest.with_file_name(format!(".{base}.ccup")))
 }
 
-pub(crate) fn recover_incomplete(path: &Path, name: &str, candidates: usize) -> std::io::Result<()> {
+pub(crate) fn recover_incomplete(
+    path: &Path,
+    name: &str,
+    candidates: usize,
+) -> std::io::Result<()> {
     for i in 0..candidates {
-        let suffix = if i == 0 { String::new() } else { format!("-{i}") };
+        let suffix = if i == 0 {
+            String::new()
+        } else {
+            format!("-{i}")
+        };
         let alt = path.with_file_name(format!("{name}.incomplete{suffix}"));
         match require_free_marker(&alt).and_then(|()| rename_exclusive(path, &alt)) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -569,7 +643,9 @@ pub(crate) fn clean_incomplete_uploads(share: &Path) {
                 walk(&p, n, depth + 1, budget);
                 continue;
             }
-            if !md.is_file() { continue; }
+            if !md.is_file() {
+                continue;
+            }
             let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -584,11 +660,15 @@ pub(crate) fn clean_incomplete_uploads(share: &Path) {
             let final_path = dir.join(final_name);
             // Only a namespaced record authorizes recovery. Neither "ok" nor a bare
             // hex string establishes ownership, even if a sibling has the stated size.
-            let Some(content) = read_ccup_prefix(&p, 256) else { continue };
+            let Some(content) = read_ccup_prefix(&p, 256) else {
+                continue;
+            };
             let mut lines = content.lines();
             let token = lines.next().unwrap_or("").trim();
             let declared = lines.next().and_then(|s| s.trim().parse::<u64>().ok());
-            if !is_upload_token(token) || safe_rel_path(final_name, true).as_deref() != Some(final_name) {
+            if !is_upload_token(token)
+                || safe_rel_path(final_name, true).as_deref() != Some(final_name)
+            {
                 continue;
             }
             match std::fs::symlink_metadata(&final_path) {
@@ -650,10 +730,20 @@ fn running_mark_file() -> std::path::PathBuf {
 }
 
 pub fn stop() -> bool {
+    // end_for_service_stop 已移至 lifecycle 锁成功获取之后(遍4中2):
+    // 原先入口处先拆共享桌面, 若随后锁 10s 超时返回 false("停止失败, 服务继续跑"),
+    // 正在进行的共享会话已被强制结束——一次"失败"的停止造成不可恢复副作用。
     // 并发 stop: 第二个直接返回, 绝不把 STOPPING 置回 false —— 否则 start 会在
     // 第一个 stop 仍在关闭时拿到锁启动, 出现"已停止但仍运行/端口漂移"
     if stop_in_flight().swap(true, Ordering::SeqCst) {
-        return false;
+        // 已有停止在途。挂起中的停止(上次锁超时返回)允许重试 —— 否则用户再点
+        // "停止"会被静默吞掉; 普通并发 stop 仍直接拒绝, 绝不把 stopping 提前清掉。
+        if !pending_stop().swap(false, Ordering::SeqCst) {
+            return false;
+        }
+    } else {
+        // 本次 stop 即将真实执行, 挂起标志作废
+        pending_stop().store(false, Ordering::SeqCst);
     }
     // 入口即置位: 必须先于抢生命周期锁 —— 否则 start 在"检查通过后、stop 开始前"
     // 的空档拿到锁直接 bind, 仍会与在途优雅关闭抢端口(地址漂移窗口没关死)
@@ -674,17 +764,18 @@ pub fn stop() -> bool {
                 Err(std::sync::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
                         push_log_warn(
-                            "停止服务超时：启动清理仍在等待共享目录响应（可能是已断开的网络盘），请稍后重试"
+                            "停止服务超时：启动清理仍在等待共享目录响应（可能是已断开的网络盘），停止请求已挂起，稍后自动执行"
                                 .into(),
                         );
-                        // 超时返回=服务继续跑。仅清 CANCEL 不够: 发现线程早已在 ≤1s
-                        // 检查点退出且 STARTED 被清 false, 服务会永久失去发现能力
-                        // (第二轮深检 P3)。改为调用 ensure_discovery 幂等重启:
-                        // CANCEL=true 时它会重新 bind 收包/广播线程。
-                        stop_in_flight().store(false, Ordering::SeqCst);
-                        // stopping 必须一并复位: 悬挂为 true 会让 start 守卫循环
-                        // 无限自旋、上传全部 503、phase 恒为 stopping(终审第 5 遍 P2)
-                        stopping().store(false, Ordering::SeqCst);
+                        // 超时返回=服务继续跑, 但用户"停止"意图不能静默丢弃(遍2 P2-3):
+                        // 落 pending_stop 标志 —— start() 拿到生命周期锁后先执行真实
+                        // 停止, 用户重试 stop() 也放行。stopping/stop_in_flight 保持
+                        // 置位(挂起语义): phase=stopping 拦住新上传是预期行为, 由消费
+                        // 方(重试 stop/start)复位; 两者提前复位会让停止意图凭空消失。
+                        pending_stop().store(true, Ordering::SeqCst);
+                        // 服务仍在跑, 发现线程要继续工作: 仅清 CANCEL 不够, 线程早已
+                        // 在 ≤1s 检查点退出且 STARTED 被清 false —— 调 ensure_discovery
+                        // 幂等重启(CANCEL=true 时它会重新 bind 收包/广播线程)。
                         crate::server::discovery::ensure_discovery();
                         return false;
                     }
@@ -693,13 +784,15 @@ pub fn stop() -> bool {
             }
         }
     };
+    #[cfg(all(feature = "share-desktop", desktop))]
+    crate::share::end_for_service_stop();
     let mut lock = running_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(h) = lock.take() {
         // 条目已 take: 全局锁不再有持有必要, 必须在 bye 前释放。
         // send_discovery_bye 要逐网卡建 socket 发包, 持 running_slot 做网络 IO 会让
         // 停服瞬间所有 is_running()/status()/WS 心跳调用方串行卡住(审查 S1)。
         drop(lock);
-        // 正常停止时发 bye, 对端立刻移除; 异常断电仍由 30s TTL 兜底。
+        // 正常停止时发 bye, 对端立刻移除; 异常断电仍由设备列表 TTL(DEVICE_TTL_SECS=60s) 兜底。
         send_discovery_bye();
         push_log("服务已停止".into());
         broadcast_event("status:down");
@@ -739,7 +832,7 @@ pub fn stop() -> bool {
         // 停服是用户可见的"结束": 把 300ms 合并窗口里的最后一条聊天/文件/
         // 剪贴板记录同步落盘, 避免紧接着退出时丢最后一条。
         flush_persistents();
-        let _ = std::fs::remove_file(running_mark_file());   // 干净停服: 清运行标记
+        let _ = std::fs::remove_file(running_mark_file()); // 干净停服: 清运行标记
         stopping().store(false, Ordering::SeqCst);
         stop_in_flight().store(false, Ordering::SeqCst);
         true
@@ -785,8 +878,10 @@ pub(crate) fn set_open_lan(open: bool) -> Result<(), String> {
     }
     let mut live = lan_pref_slot().lock().unwrap_or_else(|e| e.into_inner());
     if !*live {
-        persist_then_set(&mut *live, true, |_| write_secret_atomic(&lan_pref_file(), b"1"))
-            .map_err(|e| format!("局域网访问偏好保存失败: {e}"))?;
+        persist_then_set(&mut *live, true, |_| {
+            write_secret_atomic(&lan_pref_file(), b"1")
+        })
+        .map_err(|e| format!("局域网访问偏好保存失败: {e}"))?;
     }
     Ok(())
 }
@@ -829,5 +924,3 @@ pub fn web_url() -> String {
     };
     format!("http://{host}:{port}")
 }
-
-

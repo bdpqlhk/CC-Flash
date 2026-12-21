@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="760" viewBox="0 0 1280 760" role="img" aria-labelledby="title desc">
+  <title id="title">CC Flash V6 公网加入与会话序列</title>
+  <desc id="desc">浏览器 claim 一次性房间票据，中继转发给宿主桥，桥调用本机服务完成 claim，然后建立双层 WebSocket 桥并协商 WebRTC。</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10z" fill="#516078"/>
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10z" fill="#2563eb"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10z" fill="#10b76a"/>
+    </marker>
+    <style>
+      text { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; fill:#111213; font-size:13px; }
+      .head { font-size:15px; font-weight:750; }
+      .sub { font-size:11px; fill:#667085; }
+      .lifeline { stroke:#dfe4ec; stroke-width:1; stroke-dasharray:5 7; }
+      .msg { stroke:#516078; stroke-width:1.5; fill:none; }
+      .blue { stroke:#2563eb; }
+      .green { stroke:#10b76a; }
+      .note { fill:#f7f9fc; stroke:#e4e8ef; }
+    </style>
+  </defs>
+  <rect width="1280" height="760" fill="#f6f8fb"/>
+  <rect x="30" y="28" width="1220" height="704" rx="22" fill="#fff" stroke="#e2e6ed"/>
+  <text x="58" y="64" class="head">V6 公网加入：一次 claim，两层桥，媒体单独协商</text>
+  <text x="58" y="86" class="sub">一次性 ticket 不进入本地宿主控制面以外的状态机；Relay Bridge 只复用既有 viewer 协议。</text>
+
+  <g>
+    <rect x="58" y="112" width="180" height="58" rx="12" fill="#edf3ff" stroke="#dbe5ff"/>
+    <text x="148" y="136" text-anchor="middle" class="head">浏览器</text>
+    <text x="148" y="155" text-anchor="middle" class="sub">公网观看页</text>
+    <line x1="148" y1="170" x2="148" y2="680" class="lifeline"/>
+  </g>
+  <g>
+    <rect x="330" y="112" width="190" height="58" rx="12" fill="#f7f9fc" stroke="#e4e8ef"/>
+    <text x="425" y="136" text-anchor="middle" class="head">Caddy / Relay</text>
+    <text x="425" y="155" text-anchor="middle" class="sub">公网 HTTPS + WSS</text>
+    <line x1="425" y1="170" x2="425" y2="680" class="lifeline"/>
+  </g>
+  <g>
+    <rect x="624" y="112" width="190" height="58" rx="12" fill="#eaf9f1" stroke="#cceedd"/>
+    <text x="719" y="136" text-anchor="middle" class="head">Relay Bridge</text>
+    <text x="719" y="155" text-anchor="middle" class="sub">宿主进程内</text>
+    <line x1="719" y1="170" x2="719" y2="680" class="lifeline"/>
+  </g>
+  <g>
+    <rect x="918" y="112" width="190" height="58" rx="12" fill="#fff8dc" stroke="#ffe49a"/>
+    <text x="1013" y="136" text-anchor="middle" class="head">Supervisor</text>
+    <text x="1013" y="155" text-anchor="middle" class="sub">本机回环 HTTP / WS</text>
+    <line x1="1013" y1="170" x2="1013" y2="680" class="lifeline"/>
+  </g>
+
+  <g class="msg blue">
+    <line x1="148" y1="214" x2="425" y2="214" marker-end="url(#ab)"/>
+    <text x="286" y="204" text-anchor="middle">POST claim(ticket)</text>
+  </g>
+  <g class="msg">
+    <line x1="425" y1="258" x2="719" y2="258" marker-end="url(#a)"/>
+    <text x="572" y="248" text-anchor="middle">claim requestId + ticket</text>
+  </g>
+  <g class="msg">
+    <line x1="719" y1="302" x2="1013" y2="302" marker-end="url(#a)"/>
+    <text x="866" y="292" text-anchor="middle">POST 127.0.0.1/api/share/v5/claim</text>
+  </g>
+  <rect x="884" y="318" width="258" height="58" rx="10" class="note"/>
+  <text x="1013" y="340" text-anchor="middle" font-weight="700">ticket 首次消费</text>
+  <text x="1013" y="359" text-anchor="middle" class="sub">返回 session + HttpOnly resume Cookie</text>
+  <g class="msg">
+    <line x1="1013" y1="398" x2="719" y2="398" marker-end="url(#a)"/>
+    <text x="866" y="388" text-anchor="middle">claim result + resume token</text>
+  </g>
+  <g class="msg">
+    <line x1="719" y1="442" x2="425" y2="442" marker-end="url(#a)"/>
+    <text x="572" y="432" text-anchor="middle">claim-result</text>
+  </g>
+  <g class="msg blue">
+    <line x1="425" y1="486" x2="148" y2="486" marker-end="url(#ab)"/>
+    <text x="286" y="476" text-anchor="middle">session + Set-Cookie</text>
+  </g>
+  <g class="msg green">
+    <line x1="148" y1="530" x2="425" y2="530" marker-end="url(#ag)"/>
+    <text x="286" y="520" text-anchor="middle">WSS /ws/share + Cookie</text>
+  </g>
+  <g class="msg green">
+    <line x1="425" y1="566" x2="719" y2="566" marker-end="url(#ag)"/>
+    <text x="572" y="556" text-anchor="middle">viewer-open</text>
+  </g>
+  <g class="msg green">
+    <line x1="719" y1="602" x2="1013" y2="602" marker-end="url(#ag)"/>
+    <text x="866" y="592" text-anchor="middle">本机 /ws/share(同一 Cookie)</text>
+  </g>
+  <rect x="78" y="626" width="1122" height="48" rx="11" fill="#eaf9f1" stroke="#cceedd"/>
+  <text x="96" y="648" font-weight="700" fill="#087a48">此后中继只透明转发既有分享协议：</text>
+  <text x="96" y="666" class="small">批准、控制租约、SDP、ICE、telemetry 的语义都仍由 CC Flash 本机 Supervisor 与 worker 决定。</text>
+  <rect x="894" y="628" width="286" height="72" rx="10" fill="#edf3ff" stroke="#dbe5ff"/>
+  <text x="912" y="650" font-weight="700" fill="#2563eb">WebRTC 独立协商</text>
+  <text x="912" y="670" class="sub">优先 P2P；NAT 失败时经 TURN</text>
+  <text x="912" y="687" class="sub">媒体不经过 Relay 业务进程</text>
+</svg>

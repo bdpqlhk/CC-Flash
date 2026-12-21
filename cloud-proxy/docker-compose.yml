@@ -1,0 +1,28 @@
+services:
+  cloud-proxy:
+    build: .
+    image: ccflash-cloud-proxy:latest
+    container_name: ccflash-cloud-proxy
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # 仅绑定宿主机回环，由 Nginx/Caddy 终止 TLS 后反代；不要在安全组放行 8787
+      - "127.0.0.1:${CLOUD_PROXY_PORT:-8787}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)",
+        ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -25,7 +25,10 @@ pub(crate) fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         // 当前输入有界(日志环 2000 条 / pref ≤512KB); 若将来扩大诊断内容, 超限静默截断会
         // 产出损坏 ZIP, 这里用断言把它变成显式失败(审查 P3)
         debug_assert!(data.len() <= u32::MAX as usize, "zip entry exceeds 4GB");
-        debug_assert!(name.len() <= u16::MAX as usize, "zip entry name exceeds 64KB");
+        debug_assert!(
+            name.len() <= u16::MAX as usize,
+            "zip entry name exceeds 64KB"
+        );
         let name_b = name.as_bytes();
         let crc = crc32fast::hash(data);
         let size = data.len().min(u32::MAX as usize) as u32;
@@ -295,8 +298,13 @@ pub(crate) fn export_path_blocked(path: &Path) -> bool {
     let mut candidates = vec![
         canonical.to_string_lossy().to_ascii_lowercase(),
         path.to_string_lossy().to_ascii_lowercase(),
-        canonical.to_string_lossy().to_ascii_lowercase().replace('\\', "/"),
-        path.to_string_lossy().to_ascii_lowercase().replace('\\', "/"),
+        canonical
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('\\', "/"),
+        path.to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('\\', "/"),
     ];
     // 新文件本身 canonicalize 失败时, 父目录仍应展开: 父目录是符号链接/8.3 短名
     // 时, 黑名单不能只看原始字符串(2026-12-03 深查 P1)。
@@ -304,7 +312,12 @@ pub(crate) fn export_path_blocked(path: &Path) -> bool {
         if let Ok(pc) = parent.canonicalize() {
             let joined = pc.join(file);
             candidates.push(joined.to_string_lossy().to_ascii_lowercase());
-            candidates.push(joined.to_string_lossy().to_ascii_lowercase().replace('\\', "/"));
+            candidates.push(
+                joined
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .replace('\\', "/"),
+            );
         }
     }
     [
@@ -341,9 +354,11 @@ pub(crate) fn export_path_blocked(path: &Path) -> bool {
         // 2026-12-02 深查 P2-2: 编辑器/终端/shell 的"登录即执行"配置
         // 应用自身凭据与数据目录: 云密钥/访问码/共享目录偏好/聊天与剪贴板历史。
         // webview XSS 若能把它们导出, 局域网任意设备即可拿到密钥与历史(第二轮深检 P2)
+        // 口径与 is_dangerous_share_dir 一致用无尾斜杠子串: debug 构建的配置目录是
+        // com.ccflash.app.debug, 带尾斜杠会漏掉它(2026-12-15 深检 B1)
         "/.ccflash-",
-        "/com.ccflash.app/",
-        "\\com.ccflash.app\\",
+        "/com.ccflash.app",
+        "\\com.ccflash.app",
         "/.vimrc",
         "/.gvimrc",
         "/.exrc",
@@ -414,8 +429,15 @@ pub(crate) fn write_export_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<
     ));
     let mut f = std::fs::File::create(&tmp)?;
     use std::io::Write;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    // tmp 已建后的失败路径必须清理残留(遍3缓办)
+    if let Err(e) = f.write_all(bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = f.sync_all() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     drop(f);
     if let Err(e) = std::fs::rename(&tmp, path) {
         // 与 write_text_atomic/write_secret_atomic 同一套 Windows 回滚:
@@ -482,6 +504,81 @@ pub(crate) fn save_text_to(path: &str, content: &str) -> serde_json::Value {
     }
 }
 
+use base64::Engine as _;
+
+/// 投屏截图/录屏的壳内保存: 浏览器 download 属性在 WKWebView 里不生效
+/// (会被以 UUID 裸名落盘且无扩展名), 前端改为对话框选路径 + 分块追加二进制。
+/// mode: "begin" 建文件(带导出守卫), "append" 追加 base64 块。
+#[tauri::command]
+pub async fn save_binary_file_cmd(
+    path: String,
+    chunk_base64: String,
+    mode: String,
+) -> serde_json::Value {
+    const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.trim().is_empty() {
+            return serde_json::json!({ "ok": false, "error": "请选择保存位置" });
+        }
+        if chunk_base64.len() > MAX_CHUNK_BYTES / 3 * 4 {
+            return serde_json::json!({ "ok": false, "error": "分块过大" });
+        }
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(&chunk_base64) {
+            Ok(bytes) => bytes,
+            Err(e) => return serde_json::json!({ "ok": false, "error": format!("分块解码失败: {e}") }),
+        };
+        let p = Path::new(&path);
+        // 守卫每块都执行(遍4中3): append 直呼不得绕过导出黑名单——这是
+        // "webview XSS 任意文件写的唯一防线", 分块写不能只在首块校验
+        if export_path_blocked(p) {
+            return serde_json::json!({ "ok": false, "error": "不允许写入系统启动/密钥目录" });
+        }
+        if mode == "begin" {
+            if let Some(parent) = p.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return serde_json::json!({ "ok": false, "error": format!("创建目录失败: {e}") });
+                }
+            }
+            // 用户在保存对话框确认"替换"= 覆盖语义: begin 用截断而非追加,
+            // 否则选已有文件会产出"旧内容+新内容"拼接的损坏文件(遍A中低4)
+            if let Err(e) = std::fs::write(p, b"") {
+                return serde_json::json!({ "ok": false, "error": format!("无法写入目标文件: {e}") });
+            }
+        }
+        use std::io::Write as _;
+        let result = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .and_then(|mut file| {
+                file.write_all(&bytes)?;
+                file.flush()
+            });
+        let written = bytes.len() as u64;
+        match result {
+            Ok(()) => {
+                // 4GB 上限按"文件总长"判定; 但删除仅限本次新建(初始为空)的文件,
+                // 用户误选已存在的大文件时只停止写入, 不销毁其原始数据(遍A中低5)
+                let total = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                if total > MAX_TOTAL_BYTES {
+                    let was_newly_created =
+                        std::fs::metadata(p).map(|m| m.len() == written).unwrap_or(false);
+                    if was_newly_created {
+                        let _ = std::fs::remove_file(p);
+                        return serde_json::json!({ "ok": false, "error": "文件超过 4 GB 上限，已停止写入并清理半成品" });
+                    }
+                    return serde_json::json!({ "ok": false, "error": "文件超过 4 GB 上限，已停止写入（未删除既有文件）" });
+                }
+                serde_json::json!({ "ok": true, "path": path, "bytes": written })
+            }
+            Err(e) => serde_json::json!({ "ok": false, "error": format!("写入失败: {e}") }),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "写入线程失败" }))
+}
+
 #[tauri::command]
 pub async fn export_diagnostics_cmd(path: String) -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(move || export_diagnostics_to(&path))
@@ -527,7 +624,11 @@ pub(crate) fn import_temp_name(share: &Path) -> PathBuf {
     share.join(format!(".ccimport-{}-{n}.ccpart", std::process::id()))
 }
 
-pub(crate) async fn link_import_file(mut stage: UploadStage, share: &Path, name: &str) -> Result<String, String> {
+pub(crate) async fn link_import_file(
+    mut stage: UploadStage,
+    share: &Path,
+    name: &str,
+) -> Result<String, String> {
     let (share, name) = (share.to_owned(), name.to_owned());
     tokio::task::spawn_blocking(move || {
         // 与上传/删除锁同口径(canonical 父目录): share 含符号链接组件时非 canonical 键
@@ -535,16 +636,24 @@ pub(crate) async fn link_import_file(mut stage: UploadStage, share: &Path, name:
         let canon_share = std::fs::canonicalize(&share).unwrap_or_else(|_| share.clone());
         let _op = file_dir_lock(&canon_share).blocking_lock();
         let dest = unique_import_name(&share, &name);
-        let name = dest.file_name().and_then(|s| s.to_str()).ok_or("非法的文件名")?;
+        let name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("非法的文件名")?;
         stage.publish(&dest).map_err(|e| format!("转正失败: {e}"))?;
         Ok(name.to_owned())
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 悬浮球导入来源守卫: 拒绝密钥/凭据/系统目录(按 canonical 路径, 防符号链接绕过)
 pub(crate) fn pet_import_source_blocked(p: &Path) -> bool {
     let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = canonical.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
+    let s = canonical
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
     [
         "/.ssh/",
         "\\.ssh\\",
@@ -585,10 +694,10 @@ pub(crate) fn pet_import_source_blocked(p: &Path) -> bool {
         "/.config/git/",
         "/.claude/",
         "/.codex/",
-        // 应用自身凭据/数据(同导出黑名单, 第二轮深检 P2)
+        // 应用自身凭据/数据(同导出黑名单, 第二轮深检 P2); 无尾斜杠口径覆盖 .debug 目录
         "/.ccflash-",
-        "/com.ccflash.app/",
-        "\\com.ccflash.app\\",
+        "/com.ccflash.app",
+        "\\com.ccflash.app",
         "/.config/nvim/",
         "/library/application support/google/chrome/",
         "/library/application support/firefox/",
@@ -677,7 +786,8 @@ pub async fn pet_upload_paths_cmd(
     'files: for (src, expected) in sources {
         // 与 HTTP 上传入口一致: 停服窗口内中止剩余导入(入口只查了一次)
         if stopping().load(Ordering::SeqCst) {
-            errors.push(serde_json::json!({ "name": "?", "error": "服务正在停止，剩余文件未导入" }));
+            errors
+                .push(serde_json::json!({ "name": "?", "error": "服务正在停止，剩余文件未导入" }));
             break 'files;
         }
         let name_for_err = src
@@ -704,7 +814,11 @@ pub async fn pet_upload_paths_cmd(
                 continue;
             }
         };
-        let (stage, mut output) = match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
+        let (stage, mut output) = match tokio::task::spawn_blocking(move || {
+            UploadStage::create(temp)
+        })
+        .await
+        {
             Ok(Ok((stage, f))) => (stage, tokio::fs::File::from_std(f)),
             Ok(Err(e)) => {
                 errors.push(serde_json::json!({ "name": raw_name, "error": format!("创建临时文件失败: {e}") }));
@@ -743,7 +857,10 @@ pub async fn pet_upload_paths_cmd(
                 last_emit = std::time::Instant::now();
                 // saturating_div 在除数为 0 时 panic(panic=abort 会拖垮整个应用):
                 // 全部文件声明为 0 字节、其中某个在读取中增长时 total 仍为 0。
-                let pct = done_total.saturating_mul(100).saturating_div(total.max(1)).min(99);
+                let pct = done_total
+                    .saturating_mul(100)
+                    .saturating_div(total.max(1))
+                    .min(99);
                 let _ = app.emit(
                     "pet-upload-progress",
                     serde_json::json!({ "pct": pct, "name": name }),
@@ -775,13 +892,18 @@ pub async fn pet_upload_paths_cmd(
         {
             let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
             evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
-            up.insert(final_name.clone(), UpMeta { val: uploader.clone(), seq: next_meta_seq() });
+            up.insert(
+                final_name.clone(),
+                UpMeta {
+                    val: uploader.clone(),
+                    seq: next_meta_seq(),
+                },
+            );
         }
         record_file_event(final_name.clone(), size, uploader.clone(), None);
         // 批量中第 N 个失败时, 前面已成功的文件也要让主窗/手机端立即看到;
         // 带 action=uploaded 与 HTTP 上传一致, 前端据此点亮"新文件"绿点(审查 X2-12)
-        let _ = event_bus()
-            .send("{\"type\":\"files:changed\",\"action\":\"uploaded\"}".into());
+        let _ = event_bus().send("{\"type\":\"files:changed\",\"action\":\"uploaded\"}".into());
         push_log_ok(format!(
             "悬浮球导入 {final_name} ({}) ← 本机拖入",
             humans(size)
@@ -813,5 +935,3 @@ pub async fn pet_upload_paths_cmd(
         "errors": errors,
     })
 }
-
-

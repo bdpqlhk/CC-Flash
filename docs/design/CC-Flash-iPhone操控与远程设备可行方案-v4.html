@@ -1,0 +1,232 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · iPhone 操控与远程设备可行方案 v4（免装 WDA · 零安装操控 · 安卓/iOS/鸿蒙 远程+操控 · 零包体增量）</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f5f6f8;color:#1f2430;line-height:1.75}
+.layout{display:flex;max-width:1280px;margin:0 auto;gap:0;align-items:flex-start}
+nav.toc{position:sticky;top:0;width:230px;flex:0 0 230px;background:#eef0f3;min-height:100vh;padding:28px 18px;box-sizing:border-box}
+nav.toc h2{font-size:15px;margin:0 0 12px;color:#5a6474}
+nav.toc a{display:block;font-size:13px;color:#3a4553;text-decoration:none;padding:5px 8px;border-radius:6px;margin-bottom:2px}
+nav.toc a:hover{background:#e2e6ec}
+nav.toc a.sec{font-weight:700;color:#1f2430;margin-top:10px}
+main{flex:1;min-width:0;padding:34px 34px 60px;max-width:1280px;box-sizing:border-box}
+h1{font-size:26px;margin:6px 0 4px}
+h2{font-size:21px;border-bottom:2px solid #d7dce3;padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin:26px 0 10px}
+.meta{color:#5a6474;font-size:13px;margin:10px 0 18px}
+.doc-status{border-left:4px solid #4f8af7;padding:10px 14px;background:#fff;border-radius:6px;font-size:13px;margin:14px 0 20px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:#fff}
+td,th{border:1px solid #dfe3ea;padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+pre{background:#1e2430;color:#d8e0ee;padding:16px 18px;border-radius:10px;overflow:auto;font-size:12.5px;line-height:1.6}
+.callout{border-left:4px solid #f2b441;background:#fff7e6;padding:10px 14px;border-radius:6px;margin:14px 0;font-size:13.5px}
+.callout.blue{border-left-color:#4f8af7;background:#f0f5ff}
+.callout.gray{border-left-color:#8a94a6;background:#f2f3f5}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:700;margin-right:6px}
+.tag.ok{background:#0f9d6a;color:#fff}
+.tag.part{background:#e8a23c;color:#fff}
+.tag.no{background:#8a94a6;color:#fff}
+.tag.plan{background:#4f8af7;color:#fff}
+.small{color:#5a6474;font-size:12.5px}
+@media (max-width:1080px){nav.toc{display:none}.layout{display:block}nav.toc{position:static;width:auto;min-height:0}}
+</style></head><body>
+<div class="layout">
+<nav class="toc">
+<h2>目录</h2>
+<a href="#s1" class="sec">一、背景与目标（v4 变化）</a>
+<a href="#s2" class="sec">二、免装路线候选与决策</a>
+<a href="#s2-1">2.1 候选对比表</a>
+<a href="#s2-2">2.2 排除路线与理由</a>
+<a href="#s3" class="sec">三、主线：BLE HID 伪装键鼠</a>
+<a href="#s3-1">3.1 P0 双探针 PoC（先刺）</a>
+<a href="#s3-2">3.2 协议栈设计（HOG）</a>
+<a href="#s3-3">3.3 事件映射与指针直通模型</a>
+<a href="#s3-4">3.4 配对引导与会话生命周期</a>
+<a href="#s4" class="sec">四、能力边界与补偿</a>
+<a href="#s5" class="sec">五、远程设备整合（三平台）</a>
+<a href="#s6" class="sec">六、投屏录屏（已实现不动）</a>
+<a href="#s7" class="sec">七、体积约束核算（红线）</a>
+<a href="#s8" class="sec">八、分期与工作量</a>
+<a href="#s9" class="sec">九、风险与对策</a>
+<a href="#s10" class="sec">十、真机验证清单</a>
+<a href="#s11" class="sec">附录：与 v1/v2/v3 的关系及决策依据</a>
+</nav>
+<main>
+<h1>iPhone 操控与远程设备可行方案 v4（免装 WDA）</h1>
+<div class="meta">CC Flash · 不装 WDA · 免签名 · 免越狱 · 零安装 · 不增加产物包体积 · 安卓 / iOS / 鸿蒙 远程+操控 · 2026-12-17</div>
+<div class="doc-status">
+<b>文档状态</b>：可行方案 v4（待评审选定后动工；v1/v2/v3 保留未动）。<b>v4 变化</b>：按用户决策<b>不走 WDA 装机路线</b>（iPhone 不安装任何帮手应用、不依赖签名证书），操控主线切换为 <b>BLE HID 伪装键鼠</b>——Mac 端把自身伪装成标准蓝牙鼠标+键盘，iPhone 系统级接收（iOS 13+ 官方支持外接指针设备），零安装、免签名、免越狱。安卓/鸿蒙操控维持已实现现状（本就不装任何东西），三平台远程链路维持 relay 宿主代理注入架构。参考资料深读结论（v3 已完成 11 篇逐篇精读）中与免装路线直接相关的佐证：Ascript 的 ESP32 蓝牙 HID 硬件（约 9–20 元）已商业化验证"iOS 13+ 蓝牙 HID 零证书操控"全链路可用。
+</div>
+
+<h2 id="s1">一、背景与目标（v4 变化）</h2>
+<p>CC Flash 已实现三平台<b>投屏</b>（安卓 USB scrcpy、鸿蒙 hdc/hosscrcpy、iPhone USB AVFoundation 采集 + AirPlay 无线接收）与<b>安卓/鸿蒙操控</b>（零外部依赖，真机验证过）。唯一缺口：<b>iPhone 的操控</b>（现行依赖可选的 Arcflow Connect 组件）。</p>
+<p>v1/v2/v3 的主线均为 WDA 帮手 app 路线——能力最全（全手势+文字直发），但要求 iPhone 安装一次 WDA 并承担签名证书续签摩擦。<b>v4 按用户决策放弃该前提</b>：iPhone 端<b>零安装</b>，改用蓝牙 HID（Human Interface Device）系统级通道实现操控；由此接受的取舍 = 单指针交互（多指手势缺失，见第四节），换取"配对一次即可用、无证书、无版本签名维护"。</p>
+<div class="callout gray"><b>能力基线（本方案不动部分）</b>：安卓操控 = 内嵌 scrcpy server control 协议注入（USB/无线 ✓）；鸿蒙操控 = 内嵌 hosscrcpy 经 hdc control 注入（USB/无线 ✓，真机验证）；录屏 = 前端 MediaRecorder（三平台 ✓）；iPhone USB 投屏 = AVFoundation 采集 ✓；iPhone 无线投屏 = AirPlay 接收 ✓。</div>
+
+<h2 id="s2">二、免装路线候选与决策</h2>
+<h3 id="s2-1">2.1 候选对比表（iPhone 端零安装前提下）</h3>
+<table>
+<tr><th style="width:16%">路线</th><th style="width:26%">原理</th><th style="width:14%">手机端前提</th><th style="width:13%">手势能力</th><th style="width:12%">工程量</th><th>结论</th></tr>
+<tr><td><b>H1. BLE HID 伪装键鼠</b>（主线）</td><td>Mac 以蓝牙 HID 设备身份（鼠标+键盘组合）广播，iPhone 在系统蓝牙里配对一次，之后指针/滚轮/键盘全系统级注入（iOS 13+ 官方支持外接指针设备；iPadOS 13.4+ 完整指针）</td><td>无（蓝牙配对一次，免签名免越狱免开发者模式）</td><td>单指针：移动/点击/拖动/长按/滚轮 ✓；捏合/多指 ✗</td><td>4–5.5 周</td><td><b>主线</b>。Ascript ESP32 蓝牙 HID（9–20 元硬件、iOS 13+）为同思路商业实证</td></tr>
+<tr><td><b>I. macOS iPhone Mirroring</b></td><td>macOS 15+ 系统自带"iPhone 镜像"，官方级零安装操控</td><td>无（系统功能）</td><td>全（Apple 官方）</td><td>调研项</td><td><b>调研备选</b>：非公开 API、画面受系统保护（第三方采集/嵌入受限），P4 出调研结论；短期可作为"用户手动兜底"写入文档</td></tr>
+<tr><td><b>C'. DDI/XCTest + 自研 runner</b></td><td>v3 路线 C 变体：不装 WDA，但需自研 runner app 装入手机（开发者模式+签名）</td><td>仍需装 app + 签名</td><td>全</td><td>4–8 周</td><td><b>不符 v4 前提</b>（"免 WDA"但没做到"免安装"），维持研究储备</td></tr>
+<tr><td><b>H2. USB HID host 伪装</b></td><td>Mac 伪装 USB 键鼠注入 iPhone</td><td>—</td><td>—</td><td>—</td><td><b>排除</b>（见 2.2）</td></tr>
+</table>
+<div class="callout"><b>选型结论</b>：主线 <b>H1（BLE HID）</b>——唯一同时满足"零安装 + 免签名 + 免越狱 + 纯软件实现（无硬件）"的路线。代价明确可控：单指针交互模型 + 约 4–5.5 周工程量。I（iPhone Mirroring）与硬件桥（ESP32，见 9.3）作为兜底与补充。</div>
+
+<h3 id="s2-2">2.2 排除路线与理由</h3>
+<table>
+<tr><th style="width:30%">路线</th><th>排除理由</th></tr>
+<tr><td>USB HID host 伪装（Mac 当 USB 键鼠给 iPhone）</td><td>连接拓扑不可行：iPhone 通过数据线接 Mac 时是 <b>USB 设备（device）角色</b>，Mac 是主机；主机角色无法把自身"伪装成 HID 设备"塞给另一台设备的 USB 口。USB 键鼠要求 iPhone 插第三方 hub+键鼠（iOS 对该拓扑支持有限且无法携带）。</td></tr>
+<tr><td>Switch Control / 辅助开关协议</td><td>蓝牙开关协议仅支持离散选择动作，无自由指针，能力远低于 HID 鼠标。</td></tr>
+<tr><td>私有 API 注入（不装 app 的进程内注入）</td><td>不存在免安装载体：任何注入代码必须运行在手机上的某个进程里（= 装东西）。11 篇参考资料中的全部 iOS 操控产品（含商业闭源）均未绕开"手机端 agent 或系统级 HID"二选一。</td></tr>
+<tr><td>AirPlay 协议输入回传</td><td>AirPlay 镜像协议无输入通道（百度资料 + CC Flash 现有 AirPlay 接收实现均确认），只能做画面。</td></tr>
+</table>
+
+<h2 id="s3">三、主线：BLE HID 伪装键鼠</h2>
+<h3 id="s3-1">3.1 P0 双探针 PoC（先刺，2 天，不通过则回退决策）</h3>
+<p>macOS 端做蓝牙 HID 设备有两条系统栈，成本与风险不同，<b>P0 各做 2 天尖刺验证，选通者进 P1</b>：</p>
+<table>
+<tr><th style="width:14%">探针</th><th style="width:30%">技术栈</th><th style="width:28%">验证内容</th><th>已知风险</th></tr>
+<tr><td><b>P0-A：BLE HOG</b></td><td>CoreBluetooth 外设模式（CBPeripheralManager）发布标准 HID-over-GATT 服务（0x1812），广播 appearance=鼠标/键盘</td><td>iPhone 设置→蓝牙可见并配对 → 指针出现 → 移动/点击/滚轮全链路</td><td>macOS 对第三方发布标准 HID 服务的系统行为需实证；广播包内容须含 0x1812 UUID + 正确 appearance 才会被 iOS 列为 HID 设备</td></tr>
+<tr><td><b>P0-B：经典蓝牙 HID</b></td><td>IOBluetooth 注册 BR/EDR HID 设备（L2CAP PSM 17/19，HID Control/Data 通道）</td><td>同上</td><td>IOBluetooth API 老旧、文档少；经典 HID device 注册在 macOS 上权限行为需实证；DMG 直发（非 MAS）无沙盒限制</td></tr>
+</table>
+<div class="callout"><b>回退决策点</b>：若双探针均被 macOS 系统限制拦截（无法以 HID 身份被 iPhone 发现/配对），则本方案主线不成立，回退给用户三选一：① v3 WDA 路线（装机）；② ESP32 硬件桥（约 20 元外设，Ascript 同款思路，零软件风险）；③ iPhone Mirroring 深度调研。P0 结果在 2 天内可出，沉没成本最小。</div>
+
+<h3 id="s3-2">3.2 协议栈设计（HOG，蓝牙 SIG 标准）</h3>
+<pre>
+【通道与角色】
+CC Flash(Mac, HID 设备) ──蓝牙(BLE GATT / 经典 L2CAP)──▶ iPhone(HID host, 系统栈)
+   配对: iPhone 设置→蓝牙→选「CC Flash 指针」→ LE Secure Connections 加密绑定(一次)
+   会话: bonded 后进入投屏/操控页自动连接, 断开自动重连
+
+【GATT 服务表(P0-A)】
+HID Service 0x1812
+  ├─ Protocol Mode        0x2A4E (report mode)
+  ├─ Report               0x2A4D + Report Reference 0x2908 (鼠标/键盘各一)
+  ├─ Report Map           0x2A2B (HID report descriptor: 鼠标 + 键盘)
+  ├─ Boot Keyboard        0x2A22 / Boot Mouse  0x2A33 (兼容模式)
+  ├─ HID Information      0x2A4A / HID Control Point 0x2A4C (挂起/恢复)
+Device Information 0x180A ─ PnP ID 0x2A50 (厂商/产品标识)
+
+【HID Report(注入载荷)】
+鼠标 report: buttons(3bit) + X/Y(12bit 相对位移) + wheel(8bit)
+键盘 report: 8 字节标准 101 键(modifier + keycodes)
+</pre>
+<p>实现语言与依赖：全部为 <b>macOS 系统框架</b>（CoreBluetooth / IOBluetooth），无第三方二进制；Rust 侧经 objc2 绑定调用或独立 Swift helper 进程（随包 <100KB 代码级，见第七节核算）。</p>
+
+<h3 id="s3-3">3.3 事件映射与指针直通模型（核心交互设计）</h3>
+<p>HID 鼠标是<b>相对位移设备</b>：iPhone 系统维护光标位置，宿主无法读取其绝对坐标、也无法"把光标瞬移到画面某点"。因此操控模型从 WDA 的"绝对坐标触摸"切换为<b>指针直通</b>——这是 v4 最重要的交互变化：</p>
+<pre>
+【本机场景】
+用户操作 Mac 键鼠 ──事件直通──▶ CC Flash(HID 注入) ──▶ iPhone 光标/焦点
+   观看: 投屏画面(AVFoundation/AirPlay) 同屏显示 iPhone 光标
+   用户看到的 = 自己键鼠直接操作 iPhone（远程桌面式体验）
+
+【远程场景】
+远程电脑键鼠 ──relay──▶ 宿主 Mac ──同一 HID 直通链──▶ iPhone
+</pre>
+<table>
+<tr><th style="width:22%">InputHandle 事件</th><th style="width:36%">HID 映射</th><th>说明</th></tr>
+<tr><td>Pointer Move（宿主键鼠移动）</td><td>鼠标 report 相对位移 X/Y</td><td>直通，不做坐标换算；光标在投屏画面上可见移动</td></tr>
+<tr><td>Click / Drag（点击/按住拖动）</td><td>buttons bit0 + 位移流</td><td>按住拖动 = drag ✓；按住不动 = 长按 ✓</td></tr>
+<tr><td>Scroll（滚轮）</td><td>wheel / AC Pan report</td><td>列表/网页滚动 ✓</td></tr>
+<tr><td>Key（键盘）</td><td>键盘 report（HID usage code）</td><td>系统级键盘输入 ✓；快捷键（如 Cmd+H 回桌面）可注入</td></tr>
+<tr><td>Text（向手机输文字）</td><td>键序列（经 iPhone 输入法）</td><td>英文/数字直发 ✓；中文走 iPhone 输入法按键序列，长文本建议手机侧输入法完成（边界见第四节）</td></tr>
+</table>
+<div class="callout blue"><b>为什么直通而不是坐标映射</b>：宿主读不到 iPhone 光标绝对位置，盲发"移动到画面坐标(x,y)的相对位移"会持续漂移；直通模型下用户自己的键鼠就是操控器，投屏画面是回显窗口——与远程桌面软件操控远程 Mac 的模型一致，讲解/演示场景天然直观（观众看得见光标走位）。<b>取舍</b>：放弃"点击画面任意位置直达"的绝对触摸体验（该体验由 WDA 路线提供，见 v3）。</div>
+
+<h3 id="s3-4">3.4 配对引导与会话生命周期</h3>
+<table>
+<tr><th style="width:18%">阶段</th><th>行为</th></tr>
+<tr><td>首次启用</td><td>CC Flash 操控页出现"开启无线操控"入口 → Mac 开始 HID 广播 → 引导卡片（三步：iPhone 设置→蓝牙→选「CC Flash 指针」→配对确认 → 回到 CC Flash 自动接管）→ 配对成功自动进入指针模式</td></tr>
+<tr><td>日常使用</td><td>bonded 设备自动重连（进投屏会话即连，退出会话可保持后台连接或不连接，用户可选）</td></tr>
+<tr><td>多设备</td><td>多台 iPhone 各自配对；macOS CoreBluetooth 外设支持多 central 并发连接（上限实测确认，P4 覆盖）</td></tr>
+<tr><td>与投屏联动</td><td>画面通道（USB/AirPlay）与 HID 输入通道完全解耦：USB 投屏+蓝牙操控、AirPlay 投屏+蓝牙操控、纯蓝牙操控（无画面）三种组合均成立</td></tr>
+</table>
+
+<h2 id="s4">四、能力边界与补偿</h2>
+<table>
+<tr><th style="width:24%">能力</th><th style="width:14%">状态</th><th>说明 / 补偿</th></tr>
+<tr><td>移动 / 点击 / 拖动 / 长按</td><td><span class="tag ok">支持</span></td><td>系统指针模式原生行为</td></tr>
+<tr><td>滚轮 / 列表滚动</td><td><span class="tag ok">支持</span></td><td>wheel report；iPadOS 上等效双指滚动</td></tr>
+<tr><td>键盘输入 / 快捷键</td><td><span class="tag ok">支持</span></td><td>HID 键盘系统级全支持</td></tr>
+<tr><td>捏合缩放 / 双指旋转 / 多指手势</td><td><span class="tag no">不支持</span></td><td>单指针固有局限。补偿：iOS 侧辅助功能（缩放手势、AssistiveTouch 自定义手势）；录屏讲解/演示/办公场景基本无感；游戏类多点触控 App 不适配（明确边界）</td></tr>
+<tr><td>中文长文本直发</td><td><span class="tag part">受限</span></td><td>HID 只能发键序列，中文经 iPhone 输入法逐键上屏（可选字）；大段文字建议手机侧输入或复制粘贴（目标 App 支持 Cmd+V 时可注入）</td></tr>
+<tr><td>光标可见</td><td><span class="tag part">特性</span></td><td>屏幕上有指针光标（系统行为）；录屏讲解场景反而直观（观众可见操作位置），追求"无痕触摸"需 WDA 路线</td></tr>
+<tr><td>游戏触控（连续滑动/陀螺类）</td><td><span class="tag no">不适配</span></td><td>明确出圈：HID 面向演示/讲解/办公/辅助场景</td></tr>
+</table>
+
+<h2 id="s5">五、远程设备整合（三平台统一）</h2>
+<p>架构与 v3 完全一致（relay 宿主代理注入，V6.0–V6.4 已落地：6 位连接码、Ed25519 设备签名、WebRTC+TURN），仅 iPhone 的输入分派从"WDA 协议客户端"换成"HID 直通"：</p>
+<pre>
+远程电脑(观看+操控) ──WebRTC+relay──▶ 宿主 Mac(CC Flash)
+   画面: 手机采集帧 ──WebRTC──▶ 远程电脑（复用 share v6 视频管线）
+   输入: 远程键鼠 ──relay──▶ 宿主 ──分派──▶ 安卓 scrcpy / 鸿蒙 hosscrcpy / iPhone HID 直通
+</pre>
+<p class="small">iPhone HID 直通在远程场景的语义：远程电脑的键鼠事件经 relay 到宿主后直发 HID——远程用户用自己的键鼠"接管"iPhone 光标，与本机体验一致。relay 仅新增操控事件透传枚举（≈10KB），不新增网络组件。</p>
+
+<h2 id="s6">六、投屏录屏（已实现不动）</h2>
+<p>投屏会话工具行的"录制"按钮（前端 MediaRecorder）覆盖三平台投屏画面，输出 webm。HID 光标由 iOS 系统渲染在画面内，录屏产物自然包含光标走位（讲解素材友好）。本方案不改动录屏。</p>
+
+<h2 id="s7">七、体积约束核算（红线）</h2>
+<table>
+<tr><th>增量项</th><th>形态</th><th>体积</th></tr>
+<tr><td>BLE HID / 经典 HID 实现（GATT 服务表 + report 编码 + 配对状态机）</td><td>纯代码（macOS 系统框架 CoreBluetooth / IOBluetooth，零第三方依赖）</td><td>≈50–150 KB</td></tr>
+<tr><td>Swift helper 进程（若 Rust 绑定路线不采，随包代码级组件）</td><td>源码编译产物，无外部二进制</td><td>≤50 KB</td></tr>
+<tr><td>远程操控事件 relay 透传</td><td>复用现有 relay 消息类型（新增事件枚举）</td><td>≈10 KB</td></tr>
+<tr><td>WDA / 商业 agent / Appium / go-ios 等外部组件</td><td><b>不装不入包</b>（v4 前提即不装 WDA；其他外部二进制沿 v3 红线同样不入包）</td><td>0</td></tr>
+<tr><td>ESP32 硬件桥（兜底路线才启用）</td><td>用户自购外设（≈20 元），与产物包无关</td><td>0</td></tr>
+<tr><td><b>合计</b></td><td colspan="2"><b>≈0.1–0.2 MB 纯代码增量（产物包体积约束满足）</b></td></tr>
+</table>
+
+<h2 id="s8">八、分期与工作量</h2>
+<table>
+<tr><th style="width:10%">期</th><th>交付</th><th style="width:18%">工作量</th></tr>
+<tr><td>P0</td><td>双探针 PoC：BLE HOG / 经典 HID 各 2 天尖刺（iPhone 配对→指针→点击全链路），产出选通结论；均失败则触发回退决策（2.1）</td><td>2 天</td></tr>
+<tr><td>P1</td><td>HID 鼠标全链路：广播/配对引导卡片、移动/点击/拖动/长按/滚轮、会话生命周期（自动重连/退出断开）、与投屏会话联动</td><td>2 周</td></tr>
+<tr><td>P2</td><td>键盘/快捷键注入 + 文字输入边界打磨 + 录屏光标联动确认 + 多设备并发验证</td><td>1 周</td></tr>
+<tr><td>P3</td><td>远程设备整合：三平台操控事件 relay 透传（宿主代理注入），iPhone 走 HID 直通</td><td>1 周</td></tr>
+<tr><td>P4</td><td>真机矩阵回归（iPhone iOS 15–18 × USB/AirPlay 投屏 × 本机/远程）+ 备选路线结论（iPhone Mirroring 调研报告）</td><td>0.5–1 周</td></tr>
+</table>
+<p class="small">合计 ≈ 4.5–5.5 周（比 v3 WDA 主线长 1–2 周——用工程量换"零安装免签名"的长期零摩擦）。每期独立可验，P0 结果决定后续走向。</p>
+
+<h2 id="s9">九、风险与对策</h2>
+<table>
+<tr><th style="width:38%">风险</th><th>对策</th></tr>
+<tr><td><b>macOS 系统限制</b>：第三方以 HID 身份广播/注册可能受系统策略约束（P0 首刺项）</td><td>P0 双探针 2 天出结论；均不通则按 2.1 回退决策（WDA / 硬件桥 / Mirroring），沉没成本最小</td></tr>
+<tr><td><b>指针直通模型</b>无法实现绝对坐标直达点击</td><td>产品语义明示（键鼠接管式操控）；讲解/演示/办公场景为主；需要绝对触摸的场景由 v3 WDA 路线覆盖（两方案可并存为不同模式）</td></tr>
+<tr><td>BLE 延迟与干扰（2.4G 拥挤环境、连接间隔参数）</td><td>连接间隔取低延迟档（7.5–15ms）；经典蓝牙 HID 探针天然更低延迟；实测矩阵覆盖</td></tr>
+<tr><td>HID report descriptor 兼容性（iOS 对 descriptor 严格）</td><td>严格按蓝牙 SIG 标准 descriptor 模板（Ascript ESP32 生态已实证 iOS 兼容面）；Boot 协议双保险</td></tr>
+<tr><td>多指手势缺失</td><td>能力边界明示 + iOS 辅助功能补偿（第四节）；不隐瞒不虚假宣传</td></tr>
+<tr><td>iOS 大版本对外接指针行为变化</td><td>HID 为 Apple 官方长期支持特性（辅助功能入口），稳定性高于私有 API/WDA 跟随；版本矩阵回归</td></tr>
+<tr><td>远程操控延迟（relay 往返 + HID 注入）</td><td>输入事件 batching + 画面帧率自适应（复用现有 quality 自适应）；HID 注入本身为微秒级</td></tr>
+<tr><td>双实例并存（正式+debug）抢蓝牙设备身份</td><td>HID 广播为独占资源：同机仅一个实例开广播；文档明示</td></tr>
+</table>
+
+<h2 id="s10">十、真机验证清单（P0–P4 交付验收）</h2>
+<ul>
+<li>P0：iPhone 蓝牙设置可见「CC Flash 指针」→ 配对成功 → 指针出现 → 移动/点击生效（两条探针各验，产出选通结论）</li>
+<li>鼠标：移动/单击/双击/按住拖动/长按/滚轮全行为命中率顺滑可用</li>
+<li>键盘：英文/数字直发、快捷键（Cmd+H 等）生效；中文键序列经输入法上屏确认</li>
+<li>组合通道：USB 投屏+HID 操控、AirPlay 投屏+HID 操控、纯蓝牙操控（无画面）三种组合全通过</li>
+<li>录屏：投屏+操控同时录制，产物含光标走位、可回放</li>
+<li>多设备：两台 iPhone 同时配对连接，操控互不串扰</li>
+<li>远程：跨网 relay 下键鼠接管体验流畅；6 位连接码配对 + 权限链路不回退</li>
+<li>回归：现有安卓/鸿蒙/iPhone 投屏与录屏能力无退化（现有真机矩阵重跑）</li>
+<li>体积：构建产物 DMG 体积与基线差 ≤ 0.5 MB（红线复核）</li>
+</ul>
+
+<h2 id="s11">附录：与 v1/v2/v3 的关系及决策依据</h2>
+<table>
+<tr><th style="width:12%">版本</th><th style="width:26%">iPhone 操控主线</th><th style="width:24%">手机端前提</th><th>状态</th></tr>
+<tr><td>v1</td><td>WDA 帮手 app（三路线对比首版）</td><td>装 WDA + 签名（7 天/年）</td><td>保留待评审</td></tr>
+<tr><td>v2</td><td>WDA 主线 + 多引擎探测适配层</td><td>同上（已装商业 agent 可复用）</td><td>保留待评审</td></tr>
+<tr><td>v3</td><td>WDA 主线 + 11 篇资料深读强化（性能蓝本/iOS17 隧道/DTX 远程）</td><td>同上</td><td>保留待评审</td></tr>
+<tr><td><b>v4（本篇）</b></td><td><b>BLE HID 伪装键鼠（指针直通）</b></td><td><b>零安装（蓝牙配对一次）</b></td><td>按用户决策"不走 WDA"生成，待评审</td></tr>
+</table>
+<p><b>决策依据引用（均出自 v3 的 11 篇参考资料深读）</b>：① Ascript iOS 文档——ESP32 蓝牙 HID 模式"iOS 13+、无需开发者模式、免签名"商业化验证 HID 通道可行性；② 百度 iOS 多机控制——事件驱动与画面通道解耦的通道模型；③ EasyClick——三端统一中控形态与 HID 小主机（安卓侧）佐证键鼠模拟是行业成熟路线；④ go-ios/sib/字节 bdc——确认协议层注入路线全部需要手机端载体（runner/agent），无"零安装软件注入"存在，HID 是唯一免装软件通道。两方案关系：v4 与 v3 不互斥——若未来需要"绝对坐标触摸/全手势/无光标"能力，可在 v4 交付后把 v3 WDA 路线作为"增强模式"叠加（同一投屏画面，两种操控模式并存）。</p>
+
+<div class="meta">CC Flash · iPhone 操控与远程设备可行方案 v4 · 2026-12-17 · 参考生态：蓝牙 SIG HID over GATT 规范 / CoreBluetooth / IOBluetooth / Ascript ESP32 HID 生态 / CC Flash v3 深读结论（11 篇）</div>
+</main>
+</div>
+</body></html>

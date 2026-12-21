@@ -9,15 +9,28 @@
 //!   GET  /api/download/*name  → 流式下载(Content-Disposition 带 RFC5987)
 //!   POST /api/upload          → 请求头 X-Filename(URL 编码, 支持子目录) + X-File-Size;
 //!                                写入隐藏临时文件，校验并落盘后原子发布，不覆盖同名文件
-//!   GET  /api/upload_progress → 断点查询(整文件直传下恒返回 0; 兼容遗留 .ccpart 断点)
+//!   GET  /api/upload_progress → 断点查询三态: 账本 Valid 按账本求和 / Missing 按
+//!                                part 长度兜底 / Invalid 恒 0(兼容遗留 .ccpart 断点)
+//!   GET  /api/upload_status   → 上传会话状态查询(在途/已转正)
+//!   POST /api/upload_cancel   → 取消在途上传并清理断点/临时文件
 //!   GET  /api/chat            → 聊天记录(保留最近 200 条)
 //!   POST /api/chat            → 昵称截 20 字、消息上限 20 万字(超限 400, 可带 quote 引用快照)
 //!   DELETE /api/chat/{id}     → 删除单条消息
 //!   GET/POST/DELETE /api/clipboard → 同一服务下所有设备共用的文本剪贴板(2 万字上限)
 //!   DELETE /api/delete/*name  → 删除文件(支持子目录)
+//!   POST /api/share-ticket    → 签发一次性下载票据(短时效分享链接)
+//!   POST /api/media-session   → 签发视频播放媒体会话票据
+//!   POST /api/hello           → 设备上线登记(昵称/平台, 驱动附近设备表)
+//!   GET  /api/devices         → 附近设备列表
+//!   POST /api/discovery/probe → 手动/分级网段探测
+//!   GET  /api/receiver-check  → 接收端连通性自检(返回 receiverId/协议版本)
+//!   GET  /api/voice/status    → 实时语音转写是否已配置凭证
+//!   GET  /api/voice/iat       → 实时语音转写 WS 代理(浏览器 PCM ↔ 讯飞, 仅本机来源)
+//!   POST /api/ocr/baidu       → 百度云通用文字识别代理(图片 base64 → 文本)
 //!   GET  /api/info            → { ip, port, running, version, config }
-//!   GET/POST /api/control/*   → 桌面端服务启停/状态/日志(仅桌面壳使用)
+//!   GET/POST /api/control/*   → 桌面端服务启停/状态/日志/收藏地址(仅桌面壳使用)
 //!   GET  /ws                  → WebSocket 事件推送(聊天/列表/状态变化, 轮询为降级通道)
+//!   GET  /share + /api/share/v5/* + /ws/share → 桌面共享(v5 协议, 见 share/api.rs)
 //!
 //! 路径安全:URL 解码 → 逐段校验(拒绝空/./.. 与非法字符);下载/删除前再做
 //! canonicalize + 前缀越界校验,双重防护等价于旧版 basename 方案。
@@ -32,7 +45,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
-use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize};
 use std::{
@@ -47,62 +59,61 @@ use tauri::Emitter;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::config::{
-    APP_VERSION, CHAT_MAX, CHAT_PREVIEW_CHARS, CHAT_TOTAL_MAX_CHARS, CHUNK_HINT, DEFAULT_NICK,
-    DEFAULT_PORT, FILES_LIST_MAX, MSG_MAX_CHARS, NICK_MAX_CHARS, NOISY_GET_PATHS,
-    PIN_ENABLED_PREF_FILE, PIN_PREF_FILE, POLL_CHAT_MS, POLL_FILES_MS, POLL_LOGS_MS,
-    POLL_STATUS_MS, PORT_PREF_FILE, PORT_PROBE_EXTRA, PORT_RANGE_END,
+    APP_VERSION, BODY_GATE_GLOBAL, BODY_PEER_MAX, CHAT_MAX, CHAT_PREVIEW_CHARS,
+    CHAT_READ_PERMITS, CHAT_TOTAL_MAX_CHARS, CHAT_WRITE_PERMITS, CHUNK_HINT, CONN_GLOBAL_MAX,
+    DEFAULT_NICK, DEFAULT_PORT,
     DISCOVERY_SCAN_BATCH_HOSTS, DISCOVERY_SCAN_BATCH_PAUSE_MS, DISCOVERY_SCAN_TOTAL_MAX_HOSTS,
-    PROTO_VERSION,
-    SHARE_DIR_NAME,
-    SHARE_DIR_NAME_LEGACY, SHARE_PREF_FILE, TICKET_FAIL_FREE, TICKET_FAIL_WINDOW_SECS,
-    UPLOAD_FREE_CHECK_BYTES, UPLOAD_FREE_RESERVE_BYTES, UPLOAD_IDLE_TIMEOUT_SECS, UPLOAD_MAX_DEPTH,
-    UPLOAD_MAX_DURATION_SECS, UPLOAD_PART_META_SUFFIX, UPLOAD_PART_SUFFIX, UPLOAD_PART_TTL_SECS,
-    CONN_GLOBAL_MAX, BODY_GATE_GLOBAL, BODY_PEER_MAX, UPLOADERS_CAP, PEER_BINDINGS_CAP,
-    PROBE_TABLE_CAP, LOG_RATE_CAP, WS_PERMITS, UPLOAD_PERMITS, DOWNLOAD_PERMITS, FILES_PERMITS,
-    UPLOAD_META_PERMITS,
+    DOWNLOAD_PERMITS, FILES_LIST_MAX, FILES_PERMITS, LOG_RATE_CAP, MSG_MAX_CHARS, NICK_MAX_CHARS,
+    NOISY_GET_PATHS, PEER_BINDINGS_CAP, PIN_ENABLED_PREF_FILE, PIN_PREF_FILE, POLL_CHAT_MS,
+    POLL_FILES_MS, POLL_LOGS_MS, POLL_STATUS_MS, PORT_PREF_FILE, PORT_PROBE_EXTRA, PORT_RANGE_END,
+    PROBE_TABLE_CAP, PROTO_VERSION, SHARE_DIR_NAME, SHARE_DIR_NAME_LEGACY, SHARE_PREF_FILE,
+    TICKET_FAIL_FREE, TICKET_FAIL_WINDOW_SECS, UPLOADERS_CAP, UPLOAD_FREE_CHECK_BYTES,
+    UPLOAD_FREE_RESERVE_BYTES, UPLOAD_IDLE_TIMEOUT_SECS, UPLOAD_MAX_DEPTH,
+    UPLOAD_MAX_DURATION_SECS, UPLOAD_META_PERMITS, UPLOAD_PART_META_SUFFIX, UPLOAD_PART_SUFFIX,
+    UPLOAD_PART_TTL_SECS, UPLOAD_PERMITS, WS_PERMITS,
 };
 // 日志子系统在 logs.rs(2026-12-04 审查 P1-1 首块): 条目/环形队列/写入/限流/清空;
 // server 各子模块经此 re-export + `use super::*` 取用, "来源→限流键"包装在 discovery。
 pub(crate) use crate::logs::{
-    clear_logs, log_admit_key, now_ts, push_log, push_log_err, push_log_ok, push_log_warn,
-    req_log,
+    clear_logs, log_admit_key, now_ts, push_log, push_log_err, push_log_ok, push_log_warn, req_log,
 };
 
 // ---------------------------------------------------------------- //
 // 模块拆分(P0 结构手术): 功能域独立子模块; pub use 保持 crate::server:: 原路径
 // ---------------------------------------------------------------- //
-pub(crate) mod transfer;
 pub(crate) mod assets;
+pub(crate) mod baidu_ocr;
 pub(crate) mod chat;
 pub(crate) mod clipboard;
-pub(crate) mod contracts;
-pub(crate) mod voice;
-pub(crate) mod baidu_ocr;
 pub(crate) mod cloud_creds;
+pub(crate) mod cloud_proxy;
 pub(crate) mod commands;
+pub(crate) mod contracts;
 pub(crate) mod diagnostics;
 pub(crate) mod discovery;
+#[cfg(test)]
+pub(crate) mod meta_evict_tests;
 pub(crate) mod paths;
 pub(crate) mod pin;
 pub(crate) mod runtime;
-pub(crate) mod ws;
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(test)]
-pub(crate) mod meta_evict_tests;
+pub(crate) mod transfer;
+pub(crate) mod voice;
+pub(crate) mod ws;
 
-pub(crate) use transfer::*;
 pub(crate) use assets::*;
 pub(crate) use chat::*;
 pub(crate) use clipboard::*;
-pub(crate) use contracts::*;
-pub(crate) use voice::*;
 pub(crate) use commands::*;
+pub(crate) use contracts::*;
 pub(crate) use diagnostics::*;
 pub(crate) use discovery::*;
 pub(crate) use paths::*;
 pub(crate) use pin::*;
 pub(crate) use runtime::*;
+pub(crate) use transfer::*;
+pub(crate) use voice::*;
 pub(crate) use ws::*;
 // ---------------------------------------------------------------- //
 // 路由组装
@@ -142,6 +153,7 @@ async fn body_gate_mw(req: axum::extract::Request, next: axum::middleware::Next)
             | "/api/discovery/probe"
             | "/api/clipboard"
             | "/api/share-ticket"
+            | "/api/share/v5/claim"
             | "/api/media-session"
             | "/api/hello"
             | "/api/ocr/baidu"
@@ -181,7 +193,7 @@ async fn body_gate_mw(req: axum::extract::Request, next: axum::middleware::Next)
 
 fn router(share: PathBuf) -> Router {
     use tower_http::compression::Predicate as _; // .and() 的扩展方法
-    Router::new()
+    let router = Router::new()
         .route("/api/files", get(files))
         .route("/api/download/*name", get(download))
         .route("/api/upload", post(upload))
@@ -239,12 +251,18 @@ fn router(share: PathBuf) -> Router {
         .route("/api/control/stop", post(ctrl_stop))
         .route("/api/control/logs", get(ctrl_logs))
         .route("/api/control/logs/clear", post(ctrl_logs_clear))
-        .route("/api/control/favorites", get(ctrl_favorites_list).post(ctrl_favorites_add))
+        .route(
+            "/api/control/favorites",
+            get(ctrl_favorites_list).post(ctrl_favorites_add),
+        )
         .route("/api/control/favorites/remove", post(ctrl_favorites_remove))
         .route("/favicon.ico", get(favicon_handler))
         // fallback 必须在 layer 之前注册: axum 的 Router::layer 不会包裹之后才
         // 替换的 fallback, 否则静态页面完全绕过 Host/Origin 校验与请求日志。
-        .fallback(static_handler)
+        .fallback(static_handler);
+    #[cfg(all(feature = "share-desktop", desktop))]
+    let router = router.merge(crate::share::api::router());
+    router
         // 鉴权(log_middleware)必须早于 body 闸门: 未通过 PIN/Origin 的
         // 慢请求不能占用全局 body 许可。
         .layer(axum::middleware::from_fn(body_gate_mw))
@@ -253,17 +271,24 @@ fn router(share: PathBuf) -> Router {
         // 下载/预览(流式文件体): 压缩流式体会产出空响应, 浏览器因此取消下载
         // (2026-12-05 六遍深查 P1, 12-04 引入 gzip 时回归)。文件多为已压缩格式,
         // 下载不压缩只影响传输编码, 响应内容与业务逻辑不变。
-        .layer(tower_http::compression::CompressionLayer::new().compress_when(
-            tower_http::compression::DefaultPredicate::new().and(
-                (|_status: StatusCode,
-                  _version: axum::http::Version,
-                  headers: &HeaderMap,
-                  _ext: &axum::http::Extensions| {
-                    !headers.contains_key(header::CONTENT_DISPOSITION)
-                }) as fn(StatusCode, axum::http::Version, &HeaderMap, &axum::http::Extensions) -> bool,
+        .layer(
+            tower_http::compression::CompressionLayer::new().compress_when(
+                tower_http::compression::DefaultPredicate::new().and(
+                    (|_status: StatusCode,
+                      _version: axum::http::Version,
+                      headers: &HeaderMap,
+                      _ext: &axum::http::Extensions| {
+                        !headers.contains_key(header::CONTENT_DISPOSITION)
+                    })
+                        as fn(
+                            StatusCode,
+                            axum::http::Version,
+                            &HeaderMap,
+                            &axum::http::Extensions,
+                        ) -> bool,
+                ),
             ),
-        ))
+        )
         .layer(tower_http::cors::CorsLayer::permissive()) // 桌面窗口跨源调用 API
         .with_state(share)
 }
-

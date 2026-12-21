@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "uxplay": {
+      "version": "1.73.6",
+      "commit": "21eef8df25d91e12635c36d8176ad192725baca2",
+      "url": "https://codeload.github.com/FDH2/UxPlay/tar.gz/21eef8df25d91e12635c36d8176ad192725baca2",
+      "root": "UxPlay-21eef8df25d91e12635c36d8176ad192725baca2",
+      "declaredLicense": "GPL-3.0-or-later",
+      "sha256": "03a92523cf750af87be594974819cd6709c5e7a6f8863f109b418b246acf9c5c"
+    },
+    "libplist": {
+      "version": "2.7.0",
+      "url": "https://github.com/libimobiledevice/libplist/releases/download/2.7.0/libplist-2.7.0.tar.bz2",
+      "root": "libplist-2.7.0",
+      "declaredLicense": "LGPL-2.1-or-later",
+      "sha256": "7ac42301e896b1ebe3c654634780c82baa7cb70df8554e683ff89f7c2643eb8b"
+    },
+    "openssl": {
+      "version": "3.5.9",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+      "root": "openssl-3.5.9",
+      "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+      "declaredLicense": "Apache-2.0"
+    }
+  }
+}

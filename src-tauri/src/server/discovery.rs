@@ -9,11 +9,12 @@ use super::*;
 // 不引入 UDP/mDNS, 复用现有 HTTP/WS; 浏览器端仍以扫码/手动地址作为入口兜底
 // ---------------------------------------------------------------- //
 
-// 对方每 3s 宣告一次; 30s 允许短暂丢包/休眠而不把设备从列表直接移除。
-// 前端在线态另有 12s 宽限, 避免 30s TTL 与 3s 轮询之间出现状态抖动。
+// 对方每 3s 宣告一次; 设备离线后仍显示 1 分钟(DEVICE_TTL_SECS=60s)才从列表移除,
+// 覆盖短暂丢包/休眠。前端在线态另有 12s 宽限(PEER_ONLINE_GRACE_SECS),
+// 避免在线判活与 3s 轮询之间出现状态抖动。
 /// 设备条目 TTL: 在线判活由 PEER_ONLINE_GRACE_SECS(12s) 决定, 本值只决定
-/// "离线后仍显示多久" —— 离线 3 分钟后从附近设备列表移除(用户要求)。
-pub(crate) const DEVICE_TTL_SECS: f64 = 180.0;
+/// "离线后仍显示多久" —— 离线 1 分钟后从附近设备列表移除(2026-12-21 用户要求, 原 180s)。
+pub(crate) const DEVICE_TTL_SECS: f64 = 60.0;
 
 #[derive(Clone, Serialize, Debug)]
 pub struct DeviceInfo {
@@ -227,7 +228,9 @@ pub(crate) fn remember_peer_ip(ip: &str) {
 /// 设备昵称持久化(IP → 昵称/平台/端口): 重启后设备列表不消失, 等对端宣告后自动上线。
 /// 与 peer-bindings(安全绑定)分开存储, 不含 token 等安全字段。
 pub(crate) fn device_nickname_file() -> Option<PathBuf> {
-    if cfg!(test) { return None; }
+    if cfg!(test) {
+        return None;
+    }
     ui_pref_dir().map(|d| d.join("device-nicknames.json"))
 }
 
@@ -345,11 +348,15 @@ pub(crate) fn evict_oldest_nicknames(m: &mut DeviceNickMap) -> bool {
 pub(crate) fn schedule_device_nickname_save() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static PENDING: AtomicBool = AtomicBool::new(false);
-    if PENDING.swap(true, Ordering::SeqCst) { return; }
+    if PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
         PENDING.store(false, Ordering::SeqCst);
-        let Some(path) = device_nickname_file() else { return };
+        let Some(path) = device_nickname_file() else {
+            return;
+        };
         // 锁内只序列化, fsync 在锁外: 慢盘上持锁写盘会阻塞 UDP 收包线程的昵称登记
         let json = {
             let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
@@ -360,10 +367,13 @@ pub(crate) fn schedule_device_nickname_save() {
 }
 
 /// 重启时恢复上次在线设备(标记为离线): 用户打开 App 立即看到"上次有哪些设备",
-/// 对端重新宣告后自动上线 —— 而不是从空白列表等 30s。
+/// 对端重新宣告后自动上线 —— 而不是从空白列表重新积累(离线占位按
+/// DEVICE_TTL_SECS=60s 保留)。
 pub(crate) fn restore_cached_devices() {
     let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
-    if m.is_empty() { return; }
+    if m.is_empty() {
+        return;
+    }
     let now = now_f64();
     let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
     for (ip, e) in m.iter() {
@@ -377,7 +387,7 @@ pub(crate) fn restore_cached_devices() {
                 nickname: e.nickname.clone(),
                 platform: e.platform.clone(),
                 busy: false,
-                // 重启恢复的上次设备: 从启动时刻起算 3 分钟显示窗口, 之后随 TTL 移除
+                // 重启恢复的上次设备: 从启动时刻起算 1 分钟显示窗口, 之后随 TTL 移除
                 last_seen: now,
                 token: String::new(),
                 reachable: None,
@@ -418,10 +428,12 @@ pub(crate) fn schedule_peer_cache_save() {
 
 /// 有效发现报文计数(新设备或已知设备续期都算): 分级发现的门控依据。
 /// "本轮零确认" = 便宜路径(组播/广播/单播心跳)在这张网上可能不通, 才升级到网段扫描。
-pub(crate) static DISCOVERY_CONFIRMATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static DISCOVERY_CONFIRMATIONS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// 网段扫描最小间隔: 扫描是向 /24 内每台主机发 UDP probe, 不能跟随 3s 心跳狂发。
-pub(crate) static DISCOVERY_LAST_SCAN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static DISCOVERY_LAST_SCAN_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 /// 自动全量扫描单飞: /16 一轮实测约 5 分钟, 手动刷新/启动/60s 兜底不能在扫描未结束时叠加。
 pub(crate) static DISCOVERY_SCAN_RUNNING: AtomicBool = AtomicBool::new(false);
 pub(crate) const DISCOVERY_SCAN_MIN_GAP_MS: u64 = 60_000;
@@ -440,12 +452,17 @@ pub(crate) fn probe_peer_reachable(ip: &str, port: u16) -> bool {
     let Some(addr) = parse_tcp_target(ip, port) else {
         return true; // IPv6 link-local 无 zone 等无法拨号: 不判死, 交给发送时校验
     };
-    let Ok(mut sock) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1500)) else {
+    let Ok(mut sock) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1500))
+    else {
         return false;
     };
     let _ = sock.set_read_timeout(Some(Duration::from_millis(1500)));
     let _ = sock.set_write_timeout(Some(Duration::from_millis(1500)));
-    let host = if ip.contains(':') { format!("[{ip}]") } else { ip.to_string() };
+    let host = if ip.contains(':') {
+        format!("[{ip}]")
+    } else {
+        ip.to_string()
+    };
     let req = format!("GET /api/devices HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\nUser-Agent: ccflash-reach\r\n\r\n");
     if sock.write_all(req.as_bytes()).is_err() {
         return false;
@@ -472,15 +489,22 @@ pub(crate) fn parse_tcp_target(ip: &str, port: u16) -> Option<std::net::SocketAd
         return None;
     };
     if v6.is_unicast_link_local() {
-        let idx = if zone.is_empty() { 0 } else { iface_index(zone).unwrap_or(0) };
+        let idx = if zone.is_empty() {
+            0
+        } else {
+            iface_index(zone).unwrap_or(0)
+        };
         if idx == 0 {
             return None;
         }
-        return Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(v6, port, 0, idx)));
+        return Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+            v6, port, 0, idx,
+        )));
     }
-    Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(v6, port, 0, 0)))
+    Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+        v6, port, 0, 0,
+    )))
 }
-
 
 /// 回拨并发上限: 伪造源/端口轮换最多占这么多 TCP 探测, 不再每包起线程。
 pub(crate) const REACH_MAX_INFLIGHT: usize = 8;
@@ -500,7 +524,9 @@ pub(crate) fn schedule_reach_check(id: String, ip: String, port: u16) {
     if cfg!(test) {
         return;
     }
-    let Some(addr) = parse_tcp_target(&ip, port) else { return };
+    let Some(addr) = parse_tcp_target(&ip, port) else {
+        return;
+    };
     // 只回拨私网/链路本地: 伪造公网来源不能借本机做公网连接。
     if !is_lan_peer(addr.ip()) {
         return;
@@ -615,9 +641,9 @@ pub(crate) fn discovery_log_json(limit: usize) -> Vec<serde_json::Value> {
 /// 端口按用户指定(默认 1688), 由本机控制接口维护。
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct FavoriteAddr {
-    ip: String,
+    pub(crate) ip: String,
     #[serde(default = "default_peer_port")]
-    port: u16,
+    pub(crate) port: u16,
     #[serde(default)]
     nickname: String,
 }
@@ -638,11 +664,21 @@ pub(crate) fn favorites() -> &'static Mutex<Vec<FavoriteAddr>> {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Vec<FavoriteAddr>>(&s).ok())
             .unwrap_or_default();
-        Mutex::new(saved.into_iter().filter(|f| is_lan_peer_str(&f.ip)).take(FAVORITES_MAX).collect())
+        Mutex::new(
+            saved
+                .into_iter()
+                .filter(|f| is_lan_peer_str(&f.ip))
+                .take(FAVORITES_MAX)
+                .collect(),
+        )
     })
 }
 pub(crate) fn is_lan_peer_str(ip: &str) -> bool {
-    ip.split_once('%').map(|(h, _)| h).unwrap_or(ip).parse::<std::net::IpAddr>().is_ok_and(is_lan_peer)
+    ip.split_once('%')
+        .map(|(h, _)| h)
+        .unwrap_or(ip)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(is_lan_peer)
 }
 /// 地址簿落盘: 300ms 合并 + 最新快照 + 保存锁。
 /// 旧实现每次调用都 spawn 一个写线程: 连续收藏 N 次会 N 个线程并发 rename,
@@ -669,7 +705,7 @@ fn fav_pending() -> &'static Mutex<FavPending> {
 fn fav_write_locked(path: &Path, seq: u64, json: &[u8]) {
     let _g = fav_write_lock().lock().unwrap_or_else(|e| e.into_inner());
     if fav_saved().load(std::sync::atomic::Ordering::SeqCst) >= seq {
-        return;   // 已有更新快照落盘, 旧快照直接丢弃
+        return; // 已有更新快照落盘, 旧快照直接丢弃
     }
     if let Err(e) = write_secret_atomic(path, json) {
         // 持久化失败必须回报: 否则收藏在重启后静默丢失(第三轮终局 P3)
@@ -690,7 +726,7 @@ pub(crate) fn favorites_save() {
     *fav_pending().lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, json));
     static SCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if SCHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;   // 已有调度: 本次只更新待写快照
+        return; // 已有调度: 本次只更新待写快照
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -701,7 +737,9 @@ pub(crate) fn favorites_save() {
             SCHED.store(false, std::sync::atomic::Ordering::SeqCst);
             g.take()
         };
-        let (Some((seq, json)), Some(path)) = (last, favorites_file()) else { return };
+        let (Some((seq, json)), Some(path)) = (last, favorites_file()) else {
+            return;
+        };
         fav_write_locked(&path, seq, &json);
     });
 }
@@ -719,22 +757,34 @@ pub(crate) fn favorites_flush_now() {
 }
 /// 地址簿里的目标(原始 ip, 可带 %zone), 作为单播探测/心跳/网段推断的额外来源。
 pub(crate) fn favorite_ips() -> Vec<String> {
-    favorites().lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| f.ip.clone()).collect()
+    favorites()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|f| f.ip.clone())
+        .collect()
 }
 /// 短代码 → 候选地址: 对本机每个 /24 前缀拼上末段数字(参考 LocalSend hashtag)。
 pub(crate) fn short_code_targets(code: &str) -> Vec<Ipv4Addr> {
-    let Ok(last) = code.parse::<u8>() else { return vec![] };
+    let Ok(last) = code.parse::<u8>() else {
+        return vec![];
+    };
     if last == 0 || last == 255 {
         return vec![];
     }
     let mut out: Vec<Ipv4Addr> = Vec::new();
-    let Ok(ifaces) = if_addrs::get_if_addrs() else { return out };
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return out;
+    };
     for it in ifaces {
         if discovery_iface_skipped(&it.name) {
             continue;
         }
-        let if_addrs::IfAddr::V4(v4) = it.addr else { continue };
-        if v4.ip.is_loopback() || v4.ip.is_link_local() || !is_lan_peer(std::net::IpAddr::V4(v4.ip)) {
+        let if_addrs::IfAddr::V4(v4) = it.addr else {
+            continue;
+        };
+        if v4.ip.is_loopback() || v4.ip.is_link_local() || !is_lan_peer(std::net::IpAddr::V4(v4.ip))
+        {
             continue;
         }
         let o = v4.ip.octets();
@@ -783,9 +833,15 @@ pub(crate) fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
         if discovery_iface_skipped(&it.name) {
             continue;
         }
-        let if_addrs::IfAddr::V4(v4) = it.addr else { continue };
+        let if_addrs::IfAddr::V4(v4) = it.addr else {
+            continue;
+        };
         // 169.254.x.x(awdl/bridge 自分配地址)上不会有 CC Flash 设备, 扫它只是白发包
-        if v4.ip.is_loopback() || v4.ip.is_link_local() || !is_lan_peer(std::net::IpAddr::V4(v4.ip)) || v4.netmask.octets() == [0, 0, 0, 0] {
+        if v4.ip.is_loopback()
+            || v4.ip.is_link_local()
+            || !is_lan_peer(std::net::IpAddr::V4(v4.ip))
+            || v4.netmask.octets() == [0, 0, 0, 0]
+        {
             continue;
         }
         // 默认全量扫描本机所在 /16: 覆盖同 LAN 的不同 VLAN/网段(如 10.161.118/119/248),
@@ -798,18 +854,33 @@ pub(crate) fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
     let mut hist: Vec<String> = cached_peer_ips();
     hist.extend(favorite_ips());
     for raw in hist {
-        let Some(host) = raw.split_once('%').map(|(h, _)| h).unwrap_or(&raw).parse::<Ipv4Addr>().ok() else { continue };
+        let Some(host) = raw
+            .split_once('%')
+            .map(|(h, _)| h)
+            .unwrap_or(&raw)
+            .parse::<Ipv4Addr>()
+            .ok()
+        else {
+            continue;
+        };
         if host.is_link_local() || !is_lan_peer(std::net::IpAddr::V4(host)) {
             continue;
         }
-        push_net(&mut nets, u32::from(host) & 0xffff_ff00, 0xffff_ff00, u32::from(host));
+        push_net(
+            &mut nets,
+            u32::from(host) & 0xffff_ff00,
+            0xffff_ff00,
+            u32::from(host),
+        );
     }
     nets.truncate(DISCOVERY_SCAN_MAX_NETS);
     let mut out = Vec::new();
     let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
     let mut total: u64 = 0;
     for (network, mask, anchor) in nets {
-        let Some((start, end)) = scan_range_for(network, mask, anchor) else { continue };
+        let Some((start, end)) = scan_range_for(network, mask, anchor) else {
+            continue;
+        };
         if !seen.insert((start, end)) {
             continue;
         }
@@ -819,10 +890,14 @@ pub(crate) fn discovery_scan_ranges() -> Vec<(Ipv4Addr, Ipv4Addr, Ipv4Addr)> {
         }
         total = total.saturating_add(hosts);
         // 本机落在该范围内的 IP 作为第三元素, 扫描时跳过
-        let me = self_ips.iter().copied().find(|ip| {
-            let v = u32::from(*ip);
-            v >= start && v <= end
-        }).unwrap_or(Ipv4Addr::UNSPECIFIED);
+        let me = self_ips
+            .iter()
+            .copied()
+            .find(|ip| {
+                let v = u32::from(*ip);
+                v >= start && v <= end
+            })
+            .unwrap_or(Ipv4Addr::UNSPECIFIED);
         out.push((Ipv4Addr::from(start), Ipv4Addr::from(end), me));
     }
     out
@@ -867,9 +942,10 @@ pub(crate) fn scan_if_silent(manual: bool) {
         // 设备的网络会接近连续扫描、长期占满一核；大网段自动扫描间隔放大到 30 分钟，
         // 小网段(/24 等)仍保持 60s。手动刷新只跳过零确认门控，不跳过大网段间隔，
         // 用户主动点刷新仍可在上一轮单飞结束后立即再扫。
-        let total_hosts: u64 = ranges.iter().map(|(s, e, _)| {
-            (u32::from(*e).saturating_sub(u32::from(*s)) as u64) + 1
-        }).sum();
+        let total_hosts: u64 = ranges
+            .iter()
+            .map(|(s, e, _)| (u32::from(*e).saturating_sub(u32::from(*s)) as u64) + 1)
+            .sum();
         let gap = if manual {
             DISCOVERY_SCAN_MANUAL_GAP_MS
         } else if total_hosts > 1024 {
@@ -889,6 +965,17 @@ pub(crate) fn scan_if_silent(manual: bool) {
         let _scan_guard = ScanGuard;
         let now = unix_ms();
         let mut last = DISCOVERY_LAST_SCAN_MS.load(Ordering::Relaxed);
+        // 时钟回拨钳制(遍B低4): 回拨期间 saturating_sub 恒 0, 自动扫描被推迟到
+        // 墙钟追上 gap(大网段最长 30 分钟不扫)。钳到 now 从当前重新起算。
+        if now < last {
+            let _ = DISCOVERY_LAST_SCAN_MS.compare_exchange(
+                last,
+                now,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            );
+            last = now;
+        }
         loop {
             if now.saturating_sub(last) < gap {
                 return;
@@ -903,17 +990,32 @@ pub(crate) fn scan_if_silent(manual: bool) {
                 Err(actual) => last = actual,
             }
         }
-        let desc: Vec<String> = ranges.iter().map(|(s, _, _)| {
-            let o = s.octets();
-            format!("{}.{}.{}.{}", o[0], o[1], o[2], 0)
-        }).collect();
-        discovery_log_push("scan", &desc.join(" "), "", format!("便宜路径零确认，扫描 {} 个网段: {}", ranges.len(), desc.join(", ")));
+        let desc: Vec<String> = ranges
+            .iter()
+            .map(|(s, _, _)| {
+                let o = s.octets();
+                format!("{}.{}.{}.{}", o[0], o[1], o[2], 0)
+            })
+            .collect();
+        discovery_log_push(
+            "scan",
+            &desc.join(" "),
+            "",
+            format!(
+                "便宜路径零确认，扫描 {} 个网段: {}",
+                ranges.len(),
+                desc.join(", ")
+            ),
+        );
         push_log(format!("附近设备零确认，自动扫描网段: {}", desc.join(", ")));
         send_subnet_probes(&ranges);
     });
 }
 pub(crate) fn unix_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -924,7 +1026,7 @@ pub(crate) struct PeerBinding {
 }
 
 /// 设备身份 TOFU 绑定: id -> 最近一次可信来源。
-/// 发现 id 是明文广播的，仅靠内存 30s 条目无法阻止"等条目过期后从攻击者 IP 抢注"。
+/// 发现 id 是明文广播的，仅靠内存 TTL(DEVICE_TTL_SECS=60s) 条目无法阻止"等条目过期后从攻击者 IP 抢注"。
 /// 这里把绑定持久化，重启/过期后仍拒绝同一 id 从不同 IP 无条件迁移；
 /// 彻底的身份认证仍需签名，但这条绑定把最常见的抢注路径关掉。
 pub(crate) fn peer_bindings_file() -> Option<PathBuf> {
@@ -942,7 +1044,7 @@ pub(crate) fn peer_bindings() -> &'static Mutex<HashMap<String, PeerBinding>> {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<HashMap<String, PeerBinding>>(&s).ok())
             .unwrap_or_default();
-        // 24 小时未出现才遗忘: 足够挡住"等 30s 条目过期再抢注"的即时攻击,
+        // 24 小时未出现才遗忘: 足够挡住"等 60s 条目过期再抢注"的即时攻击,
         // 又不会让长期离线/换网设备永久留在黑名单。
         map.retain(|_, b| now - b.last_seen < 24.0 * 3600.0);
         if map.len() > PEER_BINDINGS_CAP {
@@ -1152,6 +1254,10 @@ pub(crate) fn parse_announce(
 }
 
 /// 距上次绑定超过该秒数视为陈旧, 允许同 token 跨 IP 迁移(DHCP/换 Wi-Fi)。
+/// TOFU 跨 IP 迁移窗口: 绑定静默超过该值才允许同 token 换 IP 重新登记。
+/// 注意与设备列表 TTL 相互独立: 迁移窗口 90s(BINDING_STALE_SECS) 与列表
+/// TTL 60s(DEVICE_TTL_SECS) 是两个互不推导的独立参数 —— 列表条目 60s 才
+/// 消失, 但换 IP 重登记只看 90s 绑定静默(2026-12-03 P1 修复的抢注窗口口径)。
 const BINDING_STALE_SECS: f64 = 90.0;
 
 /// 登记决策(纯函数): TOFU 绑定 / 已知 id 防抢占 / 同 IP 防驱逐 三条拒绝级联。
@@ -1164,7 +1270,7 @@ pub(crate) fn ingest_reject_reason(
     same_ip_other_id: bool,
     now: f64,
 ) -> Option<&'static str> {
-    // 持久化 TOFU 绑定: 即使内存条目已过 30s TTL, 也不允许同一 id 从新 IP
+    // 持久化 TOFU 绑定: 即使内存条目已过 DEVICE_TTL_SECS(60s) TTL, 也不允许同一 id 从新 IP
     // 无条件顶替。否则攻击者只要等条目过期就能用"受害设备 id + 自己的 IP"
     // 抢注, 之后真机从原 IP 续期会被 prev.ip 检查拒绝。
     // 允许 IPv6 link-local -> IPv4 的迁移(令牌一致), 覆盖双栈/换址场景。
@@ -1192,7 +1298,8 @@ pub(crate) fn ingest_reject_reason(
     }
     // 已登记设备 id 只允许从原 IP 续期: id 是明文广播的, 否则同网段任意主机
     // 可用"已知 id + 自己的 IP"覆盖目标条目(列表显示真设备名, 发送却落到攻击者)。
-    // 真实设备换 IP(DHCP)时最多等旧条目 TTL(30s)过期、绑定 90s stale 后重新登记。
+    // 真实设备换 IP(DHCP)时最多等旧条目 TTL(60s)过期、绑定静默 90s(迁移窗口,
+    // 与列表 TTL 独立)后重新登记。
     if let Some(prev) = previous {
         if prev.ip != ann.ip {
             // 跨 IP 迁移必须证明是同一安装(令牌一致); 空令牌是旧版兼容。
@@ -1204,12 +1311,12 @@ pub(crate) fn ingest_reject_reason(
             }
         }
         // 同 id 但令牌变化: 同 IP 的非空轮换(进程重启)已由上面 binding 分支放行,
-        // 这里不再按令牌拒绝 —— 否则旧条目存活的 30s 内重启仍被拒, 与 B2-1 同根。
+        // 这里不再按令牌拒绝 —— 否则旧条目存活的 60s 内重启仍被拒, 与 B2-1 同根。
         // 跨 IP 的令牌变化在上方 ip 检查处已拒绝(含伪造已知 id 改端口/昵称的场景)。
     }
     // 同一 IP 已有一个未过期 id 时，不允许"新 id"直接把真实设备挤掉：
     // UDP 源 IP 可伪造，否则攻击者可用随机 id 驱逐目标并伪造名称/端口。
-    // 真设备换 id/换 DHCP 地址时，旧条目最多 30s 自然过期后再登记。
+    // 真设备换 id/换 DHCP 地址时，旧条目最多 180s 自然过期后再登记。
     if previous.is_none() && same_ip_other_id {
         return Some("同 IP 已有其他未过期 id(防驱逐)");
     }
@@ -1218,7 +1325,10 @@ pub(crate) fn ingest_reject_reason(
 
 /// 解析并登记一条发现报文。返回是否首次出现/状态变化(用于广播 devices:changed)。
 /// 独立成函数以便直接跑单测, 不依赖真实网卡 / 端口 / 等待 5s 广播周期。
-pub(crate) fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::SocketAddr) -> IngestResult {
+pub(crate) fn ingest_peer_packet_ex(
+    v: &serde_json::Value,
+    src: std::net::SocketAddr,
+) -> IngestResult {
     let Some(ann) = parse_announce(v, src) else {
         return IngestResult::default();
     };
@@ -1239,13 +1349,28 @@ pub(crate) fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::Socket
         .get(&ann.id)
         .cloned();
     let same_ip_other = map.values().any(|d| d.ip == ann.ip && d.id != ann.id);
-    if ingest_reject_reason(&ann, previous.as_ref(), binding.as_ref(), same_ip_other, now_f64())
-        .is_some()
+    if ingest_reject_reason(
+        &ann,
+        previous.as_ref(),
+        binding.as_ref(),
+        same_ip_other,
+        now_f64(),
+    )
+    .is_some()
     {
         return IngestResult::default();
     }
     // 字段名与登记段一一对应, 登记段保持原实现不动
-    let PeerAnnounce { id, nickname, platform, token, busy, proto_v: peer_v, ip, port } = ann;
+    let PeerAnnounce {
+        id,
+        nickname,
+        platform,
+        token,
+        busy,
+        proto_v: peer_v,
+        ip,
+        port,
+    } = ann;
     let known = previous.is_some();
     if !known && map.len() >= DISCOVERY_PEERS_MAX {
         // 先清过期项, 仍满时淘汰最久未见的条目, 而不是让新设备/休眠回归设备
@@ -1279,7 +1404,9 @@ pub(crate) fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::Socket
         })
         .unwrap_or(false);
     let binding_id = id.clone();
-    let moved = previous.as_ref().is_some_and(|old| old.ip != ip || old.port != port as u16);
+    let moved = previous
+        .as_ref()
+        .is_some_and(|old| old.ip != ip || old.port != port as u16);
     // 只有 IP 变化才重置 60s 回拨节流; 端口轮换不重置, 否则攻击者可用端口抖动
     // 让本机每包起一个 TCP 探测线程(2026-12-03 深查 P1)。
     let ip_changed = previous.as_ref().is_some_and(|old| old.ip != ip);
@@ -1296,7 +1423,11 @@ pub(crate) fn ingest_peer_packet_ex(v: &serde_json::Value, src: std::net::Socket
             last_seen: now_f64(),
             token: token.clone(),
             // 地址没变就沿用上次可达性结果; 新设备/换地址由下面 schedule_reach_check 重测
-            reachable: if moved { None } else { previous.as_ref().and_then(|o| o.reachable) },
+            reachable: if moved {
+                None
+            } else {
+                previous.as_ref().and_then(|o| o.reachable)
+            },
             reach_checked_at: if ip_changed {
                 0.0
             } else {
@@ -1363,17 +1494,19 @@ pub(crate) fn ingest_peer_packet(v: &serde_json::Value, src_ip: std::net::IpAddr
     ingest_peer_packet_ex(v, std::net::SocketAddr::new(src_ip, 0)).new_device
 }
 
-/// 在线判定与服务端 TTL 分开: 12s 无声宣告只表示"暂时失联", 30s 才从列表移除。
+/// 在线判定与服务端 TTL 分开: 12s 无声宣告只表示"暂时失联"(在线态切换),
+/// 列表移除按 DEVICE_TTL_SECS(60s, 离线后仍显示 1 分钟)。
 /// 前端直接使用服务端下发的 online, 不再用浏览器时钟自行推算。
 pub(crate) const PEER_ONLINE_GRACE_SECS: f64 = 12.0;
 
-/// 设备列表快照: 剔除 30s 未更新的条目, 按最后活跃排序, 同一 ip:port 只留最新一条。
+/// 设备列表快照: 剔除超过 DEVICE_TTL_SECS(60s) 未更新的条目, 按最后活跃排序,
+/// 同一 ip:port 只留最新一条。
 pub(crate) fn device_snapshot(now: f64) -> Vec<DeviceInfo> {
     let mut list: Vec<DeviceInfo> = {
         let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
         // cache-* = 重启恢复的"上次设备"离线占位, last_seen 故意是 1h 前:
-        // 不能按 30s TTL 裁剪(否则占位在首个快照即被清, 恢复功能形同虚设)
-        // 统一 TTL: 离线 3 分钟后不再显示(含重启恢复的占位; 真实宣告会清除同 IP/同名占位)
+        // 不能按 DEVICE_TTL_SECS(60s) TTL 裁剪(否则占位在首个快照即被清, 恢复功能形同虚设)
+        // 统一 TTL: 离线 1 分钟后不再显示(含重启恢复的占位; 真实宣告会清除同 IP/同名占位)
         peers.retain(|_, d| now - d.last_seen < DEVICE_TTL_SECS);
         peers.values().cloned().collect()
     };
@@ -1403,13 +1536,23 @@ pub(crate) fn device_list_json(now: f64) -> Vec<serde_json::Value> {
 
 /// 1 秒合并的广播调度: 高频报文只发首包 + 尾包, 最终状态一定送达。
 /// 在线态与 devices:changed 各自一份 LAST/PENDING, 共用这段时序, 避免重复实现。
-pub(crate) fn schedule_coalesced(last: &'static AtomicU64, pending: &'static AtomicBool, action: fn()) {
+pub(crate) fn schedule_coalesced(
+    last: &'static AtomicU64,
+    pending: &'static AtomicBool,
+    action: fn(),
+) {
     const MIN_GAP_MS: u64 = 1000;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let last_ms = last.load(Ordering::Relaxed);
+    let mut last_ms = last.load(Ordering::Relaxed);
+    // 时钟回拨钳制(遍B低4): 回拨期间 saturating_sub 恒 0, 合并退化为每次调用
+    // spawn 睡 1s 线程。回拨后把 last 钳到 now, 窗口从当前重新起算。
+    if now_ms < last_ms {
+        last.store(now_ms, Ordering::Relaxed);
+        last_ms = now_ms;
+    }
     if now_ms.saturating_sub(last_ms) >= MIN_GAP_MS {
         last.store(now_ms, Ordering::Relaxed);
         action();
@@ -1767,11 +1910,13 @@ pub(crate) fn send_subnet_probes(ranges: &[(Ipv4Addr, Ipv4Addr, Ipv4Addr)]) {
         let count = end - start + 1;
         for off in 0..count {
             // 每批之间检查服务状态: 关服务/切回仅本机后不再继续发剩余网段
-            if batch.is_empty() && !broadcast_allowed(
-                is_running(),
-                LAN_ACTIVE.load(Ordering::Relaxed),
-                service_port().load(Ordering::Relaxed),
-            ) {
+            if batch.is_empty()
+                && !broadcast_allowed(
+                    is_running(),
+                    LAN_ACTIVE.load(Ordering::Relaxed),
+                    service_port().load(Ordering::Relaxed),
+                )
+            {
                 return;
             }
             let h = start.saturating_add(off);
@@ -1835,13 +1980,42 @@ pub(crate) fn discovery_iface_skipped(name: &str) -> bool {
     // 该私网(如 192.168.56.0/16、192.168.122.0/16)纳入全量 UDP 扫描
     let name = name.to_ascii_lowercase();
     const PREFIXES: &[&str] = &[
-        "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "docker", "vboxnet",
-        "vmnet", "virbr", "tailscale", "wg", "vethernet", "veth", "zerotier", "zt",
-        "wireguard", "ham", "br-", "cni", "flannel", "kube", "feth", "orbstack",
-        "colima", "lima", "multipass",
+        "utun",
+        "tun",
+        "tap",
+        "ppp",
+        "ipsec",
+        "awdl",
+        "llw",
+        "docker",
+        "vboxnet",
+        "vmnet",
+        "virbr",
+        "tailscale",
+        "wg",
+        "vethernet",
+        "veth",
+        "zerotier",
+        "zt",
+        "wireguard",
+        "ham",
+        "br-",
+        "cni",
+        "flannel",
+        "kube",
+        "feth",
+        "orbstack",
+        "colima",
+        "lima",
+        "multipass",
     ];
     const KEYWORDS: &[&str] = &[
-        "virtualbox", "vmware", "hyper-v", "wsl", "virtual adapter", "vpn",
+        "virtualbox",
+        "vmware",
+        "hyper-v",
+        "wsl",
+        "virtual adapter",
+        "vpn",
     ];
     PREFIXES.iter().any(|p| name.starts_with(p)) || KEYWORDS.iter().any(|k| name.contains(k))
 }
@@ -2243,7 +2417,8 @@ pub(crate) fn ensure_discovery() {
 
         let mut joined = false;
         // 启动时已入组的接口地址: 交给收包线程做基线, 之后 rejoin 出现新地址才算"切网"
-        let mut joined_ifaces: std::collections::HashSet<Ipv4Addr> = std::collections::HashSet::new();
+        let mut joined_ifaces: std::collections::HashSet<Ipv4Addr> =
+            std::collections::HashSet::new();
         if let Ok(ifaces) = if_addrs::get_if_addrs() {
             for it in ifaces {
                 if let if_addrs::IfAddr::V4(v4) = it.addr {
@@ -2297,7 +2472,7 @@ pub(crate) fn ensure_discovery() {
                 HashMap::new();
             loop {
                 // 切 Wi-Fi / 插拔网卡后, 新接口需要重新 join 组播组, 否则只能发广播、
-                // 收不到别人(设备列表 30s 后清空, 直到重启 App)。每 30s 幂等 rejoin。
+                // 收不到别人(设备列表 180s 后清空, 直到重启 App)。每 30s 幂等 rejoin。
                 if last_rescan.elapsed() >= Duration::from_secs(30) {
                     last_rescan = std::time::Instant::now();
                     let mut any = false;
@@ -2529,14 +2704,20 @@ pub(crate) async fn device_list() -> Response {
 pub(crate) const DISCOVERY_PACKETS_PER_SEC: u32 = 50;
 /// 限流表条目硬上限: 正常局域网设备数远低于此; 超过即视为伪造源洪泛, 整表清空
 pub(crate) const DISCOVERY_RATE_TABLE_MAX: usize = 4096;
-pub(crate) fn discovery_packet_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
-    static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
-        OnceLock::new();
+/// 限流表条目: (窗口内计数, 窗口起点, 插入序 seq —— 超限 trim 用, 见
+/// discovery_packet_admit)
+type DiscoveryRateEntry = (u32, std::time::Instant, u64);
+
+pub(crate) fn discovery_packet_rate(
+) -> &'static Mutex<HashMap<std::net::IpAddr, DiscoveryRateEntry>> {
+    static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, DiscoveryRateEntry>>> = OnceLock::new();
     RATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 pub(crate) fn discovery_packet_admit(peer: std::net::IpAddr) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     static LAST_CLEAN_MS: AtomicU64 = AtomicU64::new(0);
+    // 插入序单调计数(遍2 P3-10): 超限时保留最新 4096 条, 不能整表清空
+    static INSERT_SEQ: AtomicU64 = AtomicU64::new(0);
     let now = std::time::Instant::now();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2547,18 +2728,29 @@ pub(crate) fn discovery_packet_admit(peer: std::net::IpAddr) -> bool {
         .unwrap_or_else(|e| e.into_inner());
     // 旧实现每个包都对 >256 的表做一次 retain; 大量伪造源时 O(n) 扫描把
     // UDP 线程钉死。清理最多 1s 一次, 与限流窗口同粒度。
-    if m.len() > PROBE_TABLE_CAP && now_ms.saturating_sub(LAST_CLEAN_MS.load(AtomicOrdering::Relaxed)) >= 1000 {
-        m.retain(|_, (_, t)| now.duration_since(*t).as_secs() < 2);
+    if m.len() > PROBE_TABLE_CAP
+        && now_ms.saturating_sub(LAST_CLEAN_MS.load(AtomicOrdering::Relaxed)) >= 1000
+    {
+        m.retain(|_, (_, t, _)| now.duration_since(*t).as_secs() < 2);
         // 硬上限与速率无关: 伪造多源洪泛时 2s 窗口内条目数由攻击速率决定,
-        // 清理只能压到"2s × 源速率", 表仍可瞬态膨胀到几十万条(审查 S3)
+        // 清理只能压到"2s × 源速率", 表仍可瞬态膨胀到几十万条(审查 S3)。
+        // 超限保留最新 4096 条(按插入序 trim)而非 clear —— 整表清空会把合法
+        // 设备的已用配额一并抹掉, 攻击者恰好借清空窗口重置配额(遍2 P3-10)。
         if m.len() > DISCOVERY_RATE_TABLE_MAX {
-            m.clear();
+            let max_seq = m.values().map(|(_, _, seq)| *seq).max().unwrap_or(0);
+            let cutoff = max_seq.saturating_sub(DISCOVERY_RATE_TABLE_MAX as u64);
+            m.retain(|_, (_, _, seq)| *seq > cutoff);
         }
         LAST_CLEAN_MS.store(now_ms, AtomicOrdering::Relaxed);
     }
-    let e = m.entry(rate_key(peer)).or_insert((0, now));
+    let seq = INSERT_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    let e = m.entry(rate_key(peer)).or_insert((0, now, seq));
     if now.duration_since(e.1).as_millis() >= 1000 {
-        *e = (0, now);
+        // 窗口刷新时同步刷新插入序(遍A低9): 否则长期在线设备的旧 seq 条目
+        // 会在"保留最新 4096"trim 中被优先淘汰, 合法限流计数被洗掉
+        *e = (0, now, seq);
+    } else {
+        e.2 = seq;   // 窗口内命中也刷新 seq, 防活跃条目被判旧
     }
     if e.0 >= DISCOVERY_PACKETS_PER_SEC {
         return false;
@@ -2577,7 +2769,8 @@ pub(crate) fn rate_key(peer: std::net::IpAddr) -> std::net::IpAddr {
 }
 
 pub(crate) const DISCOVERY_PROBE_PER_MIN: u32 = 30;
-pub(crate) fn discovery_probe_rate() -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
+pub(crate) fn discovery_probe_rate(
+) -> &'static Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>> {
     static RATE: OnceLock<Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>> =
         OnceLock::new();
     RATE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -2660,10 +2853,20 @@ pub(crate) async fn discovery_probe(
             return err(StatusCode::BAD_REQUEST, "短代码应为 1-254 的数字");
         }
         let desc: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
-        let sent = tokio::task::spawn_blocking(move || targets.iter().filter(|t| send_probe_to(std::net::IpAddr::V4(**t))).count())
-            .await
-            .unwrap_or(0);
-        discovery_log_push("probe", &desc.join(" "), "", format!("短代码 #{code} → 探测 {}", desc.join(", ")));
+        let sent = tokio::task::spawn_blocking(move || {
+            targets
+                .iter()
+                .filter(|t| send_probe_to(std::net::IpAddr::V4(**t)))
+                .count()
+        })
+        .await
+        .unwrap_or(0);
+        discovery_log_push(
+            "probe",
+            &desc.join(" "),
+            "",
+            format!("短代码 #{code} → 探测 {}", desc.join(", ")),
+        );
         return Json(serde_json::json!({
             "ok": sent > 0, "port": discovery_active_port(), "targets": desc
         }))
@@ -2706,11 +2909,7 @@ pub(crate) fn next_meta_seq() -> u64 {
 /// 淘汰 seq 最小的条目直到 len <= keep(每次 O(n) 扫描, 触发频率 = 每 1/10 容量一次)
 pub(crate) fn evict_oldest_meta(m: &mut HashMap<String, UpMeta>, keep: usize) {
     while m.len() > keep {
-        let Some(oldest) = m
-            .iter()
-            .min_by_key(|(_, e)| e.seq)
-            .map(|(k, _)| k.clone())
-        else {
+        let Some(oldest) = m.iter().min_by_key(|(_, e)| e.seq).map(|(k, _)| k.clone()) else {
             break;
         };
         if m.remove(&oldest).is_none() {
@@ -2745,21 +2944,23 @@ pub(crate) fn upload_results_file() -> PathBuf {
 
 pub(crate) fn upload_results() -> &'static Mutex<HashMap<String, UploadDone>> {
     static M: OnceLock<Mutex<HashMap<String, UploadDone>>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new({
-        // 服务重启后仍要认得"响应丢失前已完成"的记录, 否则重试会再传出 xxx(1)(B2-15)。
-        // 测试进程不加载用户账本, 保持用例隔离(N2-1 同源)
-        #[cfg(not(test))]
-        {
-            std::fs::read(upload_results_file())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<HashMap<String, UploadDone>>(&b).ok())
-                .unwrap_or_default()
-        }
-        #[cfg(test)]
-        {
-            HashMap::new()
-        }
-    }))
+    M.get_or_init(|| {
+        Mutex::new({
+            // 服务重启后仍要认得"响应丢失前已完成"的记录, 否则重试会再传出 xxx(1)(B2-15)。
+            // 测试进程不加载用户账本, 保持用例隔离(N2-1 同源)
+            #[cfg(not(test))]
+            {
+                std::fs::read(upload_results_file())
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<HashMap<String, UploadDone>>(&b).ok())
+                    .unwrap_or_default()
+            }
+            #[cfg(test)]
+            {
+                HashMap::new()
+            }
+        })
+    })
 }
 
 /// 落盘采用 1s 尾随单飞: 批量上传不逐条写盘, 崩溃最多丢最近 1 秒的记录
@@ -2796,7 +2997,9 @@ pub(crate) fn record_upload_result(id: &str, name: &str, size: u64) {
     }
     let mut m = upload_results().lock().unwrap_or_else(|e| e.into_inner());
     let now = now_f64();
-    m.retain(|_, r| now - r.ts < 24.0 * 3600.0);
+    // 时钟回拨保护(遍B低3): now 前跳 >24h 会把刚写入的记录连同全表 retain 掉,
+    // 客户端"丢失响应后重试"落空 → 同名文件重复顺延。ts 在未来(>now)的条目保留。
+    m.retain(|_, r| now - r.ts < 24.0 * 3600.0 || r.ts > now);
     if m.len() > 2000 {
         // 按时间淘汰最旧, 不再整体清空: 批量上传 >2000 个文件时清空会让
         // 最近上传的幂等键也丢失, 响应丢失重试立刻产生重复文件。
@@ -2823,7 +3026,6 @@ pub(crate) fn log_admit(peer: std::net::IpAddr) -> bool {
     log_admit_key(rate_key(peer))
 }
 
-
 // ---- 手动地址簿(仅本机控制接口): 添加过的 ip:port 永久参与单播探测 ---- //
 
 #[derive(serde::Deserialize)]
@@ -2842,8 +3044,18 @@ pub(crate) async fn ctrl_favorites_add(body: Option<Json<FavoriteIn>>) -> Respon
     let Some(Json(b)) = body else {
         return err(StatusCode::BAD_REQUEST, "缺少参数");
     };
-    let ip = b.ip.trim().trim_start_matches('[').trim_end_matches(']').replace("%25", "%").to_string();
-    let Ok(parsed) = ip.split_once('%').map(|(h, _)| h).unwrap_or(&ip).parse::<std::net::IpAddr>() else {
+    let ip =
+        b.ip.trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .replace("%25", "%")
+            .to_string();
+    let Ok(parsed) = ip
+        .split_once('%')
+        .map(|(h, _)| h)
+        .unwrap_or(&ip)
+        .parse::<std::net::IpAddr>()
+    else {
         return err(StatusCode::BAD_REQUEST, "IP 格式不正确");
     };
     if !is_lan_peer(parsed) {
@@ -2853,7 +3065,13 @@ pub(crate) async fn ctrl_favorites_add(body: Option<Json<FavoriteIn>>) -> Respon
     if !(1024..=65535).contains(&port) {
         return err(StatusCode::BAD_REQUEST, "端口应在 1024-65535");
     }
-    let nickname: String = b.nickname.trim().chars().filter(|c| !c.is_control()).take(24).collect();
+    let nickname: String = b
+        .nickname
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
     let added = {
         let mut f = favorites().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = f.iter_mut().find(|x| x.ip == ip) {
@@ -2864,20 +3082,48 @@ pub(crate) async fn ctrl_favorites_add(body: Option<Json<FavoriteIn>>) -> Respon
             false
         } else {
             if f.len() >= FAVORITES_MAX {
-                return err(StatusCode::SERVICE_UNAVAILABLE, format!("地址簿最多 {FAVORITES_MAX} 条"));
+                return err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("地址簿最多 {FAVORITES_MAX} 条"),
+                );
             }
-            f.push(FavoriteAddr { ip: ip.clone(), port, nickname: nickname.clone() });
+            f.push(FavoriteAddr {
+                ip: ip.clone(),
+                port,
+                nickname: nickname.clone(),
+            });
             true
         }
     };
     favorites_save();
-    let label = if nickname.is_empty() { ip.clone() } else { nickname };
-    discovery_log_push("favorite", &ip, &label, if added { "已加入地址簿，将持续单播探测".into() } else { "地址簿条目已更新".into() });
-    push_log(format!("地址簿{}: {ip}:{port}", if added { "新增" } else { "更新" }));
+    let label = if nickname.is_empty() {
+        ip.clone()
+    } else {
+        nickname
+    };
+    discovery_log_push(
+        "favorite",
+        &ip,
+        &label,
+        if added {
+            "已加入地址簿，将持续单播探测".into()
+        } else {
+            "地址簿条目已更新".into()
+        },
+    );
+    push_log(format!(
+        "地址簿{}: {ip}:{port}",
+        if added { "新增" } else { "更新" }
+    ));
     // 立即探测一次, 不等下一个 5s 周期
     if let Ok(v4) = ip.parse::<Ipv4Addr>() {
         let _ = tokio::task::spawn_blocking(move || send_probe_to(std::net::IpAddr::V4(v4))).await;
-    } else if let Ok(v6) = ip.split_once('%').map(|(h, _)| h).unwrap_or(&ip).parse::<std::net::Ipv6Addr>() {
+    } else if let Ok(v6) = ip
+        .split_once('%')
+        .map(|(h, _)| h)
+        .unwrap_or(&ip)
+        .parse::<std::net::Ipv6Addr>()
+    {
         let _ = tokio::task::spawn_blocking(move || send_probe_to(std::net::IpAddr::V6(v6))).await;
     }
     Json(serde_json::json!({ "ok": true, "added": added })).into_response()
@@ -3078,7 +3324,10 @@ pub(crate) const RECEIVER_HEADER: &str = "x-receiver-id";
 pub(crate) const RECEIVER_CHECK: &str = "/api/receiver-check";
 
 pub(crate) fn shell_origin(origin: &str) -> bool {
-    matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+    matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    )
 }
 
 // Ordinary same-server browser operations have no selected peer. Once a target
@@ -3097,7 +3346,8 @@ pub(crate) async fn receiver_check() -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({ "receiverId": discovery_id(), "v": PROTO_VERSION })),
-    ).into_response()
+    )
+        .into_response()
 }
 
 /// 请求日志中间件: 每个 HTTP 请求记一行(方法/路径/状态/耗时/来源)。
@@ -3121,9 +3371,15 @@ pub(crate) async fn log_middleware(
             Err(resp) => return resp,
         }
         let probe = path == RECEIVER_CHECK && method == "GET";
-        let directed_post = method == "POST" && matches!(path.as_str(), "/api/chat" | "/api/upload")
-            && (cross_lan_origin || (req.headers().get(header::ORIGIN)
-                .and_then(|v| v.to_str().ok()).is_some_and(shell_origin) && !is_local_source(peer)));
+        let directed_post = method == "POST"
+            && matches!(path.as_str(), "/api/chat" | "/api/upload")
+            && (cross_lan_origin
+                || (req
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(shell_origin)
+                    && !is_local_source(peer)));
         if let Err(status) = check_receiver(req.headers(), probe || directed_post) {
             return err(status, "目标设备未指定或已更改，请重新发现设备");
         }
@@ -3155,7 +3411,10 @@ pub(crate) async fn log_middleware(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             if sfs == "cross-site" {
-                return err(StatusCode::FORBIDDEN, "跨站页面不允许直接投递，请在应用内发送");
+                return err(
+                    StatusCode::FORBIDDEN,
+                    "跨站页面不允许直接投递，请在应用内发送",
+                );
             }
         }
         if !deliver {
@@ -3192,6 +3451,9 @@ pub(crate) async fn log_middleware(
         }
     }
     let query = req.uri().query().unwrap_or("").to_string();
+    // v5 viewer 凭证路径自带一次性 ticket / HttpOnly resume Cookie，并在宿主端
+    // 二次批准；不能让全站访问码覆盖这条专用认证链。宿主管理动作仍只走 Tauri IPC。
+    let share_viewer_credential = path == "/api/share/v5/claim" || path == "/ws/share";
     // 访问码(可选, 设置页开启): 非本机来源的 API/WS 请求必须携带 ?pin= 或 X-Access-Pin。
     // 本机来源(回环 + 本机网卡地址, 覆盖"同机浏览器经局域网 IP 访问")豁免 ——
     // 在电脑前的人本就拥有完全控制权; 安卓/iOS 壳走 127.0.0.1 同样命中。
@@ -3243,7 +3505,9 @@ pub(crate) async fn log_middleware(
                         .split('?')
                         .next()
                         .unwrap_or("");
-                    if wants_inline && ticket_path_name(media_name).is_some_and(|s| is_inline_safe(&s)) {
+                    if wants_inline
+                        && ticket_path_name(media_name).is_some_and(|s| is_inline_safe(&s))
+                    {
                         return next.run(req).await;
                     }
                     // 不满足 → 落回票据/访问码路径(有票/有码的正常请求不受影响)
@@ -3276,7 +3540,10 @@ pub(crate) async fn log_middleware(
                 }
                 // 分支提前 return 会跳过末尾的请求日志: 一次性分享链接被谁消费必须留审计痕迹
                 // (只记文件路径与状态, 票据值不进日志)
-                push_log(format!("{method} /api/download{raw_path} (分享票据) → {} ← {peer}", res.status().as_u16()));
+                push_log(format!(
+                    "{method} /api/download{raw_path} (分享票据) → {} ← {peer}",
+                    res.status().as_u16()
+                ));
                 return res;
             }
             // 已消费票据的后续 Range 请求(分段预览/断点续传): 同票、同 IP、同文件、
@@ -3321,7 +3588,7 @@ pub(crate) async fn log_middleware(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(pin) = pin_enabled {
+        if let Some(pin) = pin_enabled.filter(|_| !share_viewer_credential) {
             let given = query
                 .split('&')
                 .filter_map(|kv| kv.strip_prefix("pin="))
@@ -3518,9 +3785,6 @@ pub(crate) async fn log_middleware(
     res
 }
 
-
-
-
 /// P3-1 可测化单测: 纯解析/纯决策层的对抗性用例。
 /// 不依赖 UDP/网卡/全局表 —— 输入全部手工构造, 断言拒绝级联逐条成立。
 #[cfg(test)]
@@ -3558,7 +3822,11 @@ mod ingest_pure_tests {
         }
     }
     fn bind(ip: &str, token: &str, last_seen: f64) -> PeerBinding {
-        PeerBinding { ip: ip.into(), token: token.into(), last_seen }
+        PeerBinding {
+            ip: ip.into(),
+            token: token.into(),
+            last_seen,
+        }
     }
     fn pkt(id: &str, port: u64, tok: &str) -> serde_json::Value {
         serde_json::json!({"app": DISCOVERY_APP, "id": id, "name": "设备X", "port": port,
@@ -3583,7 +3851,13 @@ mod ingest_pure_tests {
         let prev = dev("192.168.1.5", TOK, NOW - 3.0);
         let b = bind("192.168.1.5", TOK, NOW - 3.0);
         assert_eq!(
-            ingest_reject_reason(&ann("dev-A", "192.168.1.5", TOK), Some(&prev), Some(&b), false, NOW),
+            ingest_reject_reason(
+                &ann("dev-A", "192.168.1.5", TOK),
+                Some(&prev),
+                Some(&b),
+                false,
+                NOW
+            ),
             None
         );
     }
@@ -3605,15 +3879,27 @@ mod ingest_pure_tests {
     #[test]
     fn decision_fresh_binding_blocks_cross_ip_even_with_right_token() {
         let b = bind("192.168.1.5", TOK, NOW - 5.0);
-        assert!(ingest_reject_reason(&ann("dev-A", "192.168.1.9", TOK), None, Some(&b), false, NOW)
-            .is_some());
+        assert!(ingest_reject_reason(
+            &ann("dev-A", "192.168.1.9", TOK),
+            None,
+            Some(&b),
+            false,
+            NOW
+        )
+        .is_some());
     }
 
     #[test]
     fn decision_stale_binding_allows_same_token_migration() {
         let b = bind("192.168.1.5", TOK, NOW - 91.0);
         assert_eq!(
-            ingest_reject_reason(&ann("dev-A", "192.168.1.9", TOK), None, Some(&b), false, NOW),
+            ingest_reject_reason(
+                &ann("dev-A", "192.168.1.9", TOK),
+                None,
+                Some(&b),
+                false,
+                NOW
+            ),
             None
         );
     }
@@ -3622,7 +3908,13 @@ mod ingest_pure_tests {
     fn decision_v6_linklocal_to_ipv4_same_token_allowed() {
         let b = bind("fe80::1%en0", TOK, NOW - 5.0);
         assert_eq!(
-            ingest_reject_reason(&ann("dev-A", "192.168.1.9", TOK), None, Some(&b), false, NOW),
+            ingest_reject_reason(
+                &ann("dev-A", "192.168.1.9", TOK),
+                None,
+                Some(&b),
+                false,
+                NOW
+            ),
             None
         );
     }
@@ -3630,16 +3922,28 @@ mod ingest_pure_tests {
     #[test]
     fn decision_v6_linklocal_to_ipv4_wrong_token_rejected() {
         let b = bind("fe80::1%en0", TOK, NOW - 5.0);
-        assert!(ingest_reject_reason(&ann("dev-A", "192.168.1.9", "ffff"), None, Some(&b), false, NOW)
-            .is_some());
+        assert!(ingest_reject_reason(
+            &ann("dev-A", "192.168.1.9", "ffff"),
+            None,
+            Some(&b),
+            false,
+            NOW
+        )
+        .is_some());
     }
 
     #[test]
     fn decision_same_ip_token_downgrade_fresh_rejected() {
         let b = bind("192.168.1.5", TOK, NOW - 5.0);
         let prev = dev("192.168.1.5", TOK, NOW - 3.0);
-        assert!(ingest_reject_reason(&ann("dev-A", "192.168.1.5", ""), Some(&prev), Some(&b), false, NOW)
-            .is_some());
+        assert!(ingest_reject_reason(
+            &ann("dev-A", "192.168.1.5", ""),
+            Some(&prev),
+            Some(&b),
+            false,
+            NOW
+        )
+        .is_some());
     }
 
     #[test]
@@ -3653,8 +3957,10 @@ mod ingest_pure_tests {
 
     #[test]
     fn decision_same_ip_other_id_eviction_rejected() {
-        assert!(ingest_reject_reason(&ann("dev-B", "192.168.1.5", TOK), None, None, true, NOW)
-            .is_some());
+        assert!(
+            ingest_reject_reason(&ann("dev-B", "192.168.1.5", TOK), None, None, true, NOW)
+                .is_some()
+        );
     }
 
     #[test]
@@ -3662,7 +3968,13 @@ mod ingest_pure_tests {
         // 旧版兼容: 绑定/旧条目 token 为空时跨 IP 放行(历史行为, 显式固化)
         let prev = dev("192.168.1.5", "", NOW - 3.0);
         assert_eq!(
-            ingest_reject_reason(&ann("dev-A", "192.168.1.9", "whatever"), Some(&prev), None, false, NOW),
+            ingest_reject_reason(
+                &ann("dev-A", "192.168.1.9", "whatever"),
+                Some(&prev),
+                None,
+                false,
+                NOW
+            ),
             None
         );
     }
@@ -3697,7 +4009,8 @@ mod ingest_pure_tests {
     #[test]
     fn parse_cleans_nickname_strips_control_bidi_caps_24_chars() {
         let name = format!("ab\u{7}\u{202E}cd{}", "长".repeat(30));
-        let v = serde_json::json!({"app": DISCOVERY_APP, "id": "dev-X", "port": 40917, "name": name});
+        let v =
+            serde_json::json!({"app": DISCOVERY_APP, "id": "dev-X", "port": 40917, "name": name});
         let a = parse_with_ip(&v, "192.168.1.5").unwrap();
         assert_eq!(a.nickname.chars().count(), 24);
         assert!(!a.nickname.contains('\u{202E}'));
@@ -3728,7 +4041,12 @@ mod nickname_cache_tests {
     use super::*;
 
     fn entry(nick: &str, port: u16, seen_at: f64) -> NickEntry {
-        NickEntry { nickname: nick.into(), platform: "mac".into(), port, seen_at }
+        NickEntry {
+            nickname: nick.into(),
+            platform: "mac".into(),
+            port,
+            seen_at,
+        }
     }
 
     #[test]
@@ -3740,13 +4058,21 @@ mod nickname_cache_tests {
         assert_eq!(m.len(), 64);
         // seen_at 最小的 6 条(0..5)被淘汰; 最新插入的仍在
         for i in 0..6 {
-            assert!(!m.contains_key(&format!("ip-{i:02}")), "最旧条目 {i} 应被淘汰");
+            assert!(
+                !m.contains_key(&format!("ip-{i:02}")),
+                "最旧条目 {i} 应被淘汰"
+            );
         }
         for i in 6..70 {
-            assert!(m.contains_key(&format!("ip-{i:02}")), "较新条目 {i} 不应被淘汰");
+            assert!(
+                m.contains_key(&format!("ip-{i:02}")),
+                "较新条目 {i} 不应被淘汰"
+            );
         }
         // 未超限时不动
-        let mut small: DeviceNickMap = (0..3).map(|i| (format!("x{i}"), entry("d", 40917, i as f64))).collect();
+        let mut small: DeviceNickMap = (0..3)
+            .map(|i| (format!("x{i}"), entry("d", 40917, i as f64)))
+            .collect();
         assert!(!evict_oldest_nicknames(&mut small));
         assert_eq!(small.len(), 3);
     }
@@ -3763,6 +4089,9 @@ mod nickname_cache_tests {
         assert_eq!(new.seen_at, 123.5);
         // 序列化回 4 元组
         let json = serde_json::to_string(&new).unwrap();
-        assert!(json.starts_with("[\"新设备\",\"android\",1688,123.5"), "{json}");
+        assert!(
+            json.starts_with("[\"新设备\",\"android\",1688,123.5"),
+            "{json}"
+        );
     }
 }

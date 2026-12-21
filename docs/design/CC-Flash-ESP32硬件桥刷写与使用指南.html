@@ -1,0 +1,118 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · ESP32 硬件桥固件刷写与使用指南</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f5f6f8;color:#1f2430;line-height:1.75}
+.layout{display:flex;max-width:1280px;margin:0 auto;gap:0;align-items:flex-start}
+nav.toc{position:sticky;top:0;width:230px;flex:0 0 230px;background:#eef0f3;min-height:100vh;padding:28px 18px;box-sizing:border-box}
+nav.toc h2{font-size:15px;margin:0 0 12px;color:#5a6474}
+nav.toc a{display:block;font-size:13px;color:#3a4553;text-decoration:none;padding:5px 8px;border-radius:6px;margin-bottom:2px}
+nav.toc a:hover{background:#e2e6ec}
+nav.toc a.sec{font-weight:700;color:#1f2430;margin-top:10px}
+main{flex:1;min-width:0;padding:34px 34px 60px;max-width:1280px;box-sizing:border-box}
+h1{font-size:26px;margin:6px 0 4px}
+h2{font-size:21px;border-bottom:2px solid #d7dce3;padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin:26px 0 10px}
+.meta{color:#5a6474;font-size:13px;margin:10px 0 18px}
+.doc-status{border-left:4px solid #4f8af7;padding:10px 14px;background:#fff;border-radius:6px;font-size:13px;margin:14px 0 20px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:#fff}
+td,th{border:1px solid #dfe3ea;padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+pre{background:#1e2430;color:#d8e0ee;padding:16px 18px;border-radius:10px;overflow:auto;font-size:12.5px;line-height:1.6}
+.callout{border-left:4px solid #f2b441;background:#fff7e6;padding:10px 14px;border-radius:6px;margin:14px 0;font-size:13.5px}
+.callout.blue{border-left-color:#4f8af7;background:#f0f5ff}
+.callout.gray{border-left-color:#8a94a6;background:#f2f3f5}
+.small{color:#5a6474;font-size:12.5px}
+@media (max-width:1080px){nav.toc{display:none}.layout{display:block}nav.toc{position:static;width:auto;min-height:0}}
+</style></head><body>
+<div class="layout">
+<nav class="toc">
+<h2>目录</h2>
+<a href="#s1" class="sec">一、原理与需要准备什么</a>
+<a href="#s2" class="sec">二、刷写固件（约 15 分钟）</a>
+<a href="#s3" class="sec">三、iPhone 配对</a>
+<a href="#s4" class="sec">四、CC Flash 使用</a>
+<a href="#s5" class="sec">五、故障排查</a>
+<a href="#s6" class="sec">六、能力边界</a>
+</nav>
+<main>
+<h1>ESP32 硬件桥：固件刷写与使用指南</h1>
+<div class="meta">CC Flash · iPhone 零安装操控（蓝牙键鼠）· 2026-12-17</div>
+<div class="doc-status">
+<b>这是什么</b>：一块约 20 元的 ESP32 开发板作为「蓝牙键鼠」，Mac 上的 CC Flash 把你的键鼠操作经 USB 串口发给它，它以标准蓝牙键鼠身份注入 iPhone——<b>iPhone 零安装、免签名、免越狱</b>，蓝牙配对一次即用。
+</div>
+
+<h2 id="s1">一、原理与需要准备什么</h2>
+<pre>
+你(Mac 键鼠) ──▶ CC Flash ──USB 串口──▶ ESP32 板 ──蓝牙 HID──▶ iPhone（配对一次）
+                                                        （iOS 正常识别为蓝牙键鼠）
+</pre>
+<table>
+<tr><th style="width:24%">需要准备</th><th>说明</th></tr>
+<tr><td>ESP32 开发板一块</td><td>推荐 ESP32-DevKitC（USB 转串口为 CP2102 或 CH340 的版本），电商约 15–25 元；搜索关键词「ESP32 开发板 ESP-WROOM-32」</td></tr>
+<tr><td>Micro-USB / USB-C 数据线一根</td><td>连接开发板与 Mac（供电 + 通信，两用）</td></tr>
+<tr><td>Mac 装 Arduino IDE</td><td>免费，apple.com 或 arduino.cc 下载（用于把固件烧进开发板，只需做一次）</td></tr>
+<tr><td>iPhone（iOS 13+）</td><td>无需安装任何 App、无需签名、无需开发者模式</td></tr>
+</table>
+
+<h2 id="s2">二、刷写固件（约 15 分钟，只需做一次）</h2>
+<h3>2.1 安装 esp32 开发板支持</h3>
+<ol>
+<li>打开 Arduino IDE → <b>Arduino IDE → Settings</b>（设置）</li>
+<li>「其他开发板管理器地址」填入：<code>https://espressif.github.io/arduino-esp32/package_esp32_index.json</code></li>
+<li>打开「工具 → 开发板 → 开发板管理器」，搜索 <code>esp32</code>，安装 <b>esp32 by Espressif Systems</b></li>
+</ol>
+<h3>2.2 安装 BLE 键鼠组合库</h3>
+<ol>
+<li>克隆或下载库：<code>https://github.com/BlynkGO/ESP32-BLE-Combo</code>（Code → Download ZIP 亦可）</li>
+<li>Arduino IDE → 「项目 → 导入库 → 添加 .ZIP 库」，选择下载的 ZIP</li>
+</ol>
+<h3>2.3 烧录固件</h3>
+<ol>
+<li>仓库内固件源码：<code>firmware/esp32-hid/esp32_hid.ino</code>（本仓库自带）——用 Arduino IDE 打开它</li>
+<li>工具 → 开发板 → 选择 <b>ESP32 Dev Module</b></li>
+<li>工具 → 端口 → 选择新出现的 <code>/dev/cu.usbserial-…</code>（插上开发板后出现）</li>
+<li>点击「上传」（→ 箭头）。首次上传若报连接超时：按住开发板上 <b>BOOT 键</b>再点上传，出现"Connecting…"后松开</li>
+<li>上传完成后开发板自动重启，即开始广播</li>
+</ol>
+<div class="callout">固件内广播名可改：源码顶部 <code>DEVICE_NAME</code>（默认「CC Flash 指针」）。</div>
+
+<h2 id="s3">三、iPhone 配对</h2>
+<ol>
+<li>iPhone <b>设置 → 蓝牙</b>，在设备列表中找到 <b>「CC Flash 指针」</b>，点击配对</li>
+<li>配对成功后 iPhone 屏幕会出现指针光标（系统外接鼠标行为）</li>
+<li>此后自动重连，无需重复操作</li>
+</ol>
+
+<h2 id="s4">四、CC Flash 使用</h2>
+<ol>
+<li>ESP32 板插在 Mac 上（USB 线），打开 CC-Flash-debug</li>
+<li>手机投屏页连接 iPhone，开始投屏——CC Flash 自动检测 ESP32 并接管操控（状态栏显示「可直接操控」）</li>
+<li>操作方式（指针直通模型）：<b>你的 Mac 键鼠直接接管 iPhone 光标</b>——移动鼠标即移动指针，单击/拖动/长按/滚轮与日常习惯一致，键盘直接输入</li>
+<li>投屏画面中能看到指针走位，录屏产物自然包含（讲解素材友好）</li>
+</ol>
+<div class="callout gray"><b>串口占用说明</b>：同一时间只能有一个程序打开 ESP32 串口。若 CC Flash 提示检测不到，确认没有其他串口监视器占用该端口。</div>
+
+<h2 id="s5">五、故障排查</h2>
+<table>
+<tr><th style="width:30%">现象</th><th>处理</th></tr>
+<tr><td>CC Flash 检测不到 ESP32</td><td>① 确认 USB 线为数据线（部分线仅充电）② 确认串口驱动（CP2102 需装驱动时参考板商说明）③ 确认没有其他程序占用串口</td></tr>
+<tr><td>iPhone 蓝牙列表找不到「CC Flash 指针」</td><td>① 确认固件已成功烧录（板上电源灯亮、串口监视器 115200 可见启动输出）② 蓝牙开关重新开关一次刷新</td></tr>
+<tr><td>配对后无指针/不响应</td><td>① 忽略设备后重新配对 ② 确认 CC Flash 会话开着（串口指令链路依赖会话）</td></tr>
+<tr><td>指针飘/延迟大</td><td>远离 2.4G 拥挤环境（微波炉/USB3 口干扰）；换 USB 口重试</td></tr>
+</table>
+
+<h2 id="s6">六、能力边界（如实说明）</h2>
+<table>
+<tr><th style="width:30%">能力</th><th>状态</th></tr>
+<tr><td>移动 / 单击 / 拖动 / 长按 / 滚轮</td><td>支持（系统指针模式）</td></tr>
+<tr><td>键盘输入 / 快捷键（Ctrl、Cmd 组合）</td><td>支持</td></tr>
+<tr><td>中文长文本直发</td><td>受限：经 iPhone 输入法逐键上屏；大段文字建议手机侧输入</td></tr>
+<tr><td>捏合缩放 / 多指手势</td><td>不支持（单指针固有局限）；需要时用 iPhone 侧辅助功能补偿</td></tr>
+<tr><td>点击画面任意位置直达</td><td>不支持（指针直通模型——键鼠接管式操控，与远程桌面体验一致）</td></tr>
+</table>
+<p class="small">需要全手势与绝对坐标直达的场景（游戏多点触控、测试自动化），选 v3 WDA 路线（iPhone 装 WebDriverAgent + 签名）——见 <code>CC-Flash-iPhone操控与远程设备可行方案-v3.html</code>。</p>
+
+<div class="meta">CC Flash · ESP32 硬件桥指南 · 2026-12-17 · 固件源码 firmware/esp32-hid/esp32_hid.ino · 库 BlynkGO/ESP32-BLE-Combo</div>
+</main>
+</div>
+</body></html>

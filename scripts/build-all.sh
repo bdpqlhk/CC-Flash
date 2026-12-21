@@ -59,7 +59,8 @@ build_mac() {
   # 保持分架构双包: Apple Silicon 与 Intel 各一个 dmg, 单包约为 universal 的一半
   for t in aarch64-apple-darwin x86_64-apple-darwin; do
     has_target "$t" || { warn "添加 Rust 目标: rustup target add $t"; rustup target add "$t" || die "rustup target 添加失败: $t"; }
-    npm run tauri -- build --target "$t" --bundles app || { die "macOS 打包失败: $t"; return 1; }
+    npm run tauri -- build --target "$t" --features share-v6,phone-mirror,mirror-harmony,mirror-airplay --bundles app ||
+      { die "macOS 打包失败: $t"; return 1; }
     # 与 CI 对齐: 重建自定义安装窗(应用+箭头+应用程序+帮助 doc)。
     # 旧脚本直接打印 tauri 默认 DMG, 本地产物与 Release 产物不一致。
     local bundle="src-tauri/target/$t/release/bundle" arch=x64 base dmg

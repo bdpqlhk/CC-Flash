@@ -135,16 +135,22 @@ pub const PROTO_VERSION: u32 = 1;
 
 // ---- 并发与资源闸值(2026-12-04 审查 P2-8 收敛; 运行时只读) ----
 // 修改只影响新编译的服务端; 前端无对应项, 不需要 config.js 同步。
-pub const WS_PERMITS: usize = 64;              // WS 连接数上限
-pub const UPLOAD_PERMITS: usize = 16;          // 上传并发(每在途上传 2 个 fd)
-pub const DOWNLOAD_PERMITS: usize = 32;        // 下载并发(每条固定 CHUNK_HINT 缓冲)
-pub const FILES_PERMITS: usize = 2;            // 目录列表遍历并发(spawn_blocking)
-pub const UPLOAD_META_PERMITS: usize = 8;      // 断点查询/取消并发
-pub const CONN_GLOBAL_MAX: usize = 128;        // 全局连接数上限
-pub const BODY_GATE_GLOBAL: usize = 32;        // body 缓冲全局许可
-pub const BODY_PEER_MAX: u32 = 4;              // 单来源 body 许可
-pub const UPLOADERS_CAP: usize = 10_000;       // 上传者映射容量(触顶按插入序淘汰)
-pub const PEER_BINDINGS_CAP: usize = 512;      // TOFU 绑定表容量
-pub const PROBE_TABLE_CAP: usize = 256;        // 探测回复节流表容量
-pub const LOG_RATE_CAP: usize = 1024;          // 审计日志准入表容量
-pub const WARN_LOG_RESERVE: usize = 200;       // 日志环 warn 预留区
+pub const WS_PERMITS: usize = 64; // WS 连接数上限
+pub const UPLOAD_PERMITS: usize = 16; // 上传并发(每在途上传 2 个 fd)
+pub const DOWNLOAD_PERMITS: usize = 32; // 下载并发(每条固定 CHUNK_HINT 缓冲)
+pub const FILES_PERMITS: usize = 2; // 目录列表遍历并发(spawn_blocking)
+pub const UPLOAD_META_PERMITS: usize = 8; // 断点查询/取消并发
+/// 聊天读取并发闸(遍1缓办收口): 历史 200 万字符级, 一次 GET 构造数 MB JSON,
+/// 不限制时局域网并发拉到 GB 级(panic=abort 直接终止进程)。值沿用原实现
+/// 借用的 BODY_GATE_GLOBAL —— 独立命名后各域闸值不再跨域借用。
+pub const CHAT_READ_PERMITS: usize = 32;
+/// 聊天写入并发闸: 值沿用原实现借用的 UPLOAD_META_PERMITS。
+pub const CHAT_WRITE_PERMITS: usize = 8;
+pub const CONN_GLOBAL_MAX: usize = 128; // 全局连接数上限
+pub const BODY_GATE_GLOBAL: usize = 32; // body 缓冲全局许可
+pub const BODY_PEER_MAX: u32 = 4; // 单来源 body 许可
+pub const UPLOADERS_CAP: usize = 10_000; // 上传者映射容量(触顶按插入序淘汰)
+pub const PEER_BINDINGS_CAP: usize = 512; // TOFU 绑定表容量
+pub const PROBE_TABLE_CAP: usize = 256; // 探测回复节流表容量
+pub const LOG_RATE_CAP: usize = 1024; // 审计日志准入表容量
+pub const WARN_LOG_RESERVE: usize = 200; // 日志环 warn 预留区

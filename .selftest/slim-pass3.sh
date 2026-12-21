@@ -41,25 +41,4 @@ hdiutil detach "$MNT" >/dev/null 2>&1 || hdiutil detach "$MNT" -force >/dev/null
 bash scripts/verify-dmg.sh "$DMG"
 
 echo "== [Pass3c] 产物启动冒烟（功能不受影响）=="
-# 杀掉全部旧实例(debug/release 应用 + vite): 旧实例进程存活会让新实例被
-# single-instance 守卫直接退出(服务起不来), `open` 也只是唤起旧实例
-pkill -f "CC-Flash.app/Contents/MacOS/CC-Flash" 2>/dev/null || true
-pkill -f "CC Flash.app/Contents/MacOS/CC Flash" 2>/dev/null || true
-pkill -f "CC Flash.app/Contents/MacOS/CC-Flash" 2>/dev/null || true
-pkill -f "target/debug/CC-Flash" 2>/dev/null || true
-pkill -f "target/release/CC-Flash" 2>/dev/null || true
-for p in $(lsof -ti :5173 2>/dev/null); do kill "$p" 2>/dev/null || true; done
-sleep 2
-open "$APP"
-# release .app 冷启动(LaunchServices 重启 + 自启扫描)可达 10s+: 轮询而非定长 sleep
-ok=0
-for i in $(seq 1 15); do
-  if curl -s --noproxy '*' -m 3 http://127.0.0.1:1688/api/info 2>/dev/null | grep -q '"running":true'; then ok=1; break; fi
-  sleep 2
-done
-if [ "$ok" = "1" ]; then
-  echo "✔ release .app 启动且服务在跑"
-else
-  echo "✘ release .app 30s 内服务未就绪"
-  exit 1
-fi
+bash "$ROOT/.selftest/smoke.sh" "$APP"

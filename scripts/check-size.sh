@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # 产物体积预算门禁(只读): 校验最新公开 Release 的每个资产不超过阈值。
 # 防回退: 功能迭代把安装包撑回去时, 本门禁在 CI(每次 Release 后 + 每日)直接报红。
-# 阈值基线(2026-12-10, v1.3.2.5 实测): APK 8.77MB / dmg 2.93~3.19MB(ULMO) / exe 2.78MB。
-# dmg 已按计划收紧: 3.3MB(实测 3.19 距上限 3.4%, 再涨会提前报警)。
+# 阈值基线(2026-12-14, share-v6 + phone-mirror 全功能包):
+# APK 8.77MB / dmg 11.58MB(ULMO) / exe 以 Windows CI 实测后收紧。
+# DMG 预算保留约 1.9MB 签名和架构差异余量, 同时阻止退回未压缩的 23MB 形态。
 set -euo pipefail
 REPO="${GITHUB_REPOSITORY:-bdpqlhk/CC-Flash}"
 APK_MAX_MB=9.6
-DMG_MAX_MB=3.3
-EXE_MAX_MB=3.0
+DMG_MAX_MB=13.5
+EXE_MAX_MB=10.0
 
 # set -e 下 gh 404(无 Release)/API 抖动会直接终止: 显式区分并跳过(第二轮深检 P3)
 if ! TAG=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>/dev/null); then

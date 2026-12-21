@@ -19,7 +19,7 @@ CI 的 `prepare` job 会校验 tag 与上述版本；四段 tag 前三位必须�
 bash scripts/release.sh 1.3.2 "本次变更摘要"
 ```
 
-脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），顺带部署官网，触发 `.github/workflows/release.yml`。网络异常时可使用项目兜底：
+脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），顺带部署官网，触发 `.github/workflows/release.yml`；发版后后台监控 CI（只监控不发布——发布唯一入口是 workflow 的 publish 作业）。注意：`README.md`、`docs/README.md`、`docs/site/官网页面.html` 三个文件必须先处理完未暂存修改，否则脚本拒绝执行（回滚机制会按整文件还原）。网络异常时可使用项目兜底：
 
 ```bash
 bash scripts/api-push.sh <标签名>

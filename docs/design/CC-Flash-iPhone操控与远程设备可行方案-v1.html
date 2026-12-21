@@ -1,0 +1,190 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · iPhone 操控与远程设备可行方案（不增包体积 · 支持安卓/iOS/鸿蒙）</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f5f6f8;color:#1f2430;line-height:1.75}
+.layout{display:flex;max-width:1280px;margin:0 auto;gap:0;align-items:flex-start}
+nav.toc{position:sticky;top:0;width:230px;flex:0 0 230px;background:#eef0f3;min-height:100vh;padding:28px 18px;box-sizing:border-box}
+nav.toc h2{font-size:15px;margin:0 0 12px;color:#5a6474}
+nav.toc a{display:block;font-size:13px;color:#3a4553;text-decoration:none;padding:5px 8px;border-radius:6px;margin-bottom:2px}
+nav.toc a:hover{background:#e2e6ec}
+nav.toc a.sec{font-weight:700;color:#1f2430;margin-top:10px}
+main{flex:1;min-width:0;padding:34px 34px 60px;max-width:1280px;box-sizing:border-box}
+h1{font-size:26px;margin:6px 0 4px}
+h2{font-size:21px;border-bottom:2px solid #d7dce3;padding-bottom:8px;margin-top:44px}
+h3{font-size:16px;margin:26px 0 10px}
+.meta{color:#5a6474;font-size:13px;margin:10px 0 18px}
+.doc-status{border-left:4px solid #4f8af7;padding:10px 14px;background:#fff;border-radius:6px;font-size:13px;margin:14px 0 20px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:#fff}
+td,th{border:1px solid #dfe3ea;padding:8px 11px;text-align:left;vertical-align:top}
+th{background:#eef1f6}
+code{background:#eef1f6;padding:1px 5px;border-radius:4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+pre{background:#1e2430;color:#d8e0ee;padding:16px 18px;border-radius:10px;overflow:auto;font-size:12.5px;line-height:1.6}
+.callout{border-left:4px solid #f2b441;background:#fff7e6;padding:10px 14px;border-radius:6px;margin:14px 0;font-size:13.5px}
+.callout.blue{border-left-color:#4f8af7;background:#f0f5ff}
+.callout.gray{border-left-color:#8a94a6;background:#f2f3f5}
+.tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:700;margin-right:6px}
+.tag.ok{background:#0f9d6a;color:#fff}
+.tag.part{background:#e8a23c;color:#fff}
+.tag.no{background:#8a94a6;color:#fff}
+.tag.plan{background:#4f8af7;color:#fff}
+.layer{border:1px solid #dfe3ea;border-radius:8px;background:#fff;padding:12px 16px;margin:10px 0}
+.layer b.h{color:#3a4553}
+.arrow{color:#4f8af7;font-weight:700}
+.small{color:#5a6474;font-size:12.5px}
+@media (max-width:1080px){nav.toc{display:none}.layout{display:block}nav.toc{position:static;width:auto;min-height:0}}
+</style></head><body>
+<div class="layout">
+<nav class="toc">
+<h2>目录</h2>
+<a href="#s1" class="sec">一、背景与目标</a>
+<a href="#s2">二、现状能力盘点</a>
+<a href="#s3" class="sec">三、总体架构</a>
+<a href="#s4" class="sec">四、iPhone 操控方案（核心新增）</a>
+<a href="#s4-1">4.1 技术选型：WDA 路线</a>
+<a href="#s4-2">4.2 协议链路与时序</a>
+<a href="#s4-3">4.3 有线 / 无线 / 跨网</a>
+<a href="#s4-4">4.4 签名与安装前提</a>
+<a href="#s5" class="sec">五、安卓与鸿蒙（现状与远程延伸）</a>
+<a href="#s6" class="sec">六、远程设备整合（relay 代理注入）</a>
+<a href="#s7" class="sec">七、投屏录屏（已实现）</a>
+<a href="#s8" class="sec">八、体积约束核算</a>
+<a href="#s9" class="sec">九、分期与工作量</a>
+<a href="#s10" class="sec">十、风险与对策</a>
+<a href="#s11" class="sec">十一、真机验证清单</a>
+</nav>
+<main>
+<h1>iPhone 操控与远程设备可行方案</h1>
+<div class="meta">CC Flash · 不依赖 Arcflow Connect · 不增加产物包体积 · 支持安卓 / iOS / 鸿蒙 · 2026-12-17</div>
+<div class="doc-status">
+<b>文档状态</b>：可行方案（待评审选定后动工）。目标：在不增加产物包体积的前提下，实现 iPhone（有线+无线）与安卓/鸿蒙的<b>投屏 + 电脑操控</b>，并并入<b>远程设备</b>（跨网经 relay）链路。参考实现：go-ios（danielpaulus/go-ios，lockdown/usbmux/Instruments 的 Go 开源实现）、WebDriverAgent（Meta/appium，MIT）、scrcpy（Genymobile，Apache-2.0）、pymobiledevice3（dictuteam，MIT）。
+</div>
+
+<h2 id="s1">一、背景与目标</h2>
+<p>CC Flash 已实现三平台的<b>投屏</b>（安卓 USB scrcpy、鸿蒙 hdc、iPhone USB AVFoundation 采集 + AirPlay 无线接收）与<b>安卓/鸿蒙操控</b>（零外部依赖，真机验证过）。唯一缺口：<b>iPhone 的操控</b>——Apple 无公开输入注入 API，现行版本依赖可选的 Arcflow Connect 组件。</p>
+<p>本方案目标：<b>移除 Arcflow Connect 依赖</b>，以不增加产物包体积的方式补齐 iPhone 操控；并将三平台操控统一并入远程设备（跨网）链路；投屏录屏维持已实现能力。</p>
+<div class="callout gray"><b>能力基线（本方案不动部分）</b>：安卓操控 = 内嵌 scrcpy 注入（USB/无线 ✓）；鸿蒙操控 = 内嵌 hdc uitest uiInput（USB/无线 ✓，真机验证）；录屏 = 前端 MediaRecorder（三平台 ✓）；iPhone USB 投屏 = AVFoundation 采集 ✓；iPhone 无线投屏 = AirPlay 接收 ✓。</div>
+
+<h2 id="s2">二、现状能力盘点</h2>
+<table>
+<tr><th>能力</th><th>安卓</th><th>iOS</th><th>鸿蒙</th><th>外部依赖</th></tr>
+<tr><td>USB 投屏</td><td><span class="tag ok">已实现</span></td><td><span class="tag ok">已实现</span></td><td><span class="tag ok">已实现</span></td><td>无</td></tr>
+<tr><td>无线投屏</td><td><span class="tag ok">已实现</span></td><td><span class="tag ok">已实现</span>（AirPlay 接收）</td><td><span class="tag ok">已实现</span>（hdc 无线）</td><td>无</td></tr>
+<tr><td>电脑操控</td><td><span class="tag ok">已实现</span>（scrcpy 注入）</td><td><span class="tag no">缺口</span></td><td><span class="tag ok">已实现</span>（uitest uiInput）</td><td>仅 iOS 缺</td></tr>
+<tr><td>投屏录屏</td><td><span class="tag ok">已实现</span></td><td><span class="tag ok">已实现</span></td><td><span class="tag ok">已实现</span></td><td>无</td></tr>
+</table>
+<p class="small">结论：操控缺口 = iPhone；本方案核心即 iPhone 操控的自研选型与落地设计，安卓/鸿蒙仅做远程链路的延伸整合。</p>
+
+<h2 id="s3">三、总体架构</h2>
+<p>不新增常驻组件、不嵌入大体积二进制；全部增量为<b>协议客户端代码</b>（KB 级），复用现有 InputHandle 事件模型、WebRTC 视频管线与 relay 远程链路。</p>
+<pre>
+┌────────────────────────── 远程设备（跨网，经 relay）──────────────────────────┐
+│  远程电脑(观看+操控) ──relay──▶ 宿主 Mac(CC Flash) ──┬─▶ 安卓手机  (USB/Wi-Fi, scrcpy)   │
+│                                       │─▶ 鸿蒙手机   (USB/Wi-Fi, uitest uiInput)     │
+│                                       │─▶ iPhone    (USB: WDA/usbmux · Wi-Fi: WDA HTTP)│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────── 本机（同一局域网）─────────────────────────────────┐
+│  本机电脑(观看+操控) ────────────────▶ 同上三条注入链（不经 relay）           │
+│  iPhone 无线投屏 = AirPlay 接收（画面）+ WDA 输入（操控）双通道               │
+└──────────────────────────────────────────────────────────────────────────────┘
+</pre>
+<p><b>分层职责</b>：画面通道（投屏）与输入通道（操控）解耦——画面沿用已实现的采集/解码管线，输入按平台分派到三条注入链；远程场景下输入事件经 relay 回传到宿主，再由宿主注入手机。</p>
+
+<h2 id="s4">四、iPhone 操控方案（核心新增）</h2>
+<h3 id="s4-1">4.1 技术选型：WDA 路线（对比结论）</h3>
+<table>
+<tr><th>路线</th><th>原理</th><th>有线</th><th>无线</th><th>手机端前提</th><th>CC Flash 增量</th><th>工作量</th><th>主要风险</th></tr>
+<tr><td><b>A. WDA 帮手 app</b>（业界标准，MIT 开源：Meta/appium.WebDriverAgent）</td><td>手机上装 WebDriverAgent 帮手应用，CC Flash 经 USB/Wi-Fi 调它的点击/滑动/键盘接口</td><td>✓</td><td>✓（同 Wi-Fi 直连）</td><td>手机装一次 WDA（Apple ID 签名；免费证书 7 天续签一次，付费证书 1 年）</td><td>≈300KB 协议客户端</td><td>1–2 周</td><td>签名证书过期需续签</td></tr>
+<tr><td><b>B. BLE HID</b>（Mac 伪装蓝牙键鼠）</td><td>Mac 伪装蓝牙鼠标/键盘，iPhone“辅助功能→指针设备”即收</td><td>✗（蓝牙本身无线）</td><td>✓</td><td>手机开辅助功能开关即可，零安装</td><td>IOBluetooth L2CAP 自实现 HID</td><td>3–4 周</td><td>手势受限（捏合 ✗）；蓝牙栈较深</td></tr>
+<tr><td><b>C. DDI + Instruments HID</b>（Xcode 同款私有协议，go-ios / pymobiledevice3 同路线）</td><td>lockdown 挂载开发者磁盘镜像 → Instruments 服务注入事件</td><td>✓</td><td>✓（配对后 lockdown 走 Wi-Fi 隧道）</td><td>手机开“开发者模式”</td><td>DDI 按需从 Apple 拉（不入包）</td><td>4–8 周</td><td>iOS 17+ 个性化 DDI 最难；每代 iOS 跟随</td></tr>
+</table>
+<div class="callout"><b>选型结论</b>：<b>主线选 A（WDA）</b>——唯一能同时满足“有线+无线操控”且 1–2 周可交付的路线；手机端装一次 WDA 后长期使用。<b>B（BLE HID）作为“零安装”补充</b>在后续版本评估。<b>C（DDI/Instruments）为研究储备</b>：go-ios 与 pymobiledevice3 已验证协议可行性，若未来需要“免手机安装的深度操控”再立项移植。<br>
+现状说明：现有 Arcflow 组件本质即路线 C 的商业成品；自研 = 重走该路，不符合当前周期与体积/复杂度约束。</div>
+
+<h3 id="s4-2">4.2 协议链路与时序（WDA）</h3>
+<pre>
+【USB 有线】
+CC Flash(Rust) ──usbmuxd 隧道──▶ iPhone 8100 (WDA HTTP Server)
+   会话启动: 检测 WDA(usbmux 设备列表+WDA 状态探测) → 未装则引导(见 4.4)
+   操控事件: InputHandle(Touch/Scroll/Key/Text) → WDA 触摸合成/按键/文字接口
+
+【无线(同 Wi-Fi)】
+CC Flash(Rust) ──HTTP──▶ iPhone WDA (Wi-Fi IP:8100)，链路与 USB 相同
+
+【AirPlay 无线投屏（画面）+ WDA（输入）双通道】
+画面: AirPlay 接收(已实现) ──▶ 解码渲染
+输入: WDA HTTP(同 Wi-Fi) ──▶ 点击/滑动/键盘
+</pre>
+<p><b>WDA 会话时序</b>：状态探测（GET /status）→ 会话创建（POST /session）→ 触摸（wda tap/swipe/drag）→ 键盘（HID key 事件序列）→ 文字（sendKeys to active element）→ 停止（DELETE /session）。触摸坐标按屏幕比例归一（与现有 scrcpy 触摸模型一致）。</p>
+
+<h3 id="s4-3">4.3 有线 / 无线 / 跨网</h3>
+<table>
+<tr><th>场景</th><th>画面通道</th><th>输入通道</th><th>说明</th></tr>
+<tr><td>USB 有线</td><td>AVFoundation 采集（已实现）</td><td>usbmuxd 隧道 → WDA 8100</td><td>usbmux 隧道复用现有 libimobiledevice/usbmux 依赖</td></tr>
+<tr><td>无线（同 Wi-Fi）</td><td>scrcpy 无线 / AirPlay（已实现）</td><td>WDA HTTP 直连手机 Wi-Fi IP</td><td>手机与 Mac 同局域网</td></tr>
+<tr><td>远程设备（跨网）</td><td>投屏帧经 WebRTC+relay 到远程电脑</td><td>远程操控事件经 relay 回宿主 → 宿主注入手机</td><td>宿主作为注入代理；延迟=relay 链路往返</td></tr>
+</table>
+
+<h3 id="s4-4">4.4 签名与安装前提（用户决策点）</h3>
+<div class="callout blue"><b>WDA 安装前提</b>：iPhone 需安装一次 WebDriverAgent 应用（Apple 免费账号可用 Xcode/爱思/侧载工具签名，<b>证书 7 天过期需重签</b>；Apple 开发者账号 ¥688/年 可 1 年免续签）。CC Flash 提供<b>签名与安装引导文档</b>；安装后 CC Flash 自动检测并接管操控。该前提为 Apple 生态约束（无公开输入注入 API），WDA 路线已是摩擦最小的开源方案。</div>
+
+<h2 id="s5">五、安卓与鸿蒙（现状与远程延伸）</h2>
+<p>两平台操控<b>已实现且零外部依赖</b>（安卓 = 内嵌 scrcpy 注入；鸿蒙 = 内嵌 hdc uitest uiInput，真机验证）。本方案仅做两件事：</p>
+<ul>
+<li><b>远程延伸</b>：操控事件经 relay 回宿主再注入手机（见六）；USB/Wireless 传输差异对操控协议透明。</li>
+<li><b>鸿蒙 USB 会话目录规范化</b>：hosscrcpy 内部 hdc 命令对路径空格敏感（已定位的推送失败根因），会话目录迁移到系统临时目录（无空格），已修复。</li>
+</ul>
+
+<h2 id="s6">六、远程设备整合（relay 代理注入）</h2>
+<p>远程电脑操控手机 = <b>宿主代理注入</b>：手机始终连宿主 Mac（USB/Wi-Fi），操控事件链为：</p>
+<pre>
+远程电脑(观看+操控) ──WebRTC+relay──▶ 宿主 Mac(CC Flash)
+   画面: 手机采集帧 ──WebRTC──▶ 远程电脑（复用 share v6 视频管线）
+   输入: 远程键鼠 ──relay──▶ 宿主 ──分派──▶ 安卓 scrcpy / 鸿蒙 uitest / iPhone WDA
+</pre>
+<p>复用现有 relay 的 host-replaced/epoch/限流与 WebRTC 视频管线，<b>不新增网络组件</b>；远程操控延迟 = relay 链路往返（与桌面共享同量级）。</p>
+
+<h2 id="s7">七、投屏录屏（已实现）</h2>
+<p>投屏会话工具行的“录制”按钮（前端 MediaRecorder）覆盖三平台投屏画面，输出 webm；与“仅观看/可直接操控”状态联动。本方案不改动录屏。</p>
+
+<h2 id="s8">八、体积约束核算</h2>
+<table>
+<tr><th>增量项</th><th>形态</th><th>体积</th></tr>
+<tr><td>WDA 协议客户端（Rust HTTP + usbmux 隧道）</td><td>纯代码</td><td>≈100–300 KB</td></tr>
+<tr><td>远程操控事件 relay 透传</td><td>复用现有 relay 消息类型（新增 2 个事件枚举）</td><td>≈10 KB</td></tr>
+<tr><td>WDA app 本体</td><td><b>在手机端</b>（用户经签名工具安装），不进 CC Flash 包</td><td>0</td></tr>
+<tr><td>合计</td><td colspan="2"><b>≈0.1–0.3 MB（产物包体积约束满足）</b></td></tr>
+</table>
+
+<h2 id="s9">九、分期与工作量</h2>
+<table>
+<tr><th>期</th><th>交付</th><th>工作量</th></tr>
+<tr><td>P1</td><td>iPhone WDA 操控（USB 有线）：WDA 状态探测/安装引导文档/触摸+键盘注入</td><td>1 周</td></tr>
+<tr><td>P2</td><td>iPhone WDA 无线（Wi-Fi IP 直连）+ 画质/录制与 WDA 会话联动</td><td>0.5 周</td></tr>
+<tr><td>P3</td><td>远程设备整合：操控事件经 relay 透传（宿主代理注入）</td><td>1 周</td></tr>
+<tr><td>P4</td><td>鸿蒙/安卓远程操控链路联调 + 真机矩阵回归（安卓/iPhone/鸿蒙 × USB/无线 × 本机/远程）</td><td>0.5–1 周</td></tr>
+</table>
+<p class="small">合计 ≈ 3–3.5 周；每期独立可验，P1/P2 不依赖 P3。</p>
+
+<h2 id="s10">十、风险与对策</h2>
+<table>
+<tr><th>风险</th><th>对策</th></tr>
+<tr><td>WDA 签名证书 7 天过期（免费账号）</td><td>文档引导付费账号（1 年）；或企业/自签分发（用户决策）</td></tr>
+<tr><td>iOS 大版本更新致 WDA/XCUITest 行为变化</td><td>WDA 与 appium 生态活跃跟随；CC Flash 侧仅协议调用，适配成本低</td></tr>
+<tr><td>远程操控延迟（relay 往返）</td><td>输入事件 batching + 画面帧率自适应（复用现有 quality 自适应）</td></tr>
+<tr><td>双实例并存（正式+debug）抢 USB 设备</td><td>手机镜像会话为独占资源：scrcpy/AVFoundation 采集互斥由 OS 保证；文档明示“同一手机同时只连一个实例”</td></tr>
+<tr><td>AirPlay 无线操控不可行（协议无输入回传）</td><td>由 WDA 输入通道补齐（双通道组合），方案内已覆盖</td></tr>
+</table>
+
+<h2 id="s11">十一、真机验证清单（P1 交付验收）</h2>
+<ul>
+<li>USB：Xiaomi/Pura 90/WDA-iPhone 三台同插，投屏+操控互不干扰</li>
+<li>WDA-iPhone：点击/滑动/键盘/文字四类事件注入命中率 ≥ 顺滑可用</li>
+<li>无线：拔线后 Wi-Fi 投屏与操控不中断（WDA 同网）</li>
+<li>远程：跨网 relay 下操控延迟可接受（ subjective 流畅度确认）</li>
+<li>录屏：投屏+操控同时录制，产物可回放</li>
+<li>回归：现有安卓/鸿蒙/iPhone 投屏与录屏能力无退化（现有真机矩阵重跑）</li>
+</ul>
+
+<div class="meta">CC Flash · iPhone 操控与远程设备可行方案 · 2026-12-17 · 参考实现：go-ios / WebDriverAgent / scrcpy / pymobiledevice3（MIT/Apache 开源生态）</div>
+</main>
+</div>
+</body></html>

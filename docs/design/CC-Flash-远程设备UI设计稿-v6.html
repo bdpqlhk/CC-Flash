@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 远程设备 UI 设计稿 v6</title>
+<link rel="stylesheet" href="v6-doc.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="#top"><span class="orb">CC</span><span>Flash · V6 UI 设计稿</span></a>
+  <nav aria-label="页面导航">
+    <a class="primary" href="#direction">方向</a>
+    <a href="#screens">页面</a>
+    <a href="#relay-state">中继状态</a>
+    <a href="#identity">设备身份</a>
+    <a href="#responsive">响应式</a>
+    <a href="#tokens">设计令牌</a>
+    <a href="CC-Flash-远程设备需求设计方案-v6.html">需求方案</a>
+    <a href="CC-Flash-远程设备技术实现方案-v6.html">技术方案</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="kicker">CC Flash Remote Workspace / UI Specification V6</div>
+    <h1>沿用 UU 远程的清楚入口，把新增的中继状态藏在需要时才展开的地方。</h1>
+    <p class="lead">V6.4 采用 AirHand 式单入口：首页显示本机固定连接码，右侧只需输入对方连接码。连接后直接控制，不再选择只读、创建邀请、扫码或等待宿主批准。</p>
+    <div class="callout ok"><strong>实现口径：</strong>连接码连接成功后，远程桌面在 CC Flash 内部原生 WebView 窗口打开，不调用系统浏览器。设备与诊断页面统一提供返回按钮；旧的邀请、二维码、审批和运行控制条页面已删除。</div>
+    <figure class="hero-media">
+      <img src="../assets/screenshots/v6/remote-preview-desktop.png" alt="CC Flash V6 远程设备工作台浏览器截图">
+      <figcaption>桌面工作台预览：主入口保持单页、白底和品牌蓝；中继位于状态与网络详情，不抢占主按钮。</figcaption>
+    </figure>
+  </section>
+
+  <section class="section" id="direction">
+    <div class="kicker">01 / 设计方向</div>
+    <h2>“像 UU 一样简单”不等于隐藏所有系统状态。</h2>
+    <div class="ui-principles">
+      <article class="ui-principle"><b>一个主任务</b><small>首页只回答“这台电脑是否在共享”和“下一步做什么”。</small></article>
+      <article class="ui-principle"><b>连接码直达</b><small>输入 6 位码即可控制，不再经过邀请和审批页面。</small></article>
+      <article class="ui-principle"><b>状态可解释</b><small>“已配置”“连接中”“已连接”“重连中”是不同状态，不能混用。</small></article>
+      <article class="ui-principle"><b>窗口内远控</b><small>远程桌面固定在应用内部窗口，不跳到系统浏览器。</small></article>
+    </div>
+    <div class="grid-3" style="margin-top:12px">
+      <article class="card"><b>主色</b><p>品牌蓝用于“连接控制”和主要动作；绿色表示服务与设备目录在线；黄色只表示连接中或中继重连。</p></article>
+      <article class="card"><b>布局</b><p>桌面保持本机、设备和连接码输入两列；手机按本机信息、设备列表、连接输入顺序纵向排列。</p></article>
+      <article class="card"><b>文案</b><p>使用“本机连接码”“输入连接码”“连接控制”“断开当前控制”；诊断内部才使用 WebSocket、TURN 等术语。</p></article>
+    </div>
+  </section>
+
+  <section class="section" id="screens">
+    <div class="kicker">02 / 核心页面</div>
+    <h2>三个当前页面，一条最短路径。</h2>
+    <div class="screen-grid">
+      <article class="screen-card">
+        <header><b>1 · 远程设备首页</b><span class="status done">直接连接</span></header>
+        <div class="app-frame">
+          <div class="app-top"><div><b>远程设备</b><small>服务在线 · 局域网与公网中继可用</small></div><span class="status done">服务在线</span></div>
+          <div class="app-body">
+            <div class="app-panel">
+              <h4>这台电脑</h4>
+              <p>本机连接码 <b>482193</b></p>
+              <p>等待其他设备通过连接码控制</p>
+            </div>
+            <div class="app-panel">
+              <h4>连接另一台设备</h4>
+              <p>输入 6 位连接码</p>
+              <div class="app-actions"><span class="app-button primary">连接控制</span></div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <article class="screen-card">
+        <header><b>2 · 我的设备</b><span class="status done">一键控制</span></header>
+        <div class="app-frame">
+          <div class="app-top"><div><b>设备与网络</b><small>连接码直接控制，设备自动保存</small></div><span class="app-button">返回</span></div>
+          <div class="app-body">
+            <div class="app-panel"><h4>MacBook Pro</h4><p>连接码 183204 · 直接控制</p><div class="app-actions"><span class="app-button primary">连接</span><span class="app-button">移除</span></div></div>
+            <div class="app-panel"><h4>办公室 Windows</h4><p>连接码 905771 · 直接控制</p><div class="app-actions"><span class="app-button primary">连接</span><span class="app-button">移除</span></div></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="screen-card">
+        <header><b>3 · 诊断与设置</b><span class="status done">返回可停留</span></header>
+        <div class="app-frame">
+          <div class="app-top"><div><b>诊断与设置</b><small>连接状态、设备身份与中继</small></div><span class="app-button">返回</span></div>
+          <div class="app-body">
+            <div class="app-panel"><h4>连接诊断</h4><p>设备目录在线 · 可使用连接码直接建立控制</p></div>
+            <div class="app-panel"><h4>设备身份</h4><p>系统安全存储已启用 · 2 台已连接设备</p><p>连接码等同钥匙，只告诉信任的人。</p></div>
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="screen-grid" style="margin-top:16px">
+      <article class="screen-card">
+        <header><b>真实 Vue 组件 · 桌面直连首页</b><span class="status done">1440px</span></header>
+        <img class="evidence-image" src="../assets/screenshots/v6/remote-preview-desktop.png" alt="桌面端连接码直接控制首页">
+      </article>
+      <article class="screen-card">
+        <header><b>真实 Vue 组件 · 手机直连首页</b><span class="status done">390px</span></header>
+        <img class="evidence-image" src="../assets/screenshots/v6/remote-preview-mobile.png" alt="390 像素宽的手机连接码直接控制首页">
+      </article>
+      <article class="screen-card">
+        <header><b>真实 Vue 组件 · 诊断页与返回</b><span class="status done">390px</span></header>
+        <img class="evidence-image" src="../assets/screenshots/v6/remote-diagnostics-mobile.png" alt="手机诊断页中的连接诊断、设备身份和返回按钮">
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="relay-state">
+    <div class="kicker">03 / 中继状态设计</div>
+    <h2>四个状态，四种不同动作。</h2>
+    <table>
+      <thead><tr><th>状态</th><th>界面标签</th><th>说明</th><th>用户动作</th></tr></thead>
+      <tbody>
+        <tr><td><b>未配置</b></td><td><span class="status next">未配置</span></td><td>没有 relay 环境变量；只要本机网络可用，局域网入口仍正常。</td><td>管理员按部署文档配置；普通用户无需在会话中反复重试。</td></tr>
+        <tr><td><b>已配置待命</b></td><td><span class="status next">待命</span></td><td>配置存在，但创建共享前不会有活动房间。</td><td>点击“共享桌面”后自动连接。</td></tr>
+        <tr><td><b>连接中 / 重连中</b></td><td><span class="status next">待命</span></td><td>桥正在连接公网；链接仍保留，不能假称已经工作。</td><td>保持应用在线，等待状态变为已连接或打开诊断。</td></tr>
+        <tr><td><b>已连接</b></td><td><span class="status done">已连接</span></td><td>设备目录在线，连接码可解析到已签名设备。</td><td>在另一台 CC Flash 输入连接码直接控制。</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warning"><strong>文案硬约束：</strong>“配置了中继”必须写成“待命”或“已配置”，只有 WebSocket 真正建立后才显示“已连接”。诊断页的绿色圆点与绿色贴纸必须和这一语义一致。</div>
+  </section>
+
+  <section class="section" id="identity">
+    <div class="kicker">04 / 设备身份与配对</div>
+    <h2>固定码用于找到设备，签名负责证明身份，宿主批准负责建立信任。</h2>
+    <div class="grid-3">
+      <article class="card"><b>设备身份</b><p>诊断页显示系统安全存储状态、设备 ID、定位码和可信设备数量。私钥不出现在 UI、复制诊断或普通配置文件中。</p></article>
+      <article class="card"><b>固定码连接</b><p>对端输入 6 位定位码后，relay 返回已签名设备描述；宿主按需生成 5 分钟邀请，对端再发送签名 claim。定位码只负责找到设备。</p></article>
+      <article class="card"><b>明确批准</b><p>验证成功只进入待批准区。宿主看到设备名、平台和定位码后，选择可信观看、可信控制或取消。</p></article>
+    </div>
+    <div class="callout ok"><strong>双向完成：</strong>宿主批准后生成签名回执；对端短期轮询状态，验证回执并把宿主写入自己的可信设备库。界面最终只显示“配对已完成”，不再停留在无限等待。</div>
+    <div class="callout warning"><strong>当前边界：</strong>连接码直接授权控制，不再有宿主逐次审批。连接码等同钥匙，应仅告知信任的人，并使用自部署 relay。</div>
+  </section>
+
+  <section class="section" id="responsive">
+    <div class="kicker">05 / 响应式与可访问性</div>
+    <h2>手机上保留主任务，不复制桌面全部信息。</h2>
+    <div class="grid-3">
+      <article class="card"><b>桌面 ≥ 1024px</b><p>工作台双列：本机与最近设备并排；邀请页双列，有待批准请求时审批卡移动到阅读顺序前。</p></article>
+      <article class="card"><b>平板 / 小桌面</b><p>保持单列卡片，按钮可换行；网络状态仍在同一分组，不使用横向滚动。</p></article>
+      <article class="card"><b>手机 ≤ 620px</b><p>顶部标题、状态贴纸和主按钮不重叠；核心按钮至少 44px；设备请求、链接和安全码按阅读顺序排列。</p></article>
+    </div>
+    <ul class="clean">
+      <li>所有图标按钮带 <code>aria-label</code>；状态变化使用 <code>role="status"</code> 或可读标签。</li>
+      <li>键盘焦点可见；观看画面启用控制后获得焦点，但不会自动触发操作。</li>
+      <li>提示文字不遮住视频、链接或关键按钮；长 URL 可换行或截断并提供复制动作。</li>
+      <li>颜色不是唯一信号；绿色、黄色同时配合文字“已连接”“重连中”“待批准”。</li>
+      <li>减少动态效果时不影响状态理解；当前页面没有依赖持续动画完成任务的交互。</li>
+    </ul>
+  </section>
+
+  <section class="section" id="tokens">
+    <div class="kicker">06 / 设计令牌</div>
+    <h2>沿用 V5 白底、品牌蓝和轻量状态色。</h2>
+    <div class="metric-grid">
+      <div class="metric"><b>#111213</b><span>正文 / Ink</span></div>
+      <div class="metric"><b>#626873</b><span>次要文字 / Muted</span></div>
+      <div class="metric"><b>#2563EB</b><span>主操作 / Blue</span></div>
+      <div class="metric"><b>#10B76A</b><span>有效连接 / Mint</span></div>
+      <div class="metric"><b>#F6B900</b><span>等待与重连 / Amber</span></div>
+      <div class="metric"><b>#FF5F57</b><span>结束与风险 / Coral</span></div>
+      <div class="metric"><b>#F6F8FB</b><span>页面背景 / Ground</span></div>
+      <div class="metric"><b>#E7E9EE</b><span>分隔线 / Line</span></div>
+    </div>
+    <div class="grid-2" style="margin-top:12px">
+      <article class="card">
+        <b>字体与层级</b>
+        <p>系统中文无衬线字体；页面标题 24–28px，面板标题 16–18px，正文 13–15px，辅助信息 11–12px。状态词与按钮动作保持同一词汇表。</p>
+      </article>
+      <article class="card">
+        <b>形状与间距</b>
+        <p>重复卡片使用 8px 左右的圆角，页面区域不嵌套“卡片中的卡片”；主要按钮高度 36–44px，移动触控目标不小于 44px。</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="acceptance">
+    <div class="kicker">07 / UI 验收</div>
+    <h2>每个状态都能被看懂，每个动作都有真实结果。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>必须通过</b>
+        <ul class="clean">
+          <li>首页在 relay 未配置、待命、连接中、已连接时显示正确文案。</li>
+          <li>邀请页有待批准设备时，审批卡位于邀请信息之前。</li>
+          <li>复制链接失败时显示原因，不显示“已复制”。</li>
+          <li>控制结束或本机断开后清理诊断会话状态和恢复凭证。</li>
+          <li>诊断卡绿色状态只在 connected 时出现。</li>
+          <li>桌面与移动视口无重叠、无横向溢出、按钮文字不截断。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>本轮验证方式</b>
+        <ul class="clean">
+          <li>Vite 开发态 <code>?remotePreview=1&amp;scene=...</code> 覆盖邀请、只读、控制、暂停、结束。</li>
+          <li>Playwright 记录浏览器 console、页面错误和关键元素尺寸。</li>
+          <li>桌面宽度 1440px、平板 900px、手机 390px 三档截图。</li>
+          <li>结束、重新创建和诊断切换各执行两遍，确认无竞态与残留。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout"><strong>预览入口：</strong><code>http://127.0.0.1:5173/?remotePreview=1&amp;scene=waiting-approval</code>。预览只在开发构建启用，不进入发布包的用户入口。</div>
+  </section>
+
+  <p class="footer">CC Flash V6.0 · UI 设计稿 · 页面效果以真实 Vue 组件截图和 Playwright 回归为准</p>
+</main>
+</body>
+</html>

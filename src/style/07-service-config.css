@@ -48,7 +48,12 @@
 [data-theme="signal"] .tx-radar-sweep { background: conic-gradient(from 0deg, transparent 0 300deg, rgba(242,180,65,0.25) 338deg, transparent 360deg); }
 [data-theme="signal"] .tx-radar-self { border-radius: 3px; background: transparent; border: 1px solid var(--accent); color: var(--accent); box-shadow: none; }
 [data-theme="signal"] .tx-radar-self svg { stroke: currentColor; }
-[data-theme="signal"] .tx-radar-dot { border-color: #0a0e0b; }
+/* 雷达状态点: 去掉深色描边, 无光晕无闪烁的干净实心点(用户要求高清高亮);
+   :not 保护 unreachable 空心态(空心靠 border-color 承载, 不能被这里覆盖) */
+[data-theme="signal"] .tx-radar-dot:not(.unreachable) {
+    border: 0;
+    animation: none;
+}
 [data-theme="signal"] .tx-dev-legend { border-top-color: var(--card-border); font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .05em; }
 [data-theme="signal"] .tx-device { border-radius: 3px; background: transparent; border: 1px solid transparent; }
 [data-theme="signal"] .tx-device:hover { background: #131a15; border-color: var(--card-border); }
@@ -72,7 +77,7 @@
 [data-theme="signal"] .tx-files-tools { border-bottom-color: var(--card-border); background: rgba(16,21,17,0.6); }
 /* 纸面亮色下工具条也要变浅: 深底 + --text2 深字会让「最新/名称/大小」几乎不可读 */
 [data-mode="light"][data-theme="signal"] .tx-files-tools { background: rgba(232,229,219,0.55); }
-[data-theme="signal"] .tx-sort button { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; font-size: 11px; }
+[data-theme="signal"] .tx-sort button { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; }
 [data-theme="signal"] .tx-sort button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 [data-theme="signal"] .tx-frow { border-radius: 0; border-bottom: 1px solid rgba(242,180,65,0.08); }
 [data-theme="signal"] .tx-frow:hover { background: rgba(242,180,65,0.055); }
@@ -93,7 +98,7 @@
 [data-mode="light"][data-theme="signal"] .switch { background: #e4e1d7; }
 [data-theme="signal"] .mode-row { background: #0b0f0d; border-radius: 3px; }
 [data-mode="light"][data-theme="signal"] .mode-row { background: #e8e5db; }
-[data-theme="signal"] .mode-btn { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; font-size: 11px; }
+[data-theme="signal"] .mode-btn { border-radius: 2px; font-family: "SF Mono","PingFang SC",monospace; }
 [data-theme="signal"] .mode-btn.active { background: var(--accent); color: var(--on-accent); }
 [data-theme="signal"] .theme-sw { border-radius: 3px; }
 [data-theme="signal"] .skin-cur, [data-theme="signal"] .sub-hint { font-family: "SF Mono","PingFang SC",monospace; letter-spacing: .02em; }
@@ -115,13 +120,12 @@
 [data-theme="signal"] .mtab.on { background: rgba(242,180,65,0.10); color: var(--accent-text); }
 [data-theme="signal"] .mtab-dot.unread { border-radius: 2px; }
 [data-theme="signal"] .toast-msg { border-radius: 3px; background: #171d18; color: var(--text); border-color: color-mix(in srgb, var(--accent) 42%, var(--card-border)); }
-[data-theme="signal"] .toast-success { background: rgba(143,224,176,0.14); color: var(--success); }
-[data-theme="signal"] .toast-error { background: rgba(232,111,90,0.16); color: var(--danger); }
+[data-theme="signal"] .toast-success { background: #0f9d6a; color: #ffffff; }
+[data-theme="signal"] .toast-error { background: #d1435b; color: #ffffff; }
 
 /* 窄屏：网格更疏，避免手机上看成噪点 */
 @media (max-width: 980px) {
     [data-theme="signal"] .shell { background-size: 36px 36px, 36px 36px, 100% 100%, 100% 100%; }
-    [data-theme="signal"] .tx-devices-head b { font-size: 11px; }
 }
 
 /* 信号台专属：桌面设备栏里的雷达盘放大到接近栏宽，强化「调台」主视觉 */

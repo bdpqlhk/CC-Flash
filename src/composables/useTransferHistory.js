@@ -73,7 +73,9 @@ export function useTransferHistory({
         let arr;
         try { arr = JSON.parse(d.value); } catch (e) { return; }
         if (Array.isArray(arr) && arr.length && arr.length >= transferHistory.value.length) {
-          transferHistory.value = arr.slice(0, 120);
+          // 形状校验(遍A低): pref 损坏/降级写入的异构条目不再渲染成 undefined 行
+          const clean = arr.filter((h) => h && typeof h === "object" && typeof h.name === "string" && typeof h.at === "number");
+          transferHistory.value = clean.slice(0, 120);
         }
       })
       .catch(() => {});

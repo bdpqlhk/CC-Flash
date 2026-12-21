@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>CC Flash · 远程设备需求设计方案 v6</title>
+<link rel="stylesheet" href="v6-doc.css">
+</head>
+<body>
+<header class="site">
+  <a class="brand" href="#top"><span class="orb">CC</span><span>Flash · V6 需求方案</span></a>
+  <nav aria-label="页面导航">
+    <a class="primary" href="#scope">范围</a>
+    <a href="#journey">流程</a>
+    <a href="#relay">公网中继</a>
+    <a href="#security">安全</a>
+    <a href="#acceptance">验收</a>
+    <a href="CC-Flash-远程设备技术实现方案-v6.html">技术方案</a>
+    <a href="CC-Flash-远程设备UI设计稿-v6.html">UI 设计稿</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="kicker">CC Flash Remote Desktop / V6.0</div>
+    <h1>共享桌面，先做到跨网络也能稳定交接。</h1>
+    <p class="lead">V6 在 V5 已经完成的会话控制、WebRTC 媒体与远程输入之上，增加自部署公网信令中继和 TURN 媒体中转。宿主仍然不需要公网 IP，不开放路由器端口，也不改动现有文件与消息服务。</p>
+    <div class="callout ok"><strong>V6.4 当前代码状态：</strong>首页只保留本机固定连接码和“连接另一台设备”输入框。控制端输入 6 位码后，relay 返回签名设备描述，控制端校验后发送 `control-code` 签名请求；宿主自动创建控制会话，不再人工批准。CC Flash 在内部原生窗口打开远程桌面，不跳系统浏览器。</div>
+    <div class="callout"><strong>产品收敛：</strong>旧的一次性邀请、二维码、只读观看、二次控制批准、邀请页和宿主运行控制条已从当前 UI 删除。首次连接设备自动保存，之后从“我的设备”一键控制。连接码等同控制钥匙，只应告诉信任的人。</div>
+    <figure class="hero-media">
+      <img src="../assets/diagrams/v6/relay-architecture.svg" alt="CC Flash V6 自部署公网中继架构图">
+      <figcaption>公网中继只负责找到会话和转发加密媒体；文件服务、会话状态机与输入授权仍由本机 CC Flash 掌握。</figcaption>
+    </figure>
+  </section>
+
+  <section class="section" id="scope">
+    <div class="kicker">01 / 目标与边界</div>
+    <h2>V6.0 的目标不是重做远控，而是补齐最缺的一段网络能力。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>本版本必须完成</b>
+        <ul class="clean">
+          <li>宿主主动出站连接自部署公网中继，不要求公网 IP 或端口映射。</li>
+          <li>控制端只输入被控端固定 6 位连接码，经自部署 relay 找到并验证目标设备。</li>
+          <li>连接码请求自动接通控制会话，远程桌面在 CC Flash 内部窗口打开。</li>
+          <li>信令失败不降级为明文；媒体优先 P2P，失败时使用短期 TURN 凭证。</li>
+          <li>保留 lease、epoch、锁屏暂停、release-all 与本地停止等不可省略的输入安全边界。</li>
+          <li>部署、健康检查、故障重连、诊断和日志具备可运维性。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>本版本明确不做</b>
+        <ul class="clean">
+          <li>不做 CC Flash 账号体系，不把中继做成多租户 SaaS。</li>
+          <li>不自动安装 VPN，不依赖 Tailnet 才能使用公网中继。</li>
+          <li>不提供浏览器远控入口；远程桌面只在应用内部窗口打开。</li>
+          <li>不提供第三方不受信中继下的连接码控制保证。</li>
+          <li>不把文件、声音、剪贴板、多屏或远程终端塞进同一次 V6.0 交付。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="grid-4" style="margin-top:12px">
+      <div class="metric"><b>1 次</b><span>一次性 ticket 只允许成功 claim 一次</span></div>
+      <div class="metric"><b>5 分钟</b><span>浏览器 resume 窗口，与本地服务一致</span></div>
+      <div class="metric"><b>2 秒</b><span>Relay Bridge 断线基础重连间隔</span></div>
+      <div class="metric"><b>0</b><span>中继业务进程持久化的画面与输入内容</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="pain">
+    <div class="kicker">02 / 用户问题</div>
+    <h2>此前的问题不是按钮不够，而是跨网络后没有可靠入口。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>用户侧</b>
+        <ul class="clean">
+          <li>两台设备不在同一局域网时，链接可能根本打不开。</li>
+          <li>只依赖 Tailnet 时，普通用户需要理解并维护另一套网络产品。</li>
+          <li>创建、批准、重新连接和结束如果分散在多个页面，学习成本高于 UU 远程。</li>
+          <li>用户无法判断失败是服务没启动、链接过期、NAT 失败还是权限不足。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>工程侧</b>
+        <ul class="clean">
+          <li>不能把创建、批准、结束等高权限命令暴露到公网 HTTP。</li>
+          <li>不能为了中继而复制一套 Supervisor 状态，否则两套状态会漂移。</li>
+          <li>不能把屏幕流塞进现有文件聊天 WebSocket，避免权限与背压互相污染。</li>
+          <li>不能引入数据库后才能运行；自部署的第一目标是单机、低维护、可恢复。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="journey">
+    <div class="kicker">03 / 核心流程</div>
+    <h2>用户只看到一条路径；系统内部保持两个边界。</h2>
+    <div class="flow">
+      <div>选择屏幕<br>或窗口</div><div class="arrow">→</div>
+      <div>创建一次性<br>共享链接</div><div class="arrow">→</div>
+      <div>浏览器申请<br>加入会话</div><div class="arrow">→</div>
+      <div>宿主核对设备<br>批准观看</div>
+    </div>
+    <div class="grid-2" style="margin-top:14px">
+      <article class="card">
+        <b>观看路径</b>
+        <p>claim 成功后建立 resume Cookie，中继桥打开本机 <code>/ws/share</code>。媒体优先 P2P；NAT 不允许时，双方使用中继签发的短期 TURN 凭证。观看期间任何控制能力都保持关闭。</p>
+      </article>
+      <article class="card">
+        <b>控制路径</b>
+        <p>观看端显式请求控制，宿主第二次批准。只有 worker、媒体和输入能力都就绪后，输入通道才会启用；暂停、撤销、锁屏、断线和源变化都会先执行 release-all。</p>
+      </article>
+    </div>
+    <div class="timeline">
+      <div class="timeline-row"><time>STEP 01</time><div><b>创建</b><small>选择来源、权限，创建本机会话与一次性房间。</small></div><span class="status done">已落地</span></div>
+      <div class="timeline-row"><time>STEP 02</time><div><b>公网邀请</b><small>配置 relay 时生成 HTTPS 分享入口；否则保留局域网入口。</small></div><span class="status done">已落地</span></div>
+      <div class="timeline-row"><time>STEP 03</time><div><b>Claim 与恢复</b><small>ticket 首次消费；5 分钟内仅凭 resume Cookie 恢复观看。</small></div><span class="status done">已落地</span></div>
+      <div class="timeline-row"><time>STEP 04</time><div><b>批准观看</b><small>宿主核对设备、来源和安全码；默认仅观看。</small></div><span class="status done">V5 已落地</span></div>
+      <div class="timeline-row"><time>STEP 05</time><div><b>请求控制</b><small>第二次批准后签发短期 lease，输入能力独立门控。</small></div><span class="status done">V5 已落地</span></div>
+      <div class="timeline-row"><time>STEP 06</time><div><b>连接码直接控制</b><small>固定连接码、签名设备描述、自动控制请求和内置远控窗口。</small></div><span class="status done">V6.4 已落地</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="relay">
+    <div class="kicker">04 / 自部署中继</div>
+    <h2>一台公网 Linux 主机，一个域名，三件事。</h2>
+    <div class="grid-3">
+      <article class="card">
+        <b>Caddy</b>
+        <p>自动申请续期 HTTPS 证书，将 <code>/share</code>、claim、宿主 WebSocket 和观看 WebSocket 反向代理到中继服务。</p>
+      </article>
+      <article class="card">
+        <b>ccflash-relay</b>
+        <p>内存持有短期房间、claim 等待和 resume 映射。只转发既有分享协议的文字帧，不解析 WebRTC 内容。</p>
+      </article>
+      <article class="card">
+        <b>coturn</b>
+        <p>在 P2P 失败时转发端到端加密媒体。凭证由中继按 HMAC-SHA1 REST 规则现场签发，有效期有界。</p>
+      </article>
+    </div>
+    <div class="grid-2" style="margin-top:12px">
+      <article class="card">
+        <b>为什么不用数据库</b>
+        <p>V6.0 面向个人和小团队自部署。房间生命周期以分钟计，进程重启后旧凭证本就应失效。内存模型减少安装面、备份面和敏感数据持久化面。</p>
+      </article>
+      <article class="card">
+        <b>单实例约束</b>
+        <p>不能直接把 relay 容器横向扩容到多个副本，因为房间与 resume 映射只在单进程内。多副本需要共享状态和会话粘滞，留到明确出现容量需求后再做。</p>
+      </article>
+    </div>
+    <div class="callout warning"><strong>部署前置条件：</strong>公网域名解析、TCP 80/443、TCP/UDP 3478、UDP 49160-49200，以及云主机的 <code>CCFLASH_TURN_EXTERNAL_IP</code>。Docker NAT 后若不上报公网 IPv4，coturn 可能发出不可达的私网中转地址。</div>
+  </section>
+
+  <section class="section" id="research">
+    <div class="kicker">05 / 开源借鉴</div>
+    <h2>借鉴纪律，不复制整套栈。</h2>
+    <table>
+      <thead><tr><th>项目</th><th>值得借鉴</th><th>CC Flash V6 的取舍</th></tr></thead>
+      <tbody>
+        <tr><td><b>UU 远程</b></td><td>自有设备入口、固定设备列表、单入口远控和低学习成本导航。</td><td>保持单页工作台；设备保存后一键连接，连接码输入后直接建立控制。</td></tr>
+        <tr><td><b>AirHand</b></td><td>配对后保存设备、固定控制码、断线后的清晰状态与低层级操作路径。</td><td>已实现固定设备、可信库、主动连接和逐步状态反馈；无感重连仍需后续会话恢复协议。</td></tr>
+        <tr><td><b>CrossDesk</b></td><td>ID / IP 双模式、签名身份、可信设备和有界事件队列。</td><td>只做 clean-room 行为借鉴。GPL 代码不进入 MIT 工程；当前采用宿主批准、ticket、resume 和输入 lease。</td></tr>
+        <tr><td><b>RustDesk</b></td><td>隐私暂停、本地停止、可信设备与能力分面。</td><td>保留本地停止和 release-all；不引入账号、多观看者 QoS、虚拟显示驱动或 AGPL 实现。</td></tr>
+        <tr><td><b>file-transfer-go</b></td><td>P2P 打洞、失败回退与传输路径可视化思路。</td><td>V6 使用成熟的 WebRTC ICE 与 coturn，不自研 NAT 打洞协议；只保留明确的直连/TURN 诊断。</td></tr>
+      </tbody>
+    </table>
+    <div class="callout"><strong>许可证边界：</strong>上述仓库只用于功能、交互和故障策略调研。未复制 CrossDesk、RustDesk 源码，也未链接其运行时；V6 新增中继代码为独立 MIT 实现。</div>
+  </section>
+
+  <section class="section" id="security">
+    <div class="kicker">06 / 安全与隐私</div>
+    <h2>公网可访问不等于公网可控制。</h2>
+    <div class="grid-3">
+      <article class="card"><b>宿主注册</b><p>公网 WebSocket 必须携带至少 32 字符的宿主 Bearer Token。Token 只放服务端环境变量，不进入前端。</p></article>
+      <article class="card"><b>一次性房间</b><p>ticket 首次 claim 后由本地服务消费。中继不复用 ticket 发放旧 resume，避免链接被二次接管。</p></article>
+      <article class="card"><b>无自动控制</b><p>浏览器即使持有 resume Cookie，也不能继承控制 lease。控制仍需宿主二次批准，断线后自动释放。</p></article>
+      <article class="card"><b>有界通道</b><p>宿主与观看通道使用容量 256 的有界队列；观看消息 120 条/秒；claim 按真实来源 IP 每分钟 30 次。</p></article>
+      <article class="card"><b>最小日志</b><p>不记录 ticket、resume、画面、按键或剪贴板。桥接错误日志会主动遮蔽房间标识。</p></article>
+      <article class="card"><b>安全回退</b><p>中继不可用时不会降级成明文；局域网入口是否保留由现有服务设置决定。</p></article>
+    </div>
+    <div class="callout bad"><strong>默认不提供的产品能力：</strong>固定控制码、浏览器长期身份、免批准重连和“我的设备”列表。这些能力需要设备私钥、系统安全存储、撤销与轮换策略，不应用一个可猜测的 6 位数字草率替代。</div>
+  </section>
+
+  <section class="section" id="reliability">
+    <div class="kicker">07 / 稳定性要求</div>
+    <h2>故障时先保住“可停”和“可解释”。</h2>
+    <table>
+      <thead><tr><th>场景</th><th>系统行为</th><th>用户反馈</th></tr></thead>
+      <tbody>
+        <tr><td>宿主中继断开</td><td>Relay Bridge 保持停止标记可取消，2 秒间隔重连；现有分享会话不因中继重连重建。</td><td>显示“公网中继重连中”，链接保留。</td></tr>
+        <tr><td>宿主在线超过 10 分钟</td><td>房间不再按固定时间误清理；仅在宿主断开后保留 10 分钟重连窗口。</td><td>长会话不会突然丢失公网入口。</td></tr>
+        <tr><td>重复 claim</td><td>第二次请求继续走本机 claim 并被拒绝，不复用第一次 resume。</td><td>提示重新创建共享。</td></tr>
+        <tr><td>浏览器刷新</td><td>5 分钟内用 resume Cookie 恢复；控制按会话创建时的策略继续。</td><td>画面恢复，宿主可随时撤销控制。</td></tr>
+        <tr><td>TURN 凭证过期</td><td>新协商重新获取短期凭证；过期凭证不能继续创建分配。</td><td>自动再次协商或提示网络失败。</td></tr>
+        <tr><td>中继重启</td><td>内存房间与 resume 失效，桥自动重连；旧观看页需要新链接。</td><td>诊断页明确“连接已失效”。</td></tr>
+        <tr><td>本机服务停止</td><td>现有生命周期结束共享、停止中继桥并清空凭证。</td><td>回到工作台，不保留可复用链接。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section" id="acceptance">
+    <div class="kicker">08 / 验收标准</div>
+    <h2>验收必须覆盖真实链路、权限回退和部署边界。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>网络与中继</b>
+        <ul class="clean">
+          <li>无公网 IP 的宿主可出站连接 relay，并生成 HTTPS 分享链接。</li>
+          <li>浏览器 claim 成功后可建立观看 WebSocket；中继停机后桥自动重连。</li>
+          <li>重复 claim 不返回第一次 claim 的 resume。</li>
+          <li>Caddy 代理后，不同公网来源不会共用同一个限流桶。</li>
+          <li>媒体在 P2P 阻塞时可使用 TURN 临时凭证完成协商。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>安全与体验</b>
+        <ul class="clean">
+          <li>宿主未批准时没有视频、没有输入；控制需要第二次批准。</li>
+          <li>暂停、锁屏、断线、撤销和结束都先释放输入。</li>
+          <li>控制结束后诊断会话状态和恢复凭证从 UI 清理。</li>
+          <li>桌面与移动端页面无横向溢出，主要按钮触控目标不小于 44px。</li>
+          <li>诊断只包含配置状态、协议、路径和错误码，不包含秘密。</li>
+        </ul>
+      </article>
+    </div>
+    <div class="callout"><strong>发布门槛：</strong>默认构建、无默认 feature 构建、<code>share-v6</code> 构建、中继单元与端到端测试、前端生产构建、桌面和移动浏览器回归均需通过。Docker 部署必须在真实 Linux 主机上另行执行 smoke。</div>
+  </section>
+
+  <section class="section" id="roadmap">
+    <div class="kicker">09 / 后续阶段</div>
+    <h2>把“能连”继续推进到“常用设备一键连”。</h2>
+    <div class="grid-2">
+      <article class="card">
+        <b>V6.1 · 设备身份</b>
+        <ul class="clean">
+          <li>系统安全存储中的设备私钥。</li>
+          <li>设备公钥、设备 ID、撤销和轮换。</li>
+          <li>固定控制码只作为检索提示，不作为唯一认证凭证。</li>
+          <li>可信观看 / 可信控制分面与逐项批准策略。</li>
+        </ul>
+      </article>
+      <article class="card">
+        <b>V6.2 · 可信设备主动连接</b>
+        <ul class="clean">
+          <li><span class="status done">已落地</span> 固定连接码、签名控制请求、自动接通和内置控制窗口。</li>
+          <li><span class="status done">已落地</span> 审批时重校验撤销/降权，回执签名与中继来源绑定。</li>
+          <li><span class="status next">后续</span> 无感断线重连、连接码轮换和原生 peer 角色切换。</li>
+          <li>在真实签名与平台权限验收完成后再扩展文件、剪贴板和多屏能力。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <p class="footer">CC Flash V6.0 · 需求设计方案 · 2026-12-13 · 与代码落实现状同步维护</p>
+</main>
+</body>
+</html>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CC Flash 自测 第 3 遍：API 边界（Range/PIN/票据/限额）+ 服务端行为回归"""
-import json, pathlib, sys, urllib.request, urllib.error
+import json, os, pathlib, sys, urllib.request, urllib.error
 
 OUT = pathlib.Path("/tmp/ccflash-selftest"); OUT.mkdir(exist_ok=True)
 RES = []
@@ -8,7 +8,9 @@ def check(name, ok, detail=""):
     RES.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (" | " + str(detail) if detail else ""))
 
-BASE = "http://127.0.0.1:1688"
+PORT_FILE = pathlib.Path.home() / ".ccflash-port"
+PORT = os.environ.get("CCFLASH_SELFTEST_PORT") or (PORT_FILE.read_text().strip() if PORT_FILE.exists() else "1688")
+BASE = f"http://127.0.0.1:{PORT}"
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 def req(method, path, data=None, headers=None, raw=False):

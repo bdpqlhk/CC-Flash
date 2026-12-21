@@ -56,12 +56,12 @@ if ($LASTEXITCODE -ne 0) { Write-Host "前端构建失败" -ForegroundColor Red;
 
 Step "Tauri 打包 (NSIS; 与 Release 口径一致)"
 # 显式只打 NSIS: 缺 WiX 时 MSI 失败会把已产出的 NSIS 误判成整体失败(B3-9)
-npm run tauri build -- --bundles nsis --config $versionConfig
+npm run tauri build -- --features share-v6,phone-mirror --bundles nsis --config $versionConfig
 if ($LASTEXITCODE -ne 0) { Write-Host "Tauri 打包失败" -ForegroundColor Red; exit 1 }
 & "$PSScriptRoot/check-windows-version.ps1"
 
 Step "Tauri 打包 (MSI, 可选, 需 WiX)"
-npm run tauri build -- --bundles msi --config $versionConfig
+npm run tauri build -- --features share-v6,phone-mirror --bundles msi --config $versionConfig
 if ($LASTEXITCODE -ne 0) { Write-Host "MSI 打包失败(可选, 已忽略; NSIS 产物完好)" -ForegroundColor Yellow }
 
 Step "完成"

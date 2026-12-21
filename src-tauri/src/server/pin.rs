@@ -271,9 +271,10 @@ pub(crate) fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
 
 #[tauri::command]
 pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
-    let mut slot = access_pin().lock().unwrap_or_else(|e| e.into_inner());
-    // 移动端同样允许关闭(用户在设置页二次确认风险后执行): 关闭后同 Wi-Fi 设备
-    // 无需配对码即可读写本机共享; 回环地址的安全边界由用户显式选择承担。
+    // 磁盘 IO(write_secret_atomic×2/删文件)与清票据/kick 都不能持 access_pin 锁:
+    // 该锁被鉴权热路径与 control_status 共享, 持锁跨多次 fsync 会把全站请求串行
+    // 卡死(遍2 P2-2)。顺序不变 —— 先锁外写盘成功, 再短临界区更新内存, 之后才清
+    // 票据/踢连接(写盘失败时报错且内存/票据均不动, 语义与原实现一致)。
     if !enable {
         // 先写关闭标记再撤码值: 标记写失败不能对外宣称已关闭
         if let Err(e) = write_pin_enabled(false) {
@@ -290,7 +291,7 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
                 });
             }
         }
-        *slot = None;
+        *access_pin().lock().unwrap_or_else(|e| e.into_inner()) = None;
         clear_share_tickets(); // 关闭保护: 已签发的下载凭证一并作废
         let _ = ws_kick().send(()); // 关闭/开启令牌都重新握手: 旧 WS 不得继续订阅
         push_log_warn("访问令牌已关闭 —— 局域网设备不再需要配对".into());
@@ -310,7 +311,7 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
             "error": format!("访问令牌保存失败（{}），保护未开启: {e}", path.display())
         });
     }
-    *slot = Some(pin.clone());
+    *access_pin().lock().unwrap_or_else(|e| e.into_inner()) = Some(pin.clone());
     // 轮换配对码 = 旧凭证作废: 必须真的清掉票据, 否则日志宣称的"旧分享链接失效"是假的
     clear_share_tickets();
     let _ = ws_kick().send(()); // 新码生效: 旧连接必须重新认证
@@ -337,40 +338,59 @@ pub async fn control_status_cmd() -> ControlStatusResponse {
         return ControlStatusResponse::unavailable("状态读取中，请稍候");
     }
     // 网卡枚举/磁盘查询是同步阻塞调用, 每 2.5s 一次: 放工作线程, 不能卡 UI 主线程
-    let res = tauri::async_runtime::spawn_blocking(|| {
-        let snapshot = service_snapshot();
-        let share = share_dir().to_str().map(strip_verbatim);
-        let (free, total) = disk_space();
-        let pin = access_pin()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        ControlStatusResponse {
-            running: snapshot.running,
-            port: snapshot.port,
-            ip: snapshot.ip,
-            phase: snapshot.phase,
-            share,
-            free: free.map(humans).unwrap_or_else(|| "无法获取".into()),
-            total: total.map(humans).unwrap_or_else(|| "无法获取".into()),
-            version: APP_VERSION.into(),
-            config: frontend_config(),
-            // 访问码仅供可信桌面壳(设置页展示), HTTP 通道不下发
-            pin_enabled: pin.is_some(),
-            open_lan: open_lan(),
-            lan_active: LAN_ACTIVE.load(Ordering::Relaxed),
-            pin: pin.unwrap_or_default(),
-            error: None,
-        }
-    })
-    .await;
-    IN_FLIGHT.store(false, Ordering::SeqCst);
-    match res {
-        Ok(r) => {
-            *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(r.clone());
-            r
-        }
-        Err(_) => ControlStatusResponse::unavailable("状态读取失败"),
+    // 外层加 5s 超时(二轮 P2-1): disk_space 对断连的网络盘可能无限阻塞, 原实现
+    // IN_FLIGHT 永不复位 → 状态面板永久"读取中"且阻塞线程池, 重启才能恢复。
+    // 复位+缓存写入移入任务本体(遍A中2): 超时放弃等待后任务仍在跑且自会复位——
+    // 原遍3补丁只靠外层复位, 任务被弃后无观测者、panic 时永不复位 → 面板冻结。
+    // catch_unwind 确保 panic 也复位; 超时分支不复位(单飞护栏保持, 不堆积任务)。
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tauri::async_runtime::spawn_blocking(move || {
+            let cache = || CACHE.get_or_init(|| std::sync::Mutex::new(None));
+            let result = std::panic::catch_unwind(|| {
+                let snapshot = service_snapshot();
+                let share = share_dir().to_str().map(strip_verbatim);
+                let (free, total) = disk_space();
+                let pin = access_pin()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                ControlStatusResponse {
+                    running: snapshot.running,
+                    port: snapshot.port,
+                    ip: snapshot.ip,
+                    phase: snapshot.phase,
+                    share,
+                    free: free.map(humans).unwrap_or_else(|| "无法获取".into()),
+                    total: total.map(humans).unwrap_or_else(|| "无法获取".into()),
+                    version: APP_VERSION.into(),
+                    config: frontend_config(),
+                    // 访问码仅供可信桌面壳(设置页展示), HTTP 通道不下发
+                    pin_enabled: pin.is_some(),
+                    open_lan: open_lan(),
+                    lan_active: LAN_ACTIVE.load(Ordering::Relaxed),
+                    pin: pin.unwrap_or_default(),
+                    error: None,
+                }
+            });
+            IN_FLIGHT.store(false, Ordering::SeqCst);
+            match result {
+                Ok(response) => {
+                    *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(response.clone());
+                    response
+                }
+                Err(_) => ControlStatusResponse::unavailable("状态读取失败，稍后自动重试"),
+            }
+        }),
+    )
+    .await
+    {
+        // spawn_blocking 的 JoinHandle 解出双层 Result(任务 panic 走 Ok(Err), 已在
+        // 任务体内复位 IN_FLIGHT); 外层 Err = 5s 超时——不复位(单飞护栏保持,
+        // 挂死任务仍在跑自会复位), 不堆积挂死任务。
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => ControlStatusResponse::unavailable("状态读取失败，稍后自动重试"),
+        Err(_) => ControlStatusResponse::unavailable("状态读取超时（共享目录可能暂不可达），稍后自动重试"),
     }
 }
 
@@ -398,7 +418,11 @@ pub async fn control_stop_cmd() -> CommandResult {
     tauri::async_runtime::spawn_blocking(|| {
         // 保持旧接口形态: stop() 返回 false 时仍只返回 {ok:false},
         // 由调用方沿用原有兜底文案。
-        CommandResult { ok: stop(), port: None, error: None }
+        CommandResult {
+            ok: stop(),
+            port: None,
+            error: None,
+        }
     })
     .await
     .unwrap_or_else(|_| CommandResult::failure("停止失败"))
@@ -480,17 +504,33 @@ pub(crate) fn is_dangerous_share_dir(p: &Path) -> bool {
         // 敏感子目录不是"家目录/祖先", 旧判定会直接放行; 把 SSH/密钥/凭据/
         // 登录即执行配置设为高风险, 前端必须二次确认(2026-12-03 深查 P2)。
         for rel in [
-            ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gh",
-            ".claude", ".codex", ".gradle", ".android", ".cargo",
-            ".config/git", ".config/systemd/user", ".config/autostart",
-            "Library/Keychains", "Library/LaunchAgents", "Library/LaunchDaemons",
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".docker",
+            ".config/gh",
+            ".claude",
+            ".codex",
+            ".gradle",
+            ".android",
+            ".cargo",
+            ".config/git",
+            ".config/systemd/user",
+            ".config/autostart",
+            "Library/Keychains",
+            "Library/LaunchAgents",
+            "Library/LaunchDaemons",
             "Library/Application Support/Google/Chrome",
             "Library/Application Support/Firefox",
             // 通讯/邮件/iPhone 备份/密钥环(Linux)与 Windows 浏览器凭据目录:
             // 共享即整体开放读写删, 需二次确认(第三轮深检)
-            "Library/Messages", "Library/Mail", "Library/Application Support/MobileSync",
+            "Library/Messages",
+            "Library/Mail",
+            "Library/Application Support/MobileSync",
             ".local/share/keyrings",
-            "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge",
+            "AppData/Local/Google/Chrome",
+            "AppData/Local/Microsoft/Edge",
             "AppData/Roaming/Mozilla",
         ] {
             if canon.starts_with(home_path.join(rel)) {
@@ -501,17 +541,31 @@ pub(crate) fn is_dangerous_share_dir(p: &Path) -> bool {
     // 系统配置/启动目录: 共享这些位置同样等于把机器交出。
     let low = canon.to_string_lossy().to_ascii_lowercase();
     for prefix in [
-        "/etc", "/private/etc", "/var", "/private/var", "/system", "/library",
-        "c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\programdata",
+        "/etc",
+        "/private/etc",
+        "/var",
+        "/private/var",
+        "/system",
+        "/library",
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "c:\\programdata",
     ] {
-        if low == prefix || low.starts_with(&format!("{prefix}/")) || low.starts_with(&format!("{prefix}\\")) {
+        if low == prefix
+            || low.starts_with(&format!("{prefix}/"))
+            || low.starts_with(&format!("{prefix}\\"))
+        {
             return true;
         }
     }
     // 应用自身配置目录/凭据文件: 共享后聊天历史/剪贴板/云密钥/访问码会被局域网
     // 任意设备读取, 必须二次确认(第二轮深检 P2)
-    if low.contains("/.ccflash-") || low.contains("/com.ccflash.app") || low.contains("\\com.ccflash.app")
-        || low.contains("/library/safari") || low.contains("/library/containers/com.apple.safari")
+    if low.contains("/.ccflash-")
+        || low.contains("/com.ccflash.app")
+        || low.contains("\\com.ccflash.app")
+        || low.contains("/library/safari")
+        || low.contains("/library/containers/com.apple.safari")
     {
         return true;
     }
@@ -678,7 +732,9 @@ pub fn open_path_cmd(path: String) -> serde_json::Value {
         return serde_json::json!({ "ok": false, "error": "仅允许打开共享目录内的文件" });
     }
     let name = canon.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let is_dir = std::fs::metadata(&canon).map(|m| m.is_dir()).unwrap_or(false);
+    let is_dir = std::fs::metadata(&canon)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
     #[cfg(unix)]
     let has_exec_bit = {
         use std::os::unix::fs::PermissionsExt;
@@ -734,7 +790,12 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
             "Android 不支持在文件夹中显示",
         ))
     };
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     let result = {
         let parent = canon.parent().unwrap_or(&share_canon);
         std::process::Command::new("xdg-open").arg(parent).status()
@@ -743,7 +804,10 @@ pub fn reveal_path_cmd(path: String) -> serde_json::Value {
     #[cfg(target_os = "ios")]
     let result: std::io::Result<std::process::ExitStatus> = {
         let _ = &canon;
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "iOS 不支持在文件夹中显示"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "iOS 不支持在文件夹中显示",
+        ))
     };
     match result {
         // explorer.exe /select 正常执行也常返回 1: Windows 上只要进程成功启动
@@ -842,8 +906,15 @@ pub(crate) fn copy_file_blocking(name: String) -> serde_json::Value {
             .map(|e| e.to_ascii_lowercase());
         let is_image = matches!(
             ext.as_deref(),
-            Some("png") | Some("jpg") | Some("jpeg") | Some("heic") | Some("webp") | Some("gif")
-                | Some("bmp") | Some("tif") | Some("tiff")
+            Some("png")
+                | Some("jpg")
+                | Some("jpeg")
+                | Some("heic")
+                | Some("webp")
+                | Some("gif")
+                | Some("bmp")
+                | Some("tif")
+                | Some("tiff")
         );
         if is_image {
             // 图片走双风味(实测验证): ① NSImage TIFF 写入 NSPasteboardItem → 微信/
@@ -947,14 +1018,14 @@ pub(crate) async fn ctrl_stop() -> Response {
 }
 
 pub(crate) async fn ctrl_logs() -> Response {
-    let logs = req_log().lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+    let logs = req_log()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot();
     Json(serde_json::json!({ "logs": logs })).into_response()
 }
-
 
 pub(crate) async fn ctrl_logs_clear() -> Response {
     clear_logs();
     Json(serde_json::json!({ "ok": true })).into_response()
 }
-
-

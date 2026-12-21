@@ -31,7 +31,7 @@
 
 ## 4. 工程配套
 
-- [ ] CI（`.github/workflows/ci.yml`）在 PR/push 上跑前端构建 + Rust 单测（串行）。
+- [ ] CI（`.github/workflows/ci.yml`）在 PR/push 上跑前端构建 + Rust 单测（串行，精简组合）+ test-full 作业（`--features dist-full` 全功能 clippy 与单测，覆盖 mirror-* 门控模块）+ cargo-deny/npm audit + Android/Linux/Windows 编译检查。
 - [ ] Dependabot（npm/cargo/actions/gradle）已开启；Actions 权限默认只读。
 - [ ] CODEOWNERS 指向维护者。
 - [ ] `.editorconfig`、`.gitattributes`、`.nvmrc`、`rust-toolchain.toml` 与 CI 版本一致。

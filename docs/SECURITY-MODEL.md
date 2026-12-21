@@ -42,9 +42,10 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 - **浏览器边界**：Host 仅认 IP/localhost；CORS 只允许同源/局域网来源；CSP `script-src 'self'`、`object-src 'none'`、`frame-ancestors 'self'`；静态页面也走 CSP/安全头；跨源页面只允许投递类 POST，不允许读/删/开票。Tauri 壳 CSP 的 `connect-src`/`img-src` 保留 `http:`：页面源是 `tauri://localhost`，API 与预览指向 `127.0.0.1`/局域网 IP，CSP 无法按 CIDR 收窄 IP 段；`script-src 'self'` 是缓解核心。
 - **2026-12-03 全仓审查修复**：TOFU 发现令牌持久化（`discovery-token`），跨 IP 迁移必须 token 一致，静默 90s 不再允许任意 token 接管；回拨探测全局最多 8 路并发、起线程前原子占点、端口抖动不重置 60s 节流、只回拨私网；下载的 MIME/inline 判定使用 canonical 真实相对名并加 `nosniff`，阻断符号链接 `photo.png -> real.html` 的同源脚本执行；分享目录高风险判定覆盖 `.ssh/.gnupg/.aws/.kube/.config/*`、Keychains、LaunchAgents 与系统目录；票据撤销 generation 在同一锁内校验，`RecentTicket` 带 generation；pet 窗 capability 与主窗拆分（无剪贴板/dialog/autostart）；退出先 `stop()` 再落盘，过期 `.ccimport` staging 会清理。
 - **2026-12-04/05 加固**：发现报文的解析（来源/端口/字段清洗）与拒绝级联（TOFU 跨 IP、令牌降级、同 IP 防驱逐）抽成纯函数并配 18 个对抗单测，行为可回归；设备昵称缓存改为按“最近宣告”LRU 淘汰，伪造多源宣告挤不掉持续宣告的真实设备；HTTP 压缩只作用于文本内存响应，下载/预览（流式文件体）不压缩，避免压缩层破坏客户端下载链路；429 统一附 `Retry-After`；日志环拆为 warn/普通双 FIFO 并记录丢弃计数，普通日志洪水挤不掉 PIN 锁定等安全事件；并发闸值与日志/表容量常量收敛到 `config.rs` 单一出处；文件抽屉与二维码浮层的 Esc 关闭顺序按视觉层级排列。
+- **2026-12-15 深检与健壮性批**：诊断导出/导入黑名单改无尾斜杠子串匹配，覆盖 debug 构建的 `com.ccflash.app.debug` 配置目录（原带尾斜杠写法漏掉该目录，debug 包内凭据可被 webview XSS 借 IPC 写出/写入）；Pet 窗关闭写偏好改走 `ui_pref_dir` 同源目录（消除 debug 包偏好目录分裂）；share/worker.rs stderr 读端改持续排空到 EOF（仅限制记录前 120 行），避免子进程写 stderr 触发 EPIPE。
 - **设备发现**：UDP 宣告按来源限流且限流表有硬上限（4,096 条），伪造多源洪泛不会撑爆内存；IPv4/IPv6 组播 join 均跳过 VPN/虚拟网卡，v6 宣告侧同样不从公网 GUA 接口发出。**网段扫描与短代码探测是放大面**（一次请求数千 UDP 包）：只接受本机（回环）来源触发，局域网其他设备的 `scan:true` 降级为普通探测、`code` 直接 403；手动刷新 5s、自动扫描小网段 60s / 大网段 1800s 最小间隔（单轮 /16 实测约 5 分钟、约 294s，逐地址 `sendto` 的内核路由/邻居开销；探测 socket 非阻塞，缓冲满即丢弃，最坏情况也不会卡死，服务全程可用）；扫描范围自动推断为本机 /16 ∪ 历史设备 /24，合计 ≤131068 个地址，排除 169.254，自动扫描单飞。**回拨验证**（确认设备「能连上」）只对已通过 TOFU 绑定的设备执行，首见设备不回拨——伪造源 IP 的 UDP 无法借本机探测内网端口。**自动 /16 扫描**没有用户 CIDR 配置或 HTTP 配置端点：本机手动刷新 `{scan:true}` 可触发一轮，非回环来源仍降级；停止服务会尽快中止当前轮。发现日志会记录自动扫描的网段（不含用户隐私配置）。
 - **控制面**：`/api/control/*` 仅回环（桌面 HTTP 日志面板）；移动端改走 Tauri 命令（**唯一例外** `favorites` 地址簿三条路由：无启停副作用且移动壳收藏设备需要它，仍受回环 + 跨站门控）；拒绝跨站 `Sec-Fetch-Site` 且无 Origin 的请求。
-- **日志/诊断**：日志限长/限条；诊断包脱敏配置、日志，不含聊天/令牌；导出由用户主动触发。导出/保存目标路径按 canonical 与原始路径双匹配，拒绝 shell 启动文件（`.zshenv/.zprofile/.bashrc/.bash_profile` 等）、编辑器/终端「登录即执行」配置（`.vimrc/.gvimrc/.exrc/.emacs/.emacs.d/.config/emacs/.config/nvim/.config/fish/.config/systemd/user/.tmux.conf/.bash_aliases/.xprofile/.xinitrc`）、Windows PowerShell 两处 `Documents\WindowsPowerShell\`、`Documents\PowerShell\`、`.ssh/.gnupg`、Keychains、LaunchAgents/Startup、`/etc/profile.d/` 与常见凭据配置。
+- **日志/诊断**：日志限长/限条；诊断包脱敏配置、日志，不含聊天/令牌；导出由用户主动触发。导出/保存目标路径按 canonical 与原始路径双匹配，拒绝 shell 启动文件（`.zshenv/.zprofile/.bashrc/.bash_profile` 等）、编辑器/终端「登录即执行」配置（`.vimrc/.gvimrc/.exrc/.emacs/.emacs.d/.config/emacs/.config/nvim/.config/fish/.config/systemd/user/.tmux.conf/.bash_aliases/.xprofile/.xinitrc`）、Windows PowerShell 两处 `Documents\WindowsPowerShell\`、`Documents\PowerShell\`、`.ssh/.gnupg`、Keychains、LaunchAgents/Startup、`/etc/profile.d/`、常见凭据/工具配置（`.gitconfig/.curlrc/.netrc/.npmrc/.cargo/config`、`.docker` 等）与应用自身配置目录前缀（`com.ccflash.app`，含 debug 构建的 `com.ccflash.app.debug`）。
 - **Tauri 命令面（纵深防御）**：webview 内 IPC 参数由调用方控制，拖放 API 不是安全边界。悬浮球导入拒绝 `~/.ssh`、`~/.aws`、`~/.kube`、`~/.azure`、Keychains、Windows Crypto/Credentials、`~/.pgpass`、Bitwarden/1Password/KeePassXC 数据目录、Firefox profile 等敏感来源，并按文件名拦截 `.kdbx/.kdb`、浏览器 `Login Data`/`Cookies`/`logins.json`/`key4.db`；`open_path_cmd` 独立拦截可执行/脚本（前端黑名单只是第一层）。
 - **更新检查**：只请求 GitHub Releases API；不执行远程代码；未签名/预发布明确提示风险。
 
@@ -65,6 +66,18 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 ## 语音识别代理（/api/voice/iat）
 
 - 凭证（讯飞 APPID/APIKey/APISecret）只存服务端环境变量或本机凭证文件（权限 600），**绝不进前端分发物**；前端只拿到转写文本。
+- **云端 Key 代理回退（可选）**：本机无讯飞/百度凭据且设置了 `CCFLASH_RELAY_URL` + `CCFLASH_RELAY_HOST_TOKEN` 时，
+  OCR 与语音自动转发到自部署 cloud-proxy（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`）。客户端只持有
+  代理基址与访问令牌，上游 Key 只存云端代理；本地凭据始终优先，`/api/voice/status` 对任一路可用即为 true。
+  公网入口必须以 TLS 终止（明文 HTTP 下访问令牌与语音内容可被嗅探）。
 - 端点受与其他 `/api/*` 一致的 Origin/PIN 中间件约束；并发闸限 2/来源、帧上限 64KiB、30s 空闲回收、停服 kick 协同——不可被空闲连接占满或灌大帧。
+
+## 桌面共享与手机投屏（share / phone_mirror）
+
+- **身份与配对**：设备身份为 ed25519 密钥对，私钥进系统安全存储（keyring），不落普通配置文件；连接码携带签名链，验证通过即获得该会话的最高控制权（`trust.rs` 对已验证连接恒 allowed）——因此连接码等同凭据，只通过线下渠道传递。
+- **会话链**：ticket（一次性，10 分钟）→ claim → resume cookie（5 分钟滑动 TTL）→ WS hello；控制租约 30s 需 `start_input` 心跳续期，输入注入只在租约有效期内生效。
+- **viewer 页面**：单内联脚本页面，CSP `script-src 'unsafe-inline'` 为单文件伺服所必需（已知取舍）；其余安全头与主站一致。
+- **局域网直连**：桌面共享与手机投屏的 WebRTC 均不配置公网中继（ICE 服务器列表为空），只使用同一局域网内直连。
+- **组件分发**：鸿蒙 hosscrcpy 与 AirPlay 接收器按 Cargo feature（`mirror-harmony`/`mirror-airplay`）编译期选嵌，精简包不包含对应组件且入口给出明确提示；Android USB/无线投屏（scrcpy server）不受门控影响，落盘 0600 + 原子发布。
 - 每连接 = 一个讯飞计费会话；配额归服务端账号所有，前端无法绕过服务端直接访问讯飞。
 - 图片二维码识别（jsQR）完全在前端本地解码，图片不经过任何第三方。

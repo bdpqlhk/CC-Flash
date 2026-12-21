@@ -1,0 +1,15 @@
+# 与现有 relay Compose 共享网络时叠加（例如 Caddy 运行在另一个 Compose 项目里）：
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.relay-network.yml up -d --build
+# 前提：目标 Docker 网络已存在且为 external；网络名可用 `docker network ls` 确认。
+# 这样 Caddy 容器可直接 reverse_proxy cloud-proxy:8000，无需访问宿主机 127.0.0.1:8787。
+services:
+  cloud-proxy:
+    networks:
+      relay_ccflash:
+        aliases:
+          - cloud-proxy
+
+networks:
+  relay_ccflash:
+    external: true
+    name: relay_ccflash

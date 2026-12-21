@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """UX 深查：8 档视口截图 + 溢出/遮挡/触屏规格检查"""
-import pathlib, sys
+import os, pathlib, sys
 
 OUT = pathlib.Path("/tmp/ccflash-selftest"); OUT.mkdir(exist_ok=True)
+PORT_FILE = pathlib.Path.home() / ".ccflash-port"
+PORT = os.environ.get("CCFLASH_SELFTEST_PORT") or (PORT_FILE.read_text().strip() if PORT_FILE.exists() else "1688")
+BASE_URL = f"http://127.0.0.1:{PORT}"
 RES = []
 def check(name, ok, detail=""):
     RES.append((name, bool(ok), detail))
@@ -31,7 +34,7 @@ with sync_playwright() as p:
             kw["user_agent"] = ua or "Mozilla/5.0 (Linux; Android 13; M2102J20SG) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
         ctx = browser.new_context(**kw)
         pg = ctx.new_page()
-        pg.goto("http://127.0.0.1:1688/", wait_until="networkidle")
+        pg.goto(f"{BASE_URL}/", wait_until="networkidle")
         pg.wait_for_timeout(900)
         pg.screenshot(path=str(OUT / f"ux-{label}.png"))
         ov = pg.evaluate("document.scrollingElement.scrollWidth - window.innerWidth")

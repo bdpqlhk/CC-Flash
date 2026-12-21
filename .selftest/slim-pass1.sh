@@ -9,7 +9,9 @@ mkdir -p "$OUT"
 
 echo "== [P0] release 构建（增量）=="
 npm run build
-npx tauri build --target aarch64-apple-darwin 2>&1 | tail -4
+# 方案A 后 default=精简: 自测/瘦身基线必须是全功能形态, 否则 iPhone/鸿蒙组件
+# 被门控剔除、体积基线失真(2026-12-16 实测 4.9M 精简假基线)
+npx tauri build --target aarch64-apple-darwin --features share-v6,phone-mirror,mirror-harmony,mirror-airplay 2>&1 | tail -4
 
 APP=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/macos -name '*.app' -type d 2>/dev/null | head -1)
 DMG=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -type f 2>/dev/null | head -1)
