@@ -11,7 +11,7 @@ mod adb;
 mod airplay;
 #[cfg(all(feature = "phone-mirror", desktop))]
 mod events;
-#[cfg(all(feature = "phone-mirror", desktop, target_os = "macos"))]
+#[cfg(all(feature = "phone-mirror", desktop))]
 mod component_store;
 #[cfg(all(feature = "phone-mirror", desktop, target_os = "macos"))]
 mod harmony;

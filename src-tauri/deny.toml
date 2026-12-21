@@ -1,6 +1,14 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2025-0008: OpenH264 堆溢出——上游修复已集成进 openh264-rs 0.6.6(当前版本);
+    # advisory 的 patched 仅认 0.8.0(Cisco 预编译 DLL 路线), 本项目不使用该 DLL, 漏洞路径不触达。
+    "RUSTSEC-2025-0008",
+    # RUSTSEC-2026-0620: curve25519-dalek AVX-512 后端标量乘错误——1.1.0~5.0.0 全版本受影响,
+    # 上游暂无修复版; AVX-512 后端需显式 target feature, 本项目所有构建均不启用该后端。
+    "RUSTSEC-2026-0620",
+]
 
 [licenses]
 version = 2

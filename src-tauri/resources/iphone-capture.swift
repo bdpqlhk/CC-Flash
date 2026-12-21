@@ -122,7 +122,7 @@ private func mobileDeviceFacts(for serial: String) -> MobileDeviceFacts? {
         guard api.connect(device) == 0 else { continue }
         defer { _ = api.disconnect(device) }
         if api.isPaired(device) != 0 && api.startSession(device) == 0 {
-            defer { _ = api.stopSession(device) }
+            do { defer { _ = api.stopSession(device) } }
         }
         func value(_ key: String) -> String? {
             guard let raw = api.copyValue(device, nil, key as CFString)?.takeRetainedValue(),

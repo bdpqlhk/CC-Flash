@@ -28,7 +28,7 @@ jobs:
       - name: 安装 Linux 系统依赖
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev libudev-dev
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -70,7 +70,7 @@ jobs:
       - name: 安装 Linux 系统依赖
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev libudev-dev
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -181,6 +181,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
       - name: cargo-deny(依赖 CVE/许可证/重复检查)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -201,7 +203,7 @@ jobs:
       - name: 安装 Linux 系统依赖(Tauri 编译需要 GTK/WebKit)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev libudev-dev
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20

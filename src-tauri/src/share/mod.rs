@@ -10,7 +10,7 @@
 ))]
 #[cfg(feature = "share-desktop")]
 pub(crate) mod api;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 mod audit;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod active_connect;
@@ -37,7 +37,7 @@ mod encode_vt;
 mod input_gate;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod local_connect;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 mod media_pipeline;
 #[cfg(feature = "share-desktop")]
 mod model;
@@ -49,11 +49,11 @@ mod pairing;
 ))]
 #[cfg(feature = "share-desktop")]
 mod permission;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 mod platform;
 #[cfg(all(feature = "share-input", target_os = "windows"))]
 mod platform_guard;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 mod supervisor;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod token;
@@ -69,7 +69,7 @@ mod webrtc_signaling;
 ))]
 #[cfg(feature = "share-webrtc")]
 mod webrtc_transport;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 mod worker;
 #[cfg(feature = "share-desktop")]
 mod worker_protocol;

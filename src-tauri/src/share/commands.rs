@@ -52,7 +52,7 @@ pub async fn share_create_cmd(
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-desktop")]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         match tauri::async_runtime::spawn_blocking(move || {
             create_share_session(source, permission, label, source_target, quality)
@@ -75,9 +75,9 @@ pub async fn share_create_cmd(
     }
 }
 
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 fn native_display_size() -> (u32, u32) {
-    #[cfg(feature = "share-capture")]
+    #[cfg(all(feature = "share-capture", not(target_os = "android")))]
     {
         if let Ok(monitors) = xcap::Monitor::all() {
             if let Some(monitor) = monitors.first() {
@@ -93,7 +93,7 @@ fn native_display_size() -> (u32, u32) {
     (2560, 1440)
 }
 
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 fn create_share_session(
     source: String,
     permission: String,
@@ -193,7 +193,7 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-capture")]
+    #[cfg(all(feature = "share-capture", not(target_os = "android")))]
     {
         tauri::async_runtime::spawn_blocking(|| {
             let monitors = xcap::Monitor::all()
@@ -268,7 +268,7 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
     }
 }
 
-#[cfg(feature = "share-capture")]
+#[cfg(all(feature = "share-capture", not(target_os = "android")))]
 fn source_text(value: &str) -> String {
     value
         .chars()
@@ -287,7 +287,7 @@ pub fn share_status_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-desktop")]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         let session = super::supervisor().status();
         json!({
@@ -317,7 +317,7 @@ pub fn share_approve_cmd(
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-desktop")]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         use super::supervisor::ApproveDecision;
         let decision = match decision.as_str() {
@@ -362,7 +362,7 @@ pub fn share_control_cmd(
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-desktop")]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         use super::supervisor::ControlAction;
         let action = match action.as_str() {
@@ -404,7 +404,7 @@ pub fn share_diagnostics_cmd(window: tauri::WebviewWindow, session_id: Option<St
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(feature = "share-desktop")]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         let mut value = super::supervisor().diagnostics(session_id.as_deref());
         if let Some(object) = value.as_object_mut() {

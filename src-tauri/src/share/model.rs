@@ -619,10 +619,14 @@ impl Session {
                     | ShareState::InputActive
                     | ShareState::Reconnecting
             );
+        // trust 层仅桌面+非安卓存在; 移动目标该判定恒 false(2026-12-21 安卓门禁)
+        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
         let can_request_control = self.permission == PermissionMode::ControlRequestable
             && self.state == ShareState::ViewOnly
             && self.viewer.is_some()
             && super::trust::control_trust().allowed;
+        #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
+        let can_request_control = false;
         let worker_connected = self
             .last_worker_heartbeat
             .is_some_and(|at| now.saturating_duration_since(at) <= WORKER_HEARTBEAT_TIMEOUT);
@@ -633,9 +637,19 @@ impl Session {
             && self.worker_capabilities.capture
             && self.worker_capabilities.encode
             && self.worker_capabilities.webrtc;
+        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
         let trust = super::trust::control_trust();
-        let capability_reason = if !trust.allowed {
-            trust.reason.as_str()
+        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
+        let trust_allowed = trust.allowed;
+        #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
+        let trust_reason = trust.reason.as_str();
+        #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
+        let trust_allowed = false;
+        #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
+        let trust_reason = "";
+        let trust_allowed_ref = trust_allowed;
+        let capability_reason = if !trust_allowed_ref {
+            trust_reason
         } else if self.state == ShareState::Reconnecting {
             "媒体连接中断，正在恢复；控制权限已释放"
         } else if !worker_connected {
@@ -671,7 +685,7 @@ impl Session {
             capabilities: ShareCapabilities {
                 view: can_view,
                 request_control: can_request_control,
-                control_trusted: trust.allowed,
+                control_trusted: trust_allowed_ref,
                 input: can_input,
                 media: media_ready,
                 reason: capability_reason.into(),
