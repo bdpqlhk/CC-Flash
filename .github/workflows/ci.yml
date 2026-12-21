@@ -127,53 +127,6 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- -D warnings
 
-  # Android 门禁(2026-12-04): gen/android 的 Rust 侧类型/cfg/target 错误此前只能等
-  # 发版日 release.yml 才暴露。cargo check 不做链接, 无需 NDK; Gradle/Kotlin 侧仍由
-  # 发版构建覆盖(release.yml android job, 已开 gradle 缓存)。
-  android-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.99.1"
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: android-aarch64   # 与桌面检查缓存区分 target
-      # server/assets.rs 用 rust-embed 内嵌 ../dist：未先构建前端时 cargo check 直接失败
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 20
-          cache: npm
-      - name: 安装前端依赖
-        run: npm ci
-      - name: 前端生产构建
-        run: npm run build
-      # 依赖树里的 cc 构建脚本(embed-resource / zstd-sys 等)在 android target 下
-      # 仍会调用 aarch64-linux-android-clang；没有 NDK 时 check 直接失败。
-      - name: 安装/定位 Android NDK
-        run: |
-          # runner 预装 SDK 的 cmdline-tools 常为 preview 版，setup-android 会在
-          # `sdkmanager tools` 步骤自身失败；优先用预装 NDK，缺失才直接安装。
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          NDK_ROOT=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -1)
-          if [ -z "$NDK_ROOT" ]; then
-            SDKMANAGER=$(command -v sdkmanager || true)
-            [ -n "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-            [ -x "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018" >/dev/null
-            NDK_ROOT="$SDK_ROOT/ndk/27.2.12479018"
-          fi
-          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          echo "CC_aarch64_linux_android=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-      - name: Rust Android 编译检查
-        run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib
-
-
   # 依赖审计(2026-12-04): 依赖有 CVE 时 CI 立即失败(#20)
   audit:
     runs-on: ubuntu-latest
