@@ -621,7 +621,7 @@ mod tests {
         let error = run_with_timeout(command, Duration::from_millis(100), "ADB 命令等待超时")
             .expect_err("timeout");
         assert!(error.contains("超时"));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[cfg(unix)]

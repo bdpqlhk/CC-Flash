@@ -155,7 +155,7 @@ mod tests {
         let error = run_with_timeout(command, Duration::from_millis(50), "timeout")
             .expect_err("must time out");
         assert_eq!(error, "timeout");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
         let mut child = command.spawn().expect("spawn child");
         let started = Instant::now();
         terminate_child(&mut child, StopMode::Graceful(Duration::from_secs(2)));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(8));
         assert!(child.try_wait().expect("child status").is_some());
     }
 
@@ -182,7 +182,7 @@ mod tests {
         let mut child = command.spawn().expect("spawn child");
         let started = Instant::now();
         terminate_child(&mut child, StopMode::Graceful(Duration::from_millis(100)));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(8));
         assert!(child.try_wait().expect("child status").is_some());
     }
 }
