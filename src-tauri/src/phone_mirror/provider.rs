@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: Graceful 仅 airplay/harmony 构造(2026-12-21 CI)
 use super::adb::AdbRuntime;
 #[cfg(all(feature = "phone-mirror", target_os = "macos", target_arch = "aarch64"))]
 use super::airplay::AirPlayProvider;

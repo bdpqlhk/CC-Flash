@@ -27,10 +27,11 @@ fn scrcpy_server_bytes(app_data_dir: &Path) -> Result<Vec<u8>, String> {
         return decode_zstd(&bytes)
             .map_err(|error| format!("安卓投屏组件解码失败: {error}"));
     }
+    // 双源互斥 cfg 块各自作为函数尾表达式(clippy: 互斥块尾部的 return 属多余)
     #[cfg(feature = "embed-scrcpy-server")]
     {
-        return decode_zstd(SCRCPY_SERVER_ZST)
-            .map_err(|error| format!("scrcpy-server 内嵌资源损坏: {error}"));
+        decode_zstd(SCRCPY_SERVER_ZST)
+            .map_err(|error| format!("scrcpy-server 内嵌资源损坏: {error}"))
     }
     #[cfg(not(feature = "embed-scrcpy-server"))]
     {
@@ -41,8 +42,8 @@ fn scrcpy_server_bytes(app_data_dir: &Path) -> Result<Vec<u8>, String> {
         super::component_store::download_component(app_data_dir, &spec, &no_progress, &no_cancel)?;
         let bytes = std::fs::read(&component)
             .map_err(|error| format!("读取安卓投屏组件失败: {error}"))?;
-        return decode_zstd(&bytes)
-            .map_err(|error| format!("安卓投屏组件解码失败: {error}"));
+        decode_zstd(&bytes)
+            .map_err(|error| format!("安卓投屏组件解码失败: {error}"))
     }
 }
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;

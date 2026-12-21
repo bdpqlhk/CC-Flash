@@ -8,6 +8,7 @@
 //!
 //! 视频编码全部走系统硬件编码器: 相比内嵌 openh264 软编,
 //! 二进制体积减少约 0.5MB, 编码延迟与功耗显著更优。
+#![allow(dead_code)] // VideoToolbox 采集附件/常量管线(实验层预留), 2026-12-21 CI 门禁
 
 use super::encode::{even_dimension, fit_even_dimensions, EncodeOptions, EncodedPacket, EncodeStats};
 use std::collections::VecDeque;
@@ -363,7 +364,7 @@ impl H264Pipeline {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                 );
-                CFRelease(props as *mut c_void);
+                CFRelease(props);
                 CVPixelBufferRelease(pixel_buffer);
                 if status != 0 {
                     return Err(format!("VT 编码帧失败: code={status}"));
@@ -442,7 +443,7 @@ impl Drop for H264Pipeline {
                 // 冲刷未编码帧后销毁会话
                 let _ = VTCompressionSessionCompleteFrames(self.session, CMTimeMake(0, 1));
                 VTCompressionSessionInvalidate(self.session);
-                CFRelease(self.session as *mut c_void);
+                CFRelease(self.session);
             }
             cf_dict_free(self.source_attrs);
         }

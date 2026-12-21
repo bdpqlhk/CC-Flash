@@ -99,10 +99,9 @@ pub(crate) fn emergency_stop_from_local() -> bool {
     if session.state == model::ShareState::Ended {
         return false;
     }
-    let ended = supervisor()
+    supervisor()
         .control(&session.session_id, supervisor::ControlAction::End)
-        .is_ok();
-    ended
+        .is_ok()
 }
 
 #[cfg(not(feature = "share-desktop"))]

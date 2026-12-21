@@ -19,7 +19,7 @@
 //! 失败模型：监督线程启动失败 → 会话回退仅观看；单次开链失败 → 降级提示后下一轮重试。
 
 use super::input::{
-    CapabilitiesPublisher, ControlCapabilities, InputEvent, InputHandle, TouchPhase,
+    CapabilitiesPublisher, ControlCapabilities, InputEvent, InputHandle,
 };
 use serialport::SerialPort;
 use std::collections::HashMap;
@@ -648,6 +648,7 @@ fn send_text(
 
 #[cfg(test)]
 mod tests {
+    use crate::phone_mirror::input::TouchPhase;
     use super::*;
     use std::sync::mpsc;
 

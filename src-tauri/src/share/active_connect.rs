@@ -1,3 +1,4 @@
+#![allow(dead_code)] // pending_json 为远控流程预留序列化层, 2026-12-21 CI 门禁
 use super::{
     device_identity::{
         control_code_from_public_key, decode_public_key, device_id_from_public_key,

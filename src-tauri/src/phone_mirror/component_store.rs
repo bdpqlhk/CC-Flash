@@ -10,6 +10,7 @@
 //! 健壮性约束：下载写临时文件 → sha256 校验 → 原子 rename；校验失败删除残留；
 //! 下载源经独立组件仓库配置（CCFLASH_COMPONENT_REPO_URL / component-repo.json），无单独信任面。
 #![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
+#![allow(dead_code)] // 组件商店条目含多平台矩阵(X64 解包/read_component/仓库配置等按目标启用), 2026-12-21 CI 门禁
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};

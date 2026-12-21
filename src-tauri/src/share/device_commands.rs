@@ -1,7 +1,7 @@
 // cfg-exclusive feature blocks keep enabled and disabled command paths adjacent for auditability;
 // only one block is compiled, so explicit returns are clearer than duplicating every wrapper.
 #![allow(clippy::needless_return)]
-#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
+#![allow(dead_code)] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
 
 use serde_json::{json, Value};
 

@@ -5,13 +5,13 @@
 //!   - 本机无凭据且配置了云端代理(CCFLASH_RELAY_URL + CCFLASH_RELAY_HOST_TOKEN):
 //!     连 {ws(s)://base}/cloud/iflytek, 握手带 Authorization: Bearer <访问令牌>;
 //!     后续音视频/文本帧协议与直连完全相同(签名与上游 Key 只存在云端代理)。
-//! 两者都未配置时端点仍可升级, 但立即回 `not_configured` —— 前端据此回落 Web Speech。
-//! 协议(实时语音转写大模型版): 端点 wss://office-api-ast-dx.iflyaisol.com/ast/communicate/v1,
-//! 握手 query 携带 appId/accessKeyId/utc/lang/audio_encode/samplerate + HmacSHA1 签名
-//! (参数升序排列、键值分别 urlencode、"k=v&" 拼接后以 accessKeySecret 做 HmacSHA1 再 base64)。
-//! 音频: 二进制帧直传(16k/16bit/单声道 raw PCM, 建议 40ms/1280B); 结束: 文本 {"end":true};
-//! 结果: {"msg_type":"result","data":{"cn":{"st":{"rt":[{"ws":[{"cw":[{"w":..}]}]}]}}},"data.ls":末帧}。
-//! 心跳: 讯飞会发 Ping —— 必须回 Pong, 否则网关会正常关闭会话(tokio-tungstenite 不自动回)。
+//!     两者都未配置时端点仍可升级, 但立即回 `not_configured` —— 前端据此回落 Web Speech。
+//!   - 协议(实时语音转写大模型版): 端点 wss://office-api-ast-dx.iflyaisol.com/ast/communicate/v1,
+//!     握手 query 携带 appId/accessKeyId/utc/lang/audio_encode/samplerate + HmacSHA1 签名
+//!     (参数升序排列、键值分别 urlencode、"k=v&" 拼接后以 accessKeySecret 做 HmacSHA1 再 base64)。
+//!   - 音频: 二进制帧直传(16k/16bit/单声道 raw PCM, 建议 40ms/1280B); 结束: 文本 {"end":true};
+//!   - 结果: {"msg_type":"result","data":{"cn":{"st":{"rt":[{"ws":[{"cw":[{"w":..}]}]}]}}},"data.ls":末帧}。
+//!   - 心跳: 讯飞会发 Ping —— 必须回 Pong, 否则网关会正常关闭会话(tokio-tungstenite 不自动回)。
 #![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内, 允许跨平台死代码(2026-12-21 CI)
 
 use super::cloud_proxy::{self, CloudProxyConfig};

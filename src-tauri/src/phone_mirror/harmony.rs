@@ -45,7 +45,8 @@ fn video_bridge_bytes(data_dir: &Path) -> Result<Vec<u8>, ComponentResourceError
     let _ = &data_dir; // mirror-harmony 走内嵌，不需要目录；非内嵌形态由下方使用
     #[cfg(feature = "mirror-harmony")]
     {
-        return Ok(VIDEO_BRIDGE.as_slice().to_vec());
+        // 互斥 cfg 块作为函数尾表达式(与下方组件分支二选一, clippy: return 多余)
+        Ok(VIDEO_BRIDGE.as_slice().to_vec())
     }
     #[cfg(not(feature = "mirror-harmony"))]
     let _ = &data_dir;
@@ -110,6 +111,7 @@ fn component_bytes(
     }
 }
 
+#[allow(dead_code)]
 fn component_missing(specs: &[&'static str]) -> ComponentResourceError {
     ComponentResourceError::Missing("鸿蒙投屏组件", specs.to_vec())
 }
@@ -889,7 +891,7 @@ fn materialize_harmony_bridge(
     // 每次启动都明确加载当前构建内嵌的桥接版本。
     let name = format!("harmony-bridge-{:x}.jar", Sha256::digest(&bytes));
     write_resource(dir, &name, &bytes, false)
-        .map_err(|error| ComponentResourceError::Decode(error))
+        .map_err(ComponentResourceError::Decode)
 }
 
 fn materialize_hosscrcpy(
@@ -936,7 +938,7 @@ fn materialize_hosscrcpy(
         pack_embedded,
     )?;
     let packed = write_resource(dir, "hosscrcpy.pack", &pack_bytes, false)
-        .map_err(|error| ComponentResourceError::Decode(error))?;
+        .map_err(ComponentResourceError::Decode)?;
     let temp = dir.join(format!(".hosscrcpy-{}.tmp.jar", std::process::id()));
     let _ = std::fs::remove_file(&temp);
     let mut command = Command::new(&unpacker);
@@ -963,7 +965,7 @@ fn materialize_hosscrcpy(
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&temp);
         })
-        .map_err(|error| ComponentResourceError::Decode(error))?;
+        .map_err(ComponentResourceError::Decode)?;
     if actual != HOSCRCPY_JAR_SHA256 {
         let _ = std::fs::remove_file(&temp);
         return Err(ComponentResourceError::Decode("鸿蒙投屏组件完整性校验失败".into()));

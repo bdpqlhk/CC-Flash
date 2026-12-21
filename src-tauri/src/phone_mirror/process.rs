@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))] // Linux 目标: 消费端在其他平台门控内(2026-12-21 CI)
 use super::provider::StopMode;
 use std::io::Read;
 use std::process::{Child, Command};

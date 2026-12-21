@@ -336,7 +336,7 @@ pub(crate) fn start(
         input,
         control,
         capture_stop,
-        remote: remote_video.map(|transport| Mutex::new(transport)),
+        remote: remote_video.map(Mutex::new),
     };
     let snapshot = active.snapshot();
     if SHUTTING_DOWN.load(Ordering::Acquire) {

@@ -62,6 +62,7 @@ pub(crate) fn router() -> Router<PathBuf> {
         .route("/ws/share", get(share_ws))
 }
 
+#[allow(clippy::result_large_err)]
 fn lan_only(addr: SocketAddr) -> Result<(), Response> {
     if direct_lan_ip(addr.ip()) {
         Ok(())
