@@ -37,6 +37,10 @@ const identityInfo = ref({
 });
 const trustedDevices = ref([]);
 const pairingCodeInput = ref("");
+// 六格验证码呈现(样式层, 图11 参照): 逻辑输入仍是原单输入框(v-model 不变),
+// 六格只渲染已输入字符 + 焦点框; 点击格群聚焦隐藏输入框
+const codeInputEl = ref(null);
+const codeFocused = ref(false);
 const diagnostics = ref(null);
 const networkBoundaryOpen = ref(false);
 let pollTimer = 0;
@@ -1046,19 +1050,38 @@ onUnmounted(() => {
               </div>
 
               <div class="ap-quick-connect">
-                <input
-                  v-model="pairingCodeInput"
-                  @input="pairingCodeInput = pairingCodeInput.replace(/\D/g, '').slice(0, 6)"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  maxlength="6"
-                  placeholder="输入 6 位连接码"
+                <div class="ap-code-row-head">
+                  <span class="ap-code-label">对方的控制码</span>
+                  <button class="ap-code-clear" type="button" aria-label="清空连接码" @click="pairingCodeInput = ''; codeInputEl?.focus()">清空</button>
+                </div>
+                <div
+                  class="ap-code-boxes"
+                  role="group"
                   aria-label="输入对方 6 位连接码"
-                  @keydown.enter.prevent="connectByCode"
+                  @click="codeInputEl?.focus()"
                 >
-                <button class="ap-btn primary" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
-                  {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
-                </button>
+                  <span
+                    v-for="(_, i) in 6"
+                    :key="i"
+                    class="ap-code-box"
+                    :class="{ filled: i < pairingCodeInput.length, focus: codeFocused && i === pairingCodeInput.length }"
+                    aria-hidden="true"
+                  >{{ pairingCodeInput[i] || "" }}</span>
+                  <input
+                    ref="codeInputEl"
+                    v-model="pairingCodeInput"
+                    class="ap-code-input"
+                    @input="pairingCodeInput = pairingCodeInput.replace(/\D/g, '').slice(0, 6)"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    maxlength="6"
+                    aria-label="输入对方 6 位连接码"
+                    @focus="codeFocused = true"
+                    @blur="codeFocused = false"
+                    @keydown.enter.prevent="connectByCode"
+                  >
+                </div>
+                <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
               </div>
               <div v-if="busy === 'code-connect'" class="ap-connect-stage" role="status" aria-live="polite">
                 <span>{{ connectStage }}</span>
@@ -1080,6 +1103,9 @@ onUnmounted(() => {
                 </div>
                 <p class="ap-quality-desc" aria-live="polite">{{ qualityDesc }}</p>
               </div>
+              <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
+                {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
+              </button>
 
             </aside>
 
@@ -1169,20 +1195,42 @@ onUnmounted(() => {
                 <span>输入对方电脑显示的本机连接码，连接成功后自动保存。</span>
               </div>
               <div class="ap-quick-connect">
-                <input
-                  v-model="pairingCodeInput"
-                  @input="pairingCodeInput = pairingCodeInput.replace(/\D/g, '').slice(0, 6)"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  maxlength="6"
-                  placeholder="输入 6 位连接码"
+                <div class="ap-code-row-head">
+                  <span class="ap-code-label">对方的控制码</span>
+                  <button class="ap-code-clear" type="button" aria-label="清空连接码" @click="pairingCodeInput = ''; codeInputEl?.focus()">清空</button>
+                </div>
+                <div
+                  class="ap-code-boxes"
+                  role="group"
                   aria-label="输入对方 6 位连接码"
-                  @keydown.enter.prevent="connectByCode"
+                  @click="codeInputEl?.focus()"
                 >
-                <button class="ap-btn primary" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
-                  {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
-                </button>
+                  <span
+                    v-for="(_, i) in 6"
+                    :key="i"
+                    class="ap-code-box"
+                    :class="{ filled: i < pairingCodeInput.length, focus: codeFocused && i === pairingCodeInput.length }"
+                    aria-hidden="true"
+                  >{{ pairingCodeInput[i] || "" }}</span>
+                  <input
+                    ref="codeInputEl"
+                    v-model="pairingCodeInput"
+                    class="ap-code-input"
+                    @input="pairingCodeInput = pairingCodeInput.replace(/\D/g, '').slice(0, 6)"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    maxlength="6"
+                    aria-label="输入对方 6 位连接码"
+                    @focus="codeFocused = true"
+                    @blur="codeFocused = false"
+                    @keydown.enter.prevent="connectByCode"
+                  >
+                </div>
+                <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
               </div>
+              <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
+                {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
+              </button>
               <div v-if="busy === 'code-connect'" class="ap-connect-stage" role="status" aria-live="polite">
                 <span>{{ connectStage }}</span>
                 <button class="ap-link" type="button" @click="cancelConnect">取消等待</button>
@@ -1497,13 +1545,35 @@ onUnmounted(() => {
 .ap-own-code b { margin-left: auto; color: var(--accent-text); font: 750 16px/1 var(--rw-mono); letter-spacing: .12em; }
 .ap-own-code .icon { width: 14px; height: 14px; color: var(--accent-text); }
 .ap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.ap-quick-connect { display: flex; gap: 7px; margin-top: 10px; }
-.ap-quick-connect input {
-  min-width: 0; flex: 1; height: 38px; padding: 0 10px; border: 1px solid var(--rw-line-strong);
-  border-radius: 9px; outline: none; background: var(--bg2); color: var(--rw-text); font: 650 13px/1 var(--rw-mono);
-  letter-spacing: .1em;
+/* 六格连接码(参照图11): 逻辑输入隐藏置顶, 六格只渲染字符/焦点框;
+   触控/点击任意格聚焦隐藏输入框, 保留原 v-model 与回车提交不变 */
+.ap-quick-connect { margin-top: 10px; }
+.ap-code-row-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.ap-code-label { color: var(--rw-text); font-size: 12px; font-weight: 750; }
+.ap-code-clear { border: 0; background: none; padding: 2px 4px; color: var(--rw-blue); font-size: 12px; font-weight: 600; cursor: pointer; }
+.ap-code-clear:hover { color: var(--accent-text); }
+.ap-code-boxes { position: relative; display: flex; gap: 8px; cursor: text; }
+.ap-code-box {
+  flex: 1 1 0; height: 52px; display: grid; place-items: center;
+  border: 1.5px solid var(--rw-line-strong); border-radius: 12px;
+  background: var(--bg2); color: var(--rw-text);
+  font: 700 22px/1 var(--rw-mono);
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
-.ap-quick-connect input:focus { border-color: var(--rw-blue); box-shadow: 0 0 0 3px var(--accent-bg); }
+.ap-code-box.filled { border-color: var(--rw-blue); }
+.ap-code-box.focus { border-color: var(--rw-blue); box-shadow: 0 0 0 3px var(--accent-bg); }
+.ap-code-box.focus:not(.filled)::after {
+  content: ""; width: 1.5px; height: 24px; background: var(--rw-text);
+  animation: apCodeCaret 1.1s steps(1) infinite;
+}
+@keyframes apCodeCaret { 50% { opacity: 0; } }
+.ap-code-input {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  border: 0; padding: 0; background: none; color: transparent; outline: none;
+  caret-color: transparent; font-size: 16px;
+}
+.ap-code-hint { margin: 8px 0 0; color: var(--rw-muted); font-size: 11.5px; line-height: 1.5; }
+.ap-code-connect { width: 100%; min-height: 42px; margin-top: 12px; font-size: 13px; }
 .ap-device-list { display: grid; align-content: start; }
 .ap-device-row { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rw-line); }
 .ap-device-row:last-child { border-bottom: 0; }
@@ -1670,16 +1740,14 @@ onUnmounted(() => {
 .ap-diag-card {
   border-color: var(--card-border);
 }
-.ap-quick-connect input {
+.ap-code-box {
   border-color: var(--card-border);
   background: var(--bg2);
   color: var(--text);
 }
-.ap-quick-connect input::placeholder { color: var(--text3); }
-.ap-quick-connect input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-bg);
-}
+.ap-code-box.filled,
+.ap-code-box.focus { border-color: var(--accent); }
+.ap-code-box.focus { box-shadow: 0 0 0 3px var(--accent-bg); }
 .ap-own-code,
 .ap-ico,
 .ap-avatar,
@@ -1770,9 +1838,8 @@ onUnmounted(() => {
   .ap-phone-row { flex-direction: column; align-items: center; gap: 16px; }
   .ap-phone-row .ap-host-copy { width: 100%; max-width: none; }
   .ap-quality-seg button { min-height: 40px; }
-  .ap-quick-connect { flex-direction: column; }
-  .ap-quick-connect input,
-  .ap-quick-connect .ap-btn { min-height: 44px; width: 100%; }
+  .ap-code-box { height: 48px; }
+  .ap-code-connect { min-height: 44px; }
   .ap-diagnostic-metrics { grid-template-columns: 1fr 1fr; }
   .ap-audit-list > div { grid-template-columns: 80px 74px minmax(0, 1fr); }
   .ap-audit-list em { display: none; }
@@ -1792,8 +1859,8 @@ onUnmounted(() => {
   .ap-details summary {
     min-height: 44px;
   }
-  /* 触屏输入 16px: 防 iOS WebView 聚焦自动放大 */
-  .ap-quick-connect input { font-size: 16px; }
+  /* 触屏输入 16px: 防 iOS WebView 聚焦自动放大(隐藏输入框保持该字号) */
+  .ap-code-input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rw-page, .rw-spinner, .ap-btn { animation: none; transition: none; }
