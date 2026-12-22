@@ -26,7 +26,10 @@ pub(crate) mod controller_window;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod local_connect;
 #[cfg(feature = "share-desktop")]
-pub(crate) use crate::protocol::{model, worker_protocol};
+pub(crate) use crate::protocol::model;
+// worker_protocol 只被非安卓路径消费(2026-12-22 android-check: 安卓 unused import)
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
+pub(crate) use crate::protocol::worker_protocol;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod pairing;
 #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
@@ -45,18 +48,23 @@ mod worker;
 #[cfg(all(test, feature = "share-desktop"))]
 mod tests;
 
-#[cfg(feature = "share-desktop")]
+// 与 supervisor 模块同参(安卓上模块缺席, 2026-12-22 android-check 实锤 E0432)
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 pub(crate) use supervisor::supervisor;
 
 #[cfg(feature = "share-desktop")]
 pub(crate) fn end_for_service_stop() {
     #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
     active_connect::end_for_service_stop();
-    supervisor().end_for_service_stop();
-    worker::stop_all();
+    // supervisor/worker 模块在安卓缺席(2026-12-22 android-check 实锤 E0433)
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
+    {
+        supervisor().end_for_service_stop();
+        worker::stop_all();
+    }
 }
 
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 pub(crate) fn emergency_stop_from_local() -> bool {
     let Some(session) = supervisor().status() else {
         return false;
@@ -69,7 +77,7 @@ pub(crate) fn emergency_stop_from_local() -> bool {
         .is_ok()
 }
 
-#[cfg(not(feature = "share-desktop"))]
+#[cfg(any(not(feature = "share-desktop"), target_os = "android"))]
 pub(crate) fn emergency_stop_from_local() -> bool {
     false
 }

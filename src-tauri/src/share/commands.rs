@@ -244,7 +244,9 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
             })
         })
     }
-    #[cfg(not(feature = "share-desktop"))]
+    // 与首分支互补: 安卓+默认特性(feature ON 且模块缺席)同样落到此兜底
+    // (2026-12-22 android-check 实锤 E0317: 原两 cfg 在该组合双双关闭, 函数尾无值)
+    #[cfg(any(not(feature = "share-desktop"), target_os = "android"))]
     {
         json!({
             "ok": true,
