@@ -387,20 +387,25 @@ jobs:
           # 单包 arm64-v8a: 覆盖 Android 7.0+(minSdk 24) 主流 64 位机型, 不再发 4 个 ABI 分包。
           # 正式 Release 一律拒绝 debug 兜底: debug 包 debuggable、每次签名不同无法覆盖升级,
           # 一旦以 --debug 混进公开 Release 就是用户装不上的"正式版"。缺 Secrets 直接失败。
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KS_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Android 发布证书 Secrets(ANDROID_KEYSTORE_BASE64/PASSWORD/KEY_ALIAS/KEY_PASSWORD)不完整，正式 Release 拒绝以 debug 包发布"
-            exit 1
+          # 2026-12-21 用户决策: 正式 Release 不再强制签名校验——缺 Secrets 时直接出 debug 签名 APK
+          VARIANT=release
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export CC_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            export CC_KEYSTORE_PASSWORD="$KS_PASSWORD"
+            export CC_KEY_ALIAS="$KEY_ALIAS"
+            export CC_KEY_PASSWORD="$KEY_PASSWORD"
+          else
+            echo "::warning::未配置签名 Secrets，本次以 debug 签名打包(2026-12-21 用户决策)"
+            VARIANT=debug
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-          export CC_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
-          export CC_KEYSTORE_PASSWORD="$KS_PASSWORD"
-          export CC_KEY_ALIAS="$KEY_ALIAS"
-          export CC_KEY_PASSWORD="$KEY_PASSWORD"
-          node scripts/android-apk.mjs clean release
+          node scripts/android-apk.mjs clean "$VARIANT"
           # --split-per-abi: 只出 arm64-v8a 单包；缺这个参数时 Tauri 会产出
           # universal APK（含全部 ABI），体积变大且与校验脚本的 native-code
           # 断言不一致（2026-11-30 v1.3.0.3/v1.3.0.4 实测）。
-          npx tauri android build --apk --split-per-abi --target aarch64
+          # 安卓移动壳构建: 排除桌面共享栈(default 的 share-desktop/share-v6 在安卓目标
+          # 级联缺位), 只带投屏与传输所需(2026-12-21 用户决策)
+          npx tauri android build --apk --split-per-abi --target aarch64 --no-default-features --features phone-mirror,embed-scrcpy-server
 
       # 只构建 arm64-v8a 一个 flavor; 文件名仍映射为标准 ABI 名, 方便用户确认机型
       - name: 重命名产物(arm64-v8a)
