@@ -454,13 +454,20 @@ body:has(.pm-page) .toast-container {
   min-height: 38px;
   padding: 7px 16px;
   border-radius: 10px;
+  /* 环线描边(参照图10 描边按钮语言): 1.5px 主题强调色环, 让安静按钮读得出"可点"
+     (2026-12-22 用户反馈: 连接指南/设置无线配对/连接鸿蒙无线 三个按钮无边界感) */
+  border: 1.5px solid var(--pm-blue);
   background: var(--pm-fill);
   color: var(--pm-ink);
   font-size: 12px;
   font-weight: 550;
 }
 
-.pm-method-secondary:hover:not(:disabled) { background: var(--pm-fill-hover); }
+.pm-method-secondary:hover:not(:disabled) {
+  background: var(--pm-fill-hover);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
 .pm-method-secondary:active:not(:disabled) { background: var(--pm-fill-active); }
 .pm-method-secondary:disabled { opacity: .38; cursor: not-allowed; }
 

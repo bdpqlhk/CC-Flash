@@ -1462,7 +1462,14 @@ onUnmounted(() => {
   flex: 1 1 0; min-height: 32px; padding: 5px 4px; border: 0; border-radius: 8px;
   background: transparent; color: var(--rw-muted); font-size: 12px; font-weight: 700; white-space: nowrap;
 }
-.ap-quality-seg button.active { background: var(--card); color: var(--rw-text); }
+/* 选中凸显(2026-12-22 用户反馈: 原选中=card 底色无色彩感):
+   主题强调色内环 1.5px + 10% 强调底 + 强调字色, 亮/暗主题经 --accent 系自适应 */
+.ap-quality-seg button.active {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  font-weight: 800;
+}
 .ap-quality-desc { margin: 7px 0 0; color: var(--rw-muted); font-size: 11.5px; line-height: 1.5; }
 .ap-connect-list { margin-top: 14px; max-height: 236px; overflow-y: auto; }
 .ap-connect-empty {
