@@ -320,6 +320,7 @@ jobs:
 
   # ---- Android: arm64-v8a 单包(必须用发布证书 Secrets 走 release 签名; 缺失则 job 失败) ----
   android:
+    if: false
     needs: [prepare, test, desktop]   # 草稿已由 prepare 建好; test 失败不得构建/上传 APK
     # desktop 任一平台失败不连坐 APK 发布; prepare/test 失败或用户取消时不跑
     if: ${{ always() && needs.prepare.result == 'success' && needs.test.result == 'success' && needs.desktop.result != 'cancelled' }}
