@@ -105,29 +105,29 @@ fn engine_file_name() -> &'static str {
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn engine_pack_size() -> u64 {
-    1_392_067 // engine-1.3.3-darwin-aarch64.zst (scripts/engine-pack.sh 产出, 2026-12-22, 含 cf_str NUL 修复)
+    1417174 // engine 包(engine-pack 工作流自动回填 2026-12-22)
 }
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn engine_pack_sha256() -> &'static str {
-    "cbf72d13d33f69dddc3f57178fb8dc2cbb1924d9a97961a748ee7122dbb97b3e"
+    "aa9286bcd299eb65daf6af743cb9be0f99a5873d5841f64d932c5d3aa40e8c7a"
 }
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
 fn engine_pack_size() -> u64 {
-    1_453_500 // engine-1.3.3-darwin-x86_64.zst (scripts/engine-pack.sh 交叉产出, 2026-12-22)
+    1454637 // engine 包(engine-pack 工作流自动回填 2026-12-22)
 }
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
 fn engine_pack_sha256() -> &'static str {
-    "2cb56603000132a32270d4be9d77d7f1783169ae6f004ff945f80b512ab24487"
+    "1909671d1829a212a09246f76e4a9900e2574550195355e8e8a1fd6383003e7e"
 }
 // windows 块由 engine-pack.yml 工作流自动回填(构建产出 → scripts/engine-pack-backfill.py
 // 校验并落盘 → 提交本文件); pending/0 时下载侧防呆拒绝, 不允许错误安装。
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_size() -> u64 {
-    0
+    1559487 // engine 包(engine-pack 工作流自动回填 2026-12-22)
 }
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_sha256() -> &'static str {
-    "pending"
+    "ec015ec42cbaf186cba6f875eb1da5c92e6174c8437a350914c5f7e4b3d9c2fc"
 }
 #[cfg(not(any(
     all(target_arch = "aarch64", target_os = "macos"),
