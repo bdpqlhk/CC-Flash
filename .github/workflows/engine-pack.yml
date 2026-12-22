@@ -39,31 +39,35 @@ env:
 
 jobs:
   # ---- 各平台构建打包(含该平台 cfg 的 clippy 门禁, 编译不过不进包) ----
+  # mac 双目标合并到单 runner 顺序构建(2026-12-22 实锤: 独立 aarch64 矩阵腿连续两轮
+  # 排队 15+14 分钟从未被分配 runner 随 run 取消, 同标签 x64 腿 5 分钟到手 —— 合并后
+  # 被饿死的队列位物理消失; targets 语义 = "triple:platform" 空格分隔列表)
   pack:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            platform: windows-x86_64
+            targets: "x86_64-pc-windows-msvc:windows-x86_64"
           - os: macos-latest
-            target: aarch64-apple-darwin
-            platform: darwin-aarch64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            platform: darwin-x86_64
+            targets: "aarch64-apple-darwin:darwin-aarch64 x86_64-apple-darwin:darwin-x86_64"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.99.1"
-          targets: ${{ matrix.target }}
+          targets: "aarch64-apple-darwin x86_64-apple-darwin"
+        if: runner.os == 'macOS'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+          targets: "x86_64-pc-windows-msvc"
+        if: runner.os == 'Windows'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: engine-${{ matrix.platform }}
+          key: engine-${{ matrix.os }}
       - name: 读版本号(包名与 engine_pack.rs 的 CARGO_PKG_VERSION 同源)
         id: ver
         shell: bash
@@ -91,30 +95,32 @@ jobs:
           [ -n "$exe" ] || { echo "✘ 解压后未找到 zstd.exe"; exit 1; }
           echo "$(dirname "$exe")" >> "$GITHUB_PATH"
           "$exe" --version
-      - name: clippy（本平台 cfg 门禁, 零警告）
-        run: cargo clippy -p ccflash-engine --lib --bins --target ${{ matrix.target }} -- -D warnings
-      - name: 构建引擎(release)
-        run: cargo build --release -p ccflash-engine --target ${{ matrix.target }}
-      - name: 打包与指纹
+      - name: clippy + 构建 + 打包 + 指纹(逐目标)
         shell: bash
         run: |
           set -euo pipefail
           ver="${{ steps.ver.outputs.version }}"
-          platform="${{ matrix.platform }}"
-          ext=""; [[ "${{ matrix.os }}" == windows* ]] && ext=".exe"
-          bin="target/${{ matrix.target }}/release/ccflash-engine${ext}"
-          [ -f "$bin" ] || { echo "✘ 未找到 $bin"; exit 1; }
           out="engine-pack-out"; mkdir -p "$out"
-          name="engine-${ver}-${platform}.zst"
-          zstd -19 -f -q "$bin" -o "$out/$name"
-          size=$(stat -f%z "$out/$name" 2>/dev/null || stat -c%s "$out/$name")
-          sha=$(sha256sum "$out/$name" | awk '{print $1}')
-          printf '{"platform":"%s","filename":"%s","size":%s,"sha256":"%s"}\n' \
-            "$platform" "$name" "$size" "$sha" > "$out/fingerprint-${platform}.json"
-          cat "$out/fingerprint-${platform}.json"
+          ext=""; [[ "${{ matrix.os }}" == windows* ]] && ext=".exe"
+          for entry in ${{ matrix.targets }}; do
+            target="${entry%%:*}"; platform="${entry#*:}"
+            echo "==> [$target] clippy 零警告门禁"
+            cargo clippy -p ccflash-engine --lib --bins --target "$target" -- -D warnings
+            echo "==> [$target] release 构建"
+            cargo build --release -p ccflash-engine --target "$target"
+            bin="target/$target/release/ccflash-engine${ext}"
+            [ -f "$bin" ] || { echo "✘ 未找到 $bin"; exit 1; }
+            name="engine-${ver}-${platform}.zst"
+            zstd -19 -f -q "$bin" -o "$out/$name"
+            size=$(stat -f%z "$out/$name" 2>/dev/null || stat -c%s "$out/$name")
+            sha=$(sha256sum "$out/$name" | awk '{print $1}')
+            printf '{"platform":"%s","filename":"%s","size":%s,"sha256":"%s"}\n' \
+              "$platform" "$name" "$size" "$sha" > "$out/fingerprint-${platform}.json"
+            cat "$out/fingerprint-${platform}.json"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: engine-pack-${{ matrix.platform }}
+          name: engine-pack-${{ matrix.os }}
           path: engine-pack-out/
           if-no-files-found: error
 
