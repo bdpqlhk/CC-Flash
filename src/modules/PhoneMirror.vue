@@ -243,6 +243,8 @@ let wheelTimer = null;
 let composing = false;
 let heldKeys = new Map();
 let startTimer = null;
+let telemetryTimer = null;
+let telemetryInFlight = false;
 let pendingControlEvent = null;
 let dialogTrigger = null;
 
@@ -327,6 +329,46 @@ const shownFps = computed(() => runtimeStatus.value?.fps || session.value?.fps |
 const firstFrame = computed(() =>
   runtimeStatus.value?.firstFrameMs ?? session.value?.firstFrameMs ?? null,
 );
+const shownBitrate = computed(() =>
+  Number(runtimeStatus.value?.bitrateBps ?? session.value?.bitrateBps ?? 0),
+);
+const shownFrameInterval = computed(() =>
+  Number(runtimeStatus.value?.frameIntervalMs ?? session.value?.frameIntervalMs ?? 0),
+);
+const adaptiveStatus = computed(() =>
+  runtimeStatus.value?.adaptive || session.value?.adaptive || null,
+);
+const adaptiveBadge = computed(() => {
+  const adaptive = adaptiveStatus.value;
+  if (!adaptive) return null;
+  if (adaptive.switching) return { tone: "switching", label: "切换中" };
+  if (adaptive.state === "degraded") return { tone: "degraded", label: "已降档" };
+  if (adaptive.state === "recovering") return { tone: "recovering", label: "回升中" };
+  if (adaptive.state === "unsupported") return { tone: "unsupported", label: "固定画质" };
+  return { tone: "steady", label: "自适应 · 稳定" };
+});
+const ADAPTIVE_STEP_LABELS = {
+  base: "基础档",
+  "frame-rate": "帧率调整",
+  bitrate: "码率调整",
+  resolution: "分辨率调整",
+};
+const adaptiveTitle = computed(() => {
+  const adaptive = adaptiveStatus.value;
+  if (!adaptive) return "";
+  const level = Number(adaptive.level) || 0;
+  const stepLabel = ADAPTIVE_STEP_LABELS[adaptive.step];
+  const bitrate = formatBitrate(adaptive.targetBitrate);
+  const reason = adaptive.reason
+    || (adaptive.supported ? "网络与解码稳定" : "当前设备保持固定画质");
+  return [
+    `当前档位：${adaptive.label || "—"}（第 ${level + 1} 档${stepLabel ? ` · ${stepLabel}` : ""}）`,
+    `目标帧率：${adaptive.targetFps || 0} FPS`,
+    `目标码率：${bitrate || "—"}`,
+    `原因：${reason}`,
+    `关键帧请求：${adaptive.keyframeRequests ?? 0} 次`,
+  ].join("\n");
+});
 const providerDiagnostics = computed(() => {
   const platform = activeDevice.value?.platform;
   return (diagnostics.value?.providers || []).find((provider) => provider.platform === platform)
@@ -374,12 +416,6 @@ function saveQuality(value) {
 
 function toast(message, type = "info") {
   emit("toast", message, type);
-}
-
-function platformIcon(device) {
-  // 已被品牌 SVG 取代; 保留空实现防止遗留调用点报错(如无引用可整段移除)
-  if (device?.platform === "harmony") return "HM";
-  return "AND";
 }
 
 function transportLabel(device) {
@@ -830,6 +866,25 @@ async function startPreviewSession() {
     fps: 28,
     decodedFrames: 218,
     firstFrameMs: 1380,
+    bitrateBps: 6_400_000,
+    frameIntervalMs: 36,
+    droppedFrames: 0,
+    adaptive: {
+      supported: false,
+      state: "unsupported",
+      level: 0,
+      baseLevel: 0,
+      targetFps: 28,
+      targetBitrate: 6_400_000,
+      maxDimension: 0,
+      label: "原画",
+      step: "base",
+      reason: "预览模式不启用自适应",
+      switching: false,
+      waitingKeyframe: false,
+      keyframeRequests: 0,
+      transitions: 0,
+    },
     error: null,
   };
   const canvas = document.createElement("canvas");
@@ -1447,6 +1502,63 @@ function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatBitrate(bps) {
+  const value = Number(bps);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`;
+  if (value >= 1_000) return `${Math.round(value / 1_000)} kbps`;
+  return `${Math.round(value)} bps`;
+}
+
+function stopTelemetryTimer() {
+  if (telemetryTimer) clearInterval(telemetryTimer);
+  telemetryTimer = null;
+}
+
+async function collectPeerTelemetry(connection) {
+  if (!connection || typeof connection.getStats !== "function") return null;
+  const stats = await connection.getStats();
+  let report = null;
+  stats.forEach((entry) => {
+    if (entry?.type !== "inbound-rtp") return;
+    if (entry.kind !== "video" && entry.mediaType !== "video") return;
+    report = entry;
+  });
+  if (!report) return null;
+  const num = (value) => (Number.isFinite(value) ? value : 0);
+  return {
+    framesReceived: num(report.framesReceived),
+    framesDecoded: num(report.framesDecoded),
+    framesDropped: num(report.framesDropped),
+    bytesReceived: num(report.bytesReceived),
+  };
+}
+
+async function reportTelemetryTick() {
+  if (disposed || previewMode.value || telemetryInFlight) return;
+  const connection = peer;
+  const sessionId = session.value?.sessionId;
+  if (!connection || !sessionId || state.value !== "streaming") return;
+  telemetryInFlight = true;
+  try {
+    const report = await collectPeerTelemetry(connection);
+    // getStats 返回前会话可能已切换或停止，只有同一连接/会话才上报。
+    if (!report || disposed || previewMode.value) return;
+    if (peer !== connection || session.value?.sessionId !== sessionId) return;
+    await invoke("phone_mirror_telemetry_cmd", {
+      sessionId,
+      framesReceived: report.framesReceived,
+      framesDecoded: report.framesDecoded,
+      framesDropped: report.framesDropped,
+      bytesReceived: report.bytesReceived,
+    });
+  } catch (e) {
+    // 遥测仅用于自适应反馈，失败静默且不影响投屏。
+  } finally {
+    telemetryInFlight = false;
+  }
 }
 
 function clearRecordingTimers() {
@@ -2079,6 +2191,7 @@ onMounted(async () => {
   window.addEventListener("keydown", handleKeydown);
   document.addEventListener("pointerdown", handleDocumentPointerDown);
   document.addEventListener("fullscreenchange", handleFullscreenChange);
+  telemetryTimer = setInterval(() => { void reportTelemetryTick(); }, 1000);
   if (isTauri) {
     void (async () => {
       try {
@@ -2112,6 +2225,7 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true;
   stopStartTimer();
+  stopTelemetryTimer();
   window.removeEventListener("pagehide", handlePageHide);
   window.removeEventListener("blur", handleWindowBlur);
   window.removeEventListener("keydown", handleKeydown);
@@ -2427,7 +2541,8 @@ onUnmounted(() => {
           <footer class="pm-preview-foot">
             <span><i class="pm-dot" :class="streaming ? 'green' : state === 'failed' ? 'red' : 'amber'"></i>{{ streaming ? (controlSupported ? "实时画面 · 可直接操控" : "实时画面 · 仅观看") : statusText }}</span>
             <span v-if="recording" class="pm-recording-status"><i class="pm-dot red"></i>录屏中 {{ recordingClock() }} · {{ formatBytes(recordingSize) }}</span>
-            <span v-if="shownWidth && shownHeight">{{ shownWidth }} × {{ shownHeight }}<template v-if="shownFps"> · {{ shownFps }} FPS</template><template v-if="firstFrame"> · 首帧 {{ (firstFrame / 1000).toFixed(1) }}s</template></span>
+            <span v-if="streaming && adaptiveBadge" class="pm-adaptive" :class="'is-' + adaptiveBadge.tone" :title="adaptiveTitle">{{ adaptiveBadge.label }}</span>
+            <span v-if="shownWidth && shownHeight">{{ shownWidth }} × {{ shownHeight }}<template v-if="shownFps"> · {{ shownFps }} FPS</template><template v-if="shownBitrate > 0"> · {{ formatBitrate(shownBitrate) }}</template><template v-if="shownFrameInterval > 0"> · {{ Math.round(shownFrameInterval) }} ms</template><template v-if="firstFrame"> · 首帧 {{ (firstFrame / 1000).toFixed(1) }}s</template></span>
             <span v-else-if="controlSupported">点击、拖动、滚轮和键盘均可操作手机</span>
           </footer>
         </section>

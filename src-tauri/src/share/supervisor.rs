@@ -376,6 +376,17 @@ impl ShareSupervisor {
         viewer.resume_expires_at = now + RESUME_TTL;
         // 连接代际自增(遍2 中低-4): 旧 socket 的断开回报带旧代际, 不会误撤新租约
         viewer.connection_seq = viewer.connection_seq.saturating_add(1);
+        // 控制中重连轮换输入代际(2026-12-22 深检存疑项实锤): 浏览器刷新/断线重连后
+        // 输入 seq 从头计数, worker 门按 seq 单调判全部 Duplicate, 控制失灵直到
+        // 30s 租约过期重授权。此处轮换 epoch 并同步租约, 主进程 reconcile 检测到
+        // epoch 变化即重发 EnableInput, worker 门以 last_seq=0 重新武装。
+        if session.state == ShareState::InputActive {
+            session.epoch = session.epoch.saturating_add(1);
+            if let Some(lease) = session.lease.as_mut() {
+                lease.epoch = session.epoch;
+            }
+            session.revision = session.revision.saturating_add(1);
+        }
         let viewer_id = viewer.id.clone();
         let connection_seq = viewer.connection_seq;
         let snapshot = session.snapshot(now);
@@ -887,6 +898,21 @@ impl ShareSupervisor {
         );
         Self::broadcast_locked(&inner, snapshot);
         true
+    }
+
+    /// worker 侧采集能力原始位(深检 P2-41 中途采集中断恢复用): 公开快照的
+    /// ShareCapabilities 出于最小暴露原则不携带 capture 字段, 中断检测需要这个
+    /// 内部真值。尚未上报过能力时返回 false(配合主进程侧 capture_confirmed
+    /// 门控, 不会把"还没开始采集"误判为中断)。
+    pub(crate) fn worker_capture_alive(&self, session_id: &str) -> bool {
+        let inner = self.lock();
+        let Some(session) = inner.session.as_ref() else {
+            return false;
+        };
+        if session.id != session_id || session.state == ShareState::Ended {
+            return false;
+        }
+        session.worker_capabilities.capture
     }
 
     /// 输入注入能力异常的降级路径(仅观看, 不结束会话): watchdog 对

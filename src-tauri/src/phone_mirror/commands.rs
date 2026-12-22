@@ -21,6 +21,33 @@ fn valid_android_pairing_input(platform: &str, code: &str) -> bool {
             || super::model::validate_pair_code(code).is_ok())
 }
 
+/// 前端 WebRTC getStats() 解码反馈校验：解码/丢帧数不应超过接收数（留 16 帧乱序余量）。
+#[cfg(all(feature = "phone-mirror", desktop))]
+fn validate_decode_telemetry(
+    frames_received: u64,
+    frames_decoded: u64,
+    frames_dropped: u64,
+    bytes_received: u64,
+) -> Result<super::model::DecodeTelemetry, String> {
+    const FRAME_SLACK: u64 = 16;
+    const MAX_BYTES: u64 = 1 << 42;
+    if frames_decoded > frames_received.saturating_add(FRAME_SLACK) {
+        return Err("解码帧数超过接收帧数".into());
+    }
+    if frames_dropped > frames_received.saturating_add(FRAME_SLACK) {
+        return Err("丢帧数超过接收帧数".into());
+    }
+    if bytes_received > MAX_BYTES {
+        return Err("接收字节数超出范围".into());
+    }
+    Ok(super::model::DecodeTelemetry {
+        frames_received,
+        frames_decoded,
+        frames_dropped,
+        bytes_received,
+    })
+}
+
 #[cfg(desktop)]
 fn desktop_only() -> Result<(), Value> {
     Ok(())
@@ -206,6 +233,20 @@ mod tests {
         assert!(!valid_android_pairing_input("android", "zzzzzz"));
         assert!(!valid_android_pairing_input("harmony", "123456"));
     }
+
+    #[test]
+    fn decode_telemetry_validation_rejects_impossible_reports() {
+        assert!(validate_decode_telemetry(120, 120, 0, 900_000).is_ok());
+        assert!(validate_decode_telemetry(120, 136, 0, 900_000).is_ok());
+        assert!(validate_decode_telemetry(120, 137, 0, 900_000).is_err());
+        assert!(validate_decode_telemetry(120, 118, 2, 900_000).is_ok());
+        assert!(validate_decode_telemetry(120, 118, 136, 900_000).is_ok());
+        assert!(validate_decode_telemetry(120, 118, 137, 900_000).is_err());
+        assert!(validate_decode_telemetry(0, 0, 0, 1 << 42).is_ok());
+        assert!(validate_decode_telemetry(0, 0, 0, (1 << 42) + 1).is_err());
+        // 极大值不能因加法溢出绕过校验
+        assert!(validate_decode_telemetry(u64::MAX, u64::MAX, u64::MAX, 0).is_ok());
+    }
 }
 
 #[tauri::command]
@@ -382,6 +423,62 @@ pub fn phone_mirror_input_cmd(
 }
 
 #[tauri::command]
+pub fn phone_mirror_telemetry_cmd(
+    window: tauri::WebviewWindow,
+    session_id: String,
+    frames_received: u64,
+    frames_decoded: u64,
+    frames_dropped: u64,
+    bytes_received: u64,
+) -> Value {
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
+    if let Err(error) = desktop_only() {
+        return error;
+    }
+    #[cfg(all(feature = "phone-mirror", desktop))]
+    {
+        let report = match validate_decode_telemetry(
+            frames_received,
+            frames_decoded,
+            frames_dropped,
+            bytes_received,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "available": true,
+                    "code": "telemetry-invalid",
+                    "error": error
+                })
+            }
+        };
+        match super::manager::telemetry(&session_id, report) {
+            Ok(()) => json!({ "ok": true, "available": true }),
+            Err(error) => json!({
+                "ok": false,
+                "available": true,
+                "code": "telemetry-failed",
+                "error": error
+            }),
+        }
+    }
+    #[cfg(not(all(feature = "phone-mirror", desktop)))]
+    {
+        let _ = (
+            session_id,
+            frames_received,
+            frames_decoded,
+            frames_dropped,
+            bytes_received,
+        );
+        unavailable()
+    }
+}
+
+#[tauri::command]
 pub async fn phone_mirror_stop_cmd(
     window: tauri::WebviewWindow,
     session_id: Option<String>,
@@ -434,7 +531,12 @@ pub fn phone_mirror_diagnostics_cmd(
 
 /// 手机投屏会话摘要列表（远程设备页"手机"卡片; 多会话全量, 最新在前）。
 #[tauri::command]
-pub fn phone_mirror_session_cmd() -> Value {
+pub fn phone_mirror_session_cmd(window: tauri::WebviewWindow) -> Value {
+    // 与本文件其余投屏命令同口径补 main_window_only(深检 P2-12): Tauri 自定义命令
+    // 不受 capabilities ACL 约束, 任意窗口可调, 会话摘要不应暴露给外源窗口。
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
     #[cfg(feature = "phone-mirror")]
     {
         serde_json::to_value(crate::phone_mirror::manager::session_summaries())

@@ -29,11 +29,13 @@ bash scripts/api-push.sh <标签名>
 
 | 平台 | 产物 |
 | --- | --- |
-| macOS arm64 | `CC-Flash_<ver>_aarch64.dmg`（自定义安装窗） |
+| macOS arm64 | `CC-Flash_<ver>_aarch64.dmg`（自定义安装窗，精简形态 ≈3.1MB） |
 | macOS x64 | `CC-Flash_<ver>_x64.dmg` |
 | Windows x64 | `CC-Flash_<ver>_x64-setup.exe`（NSIS，WebView2 引导器） |
 | Android | `CC-Flash-v<ver>-android-arm64-v8a.apk` |
 | iOS | 不交付（Safari 访问电脑端） |
+
+**组件仓库（能力包懒加载）随版本同步**：引擎能力包（`ccflash-engine` zst，`scripts/engine-pack.sh` 产出）与鸿蒙/AirPlay 组件如有更新，必须先上传组件仓库（Gitee `ccflash-components`，引擎放 `desktop-engine/`）并把新指纹回填 `src-tauri/src/engine_pack.rs` / `component_store.rs` 的 spec 常量——file 名含版本号（`engine-<ver>-<平台>.zst`），升版本自动触发重下；指纹不回填 = 用户下载校验失败。Windows/Linux 引擎包指纹发布后由 CI 产出回填（未回填平台下载前被 pending 哨兵拒绝）。
 
 CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`、`WINDOWS_CERTIFICATE`、`WINDOWS_CERTIFICATE_PASSWORD`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`GITHUB_TOKEN`。**不要把值写进仓库、脚本、日志或 Release 说明。**
 
@@ -44,7 +46,8 @@ CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWOR
 - `npm test`（串行）、`npm run build`、`npm run selftest` 全部通过。
 - `npm run slim` 三遍；`scripts/verify-dmg.sh` 通过；安装窗截图核对；卷/doc 自定义图标位为 `C`。
 - 实机安装/冷启动/大文件/断网重试；目标端单独验证（macOS、Windows、Android、Safari）。
-- 更新 `CHANGELOG.md`、README/README.en、docs（含历史改动记录）到本次代码口径。
+- 更新 `CHANGELOG.md`、README/README.en、docs（含历史改动记录）到本次代码口径；涉及引擎/组件时同步组件仓库产物与指纹（见 §3）。
+- **引擎能力包时序（2026-12-22 起，engine-pack.yml 全自动）**：版本号落定/引擎源码变更后，先让 `engine-pack.yml` 跑完——它构建三平台引擎包、把 sha256/体积自动回填进 `engine_pack.rs`（机器人提交进 main）、推送 `.zst` 到 Gitee 组件仓库 `desktop-engine/`（需仓库 Secret `GITEE_TOKEN`，未配置时跳过上传只出 artifact）。**tag 必须指向含回填提交的 main**，否则发布包里的常量与组件仓库产物不一致，下载侧 sha 校验会拒装。手动触发入口：Actions → 引擎能力包(engine-pack) → Run workflow。
 - 检查 `git status`：没有密钥、证书、个人路径、未跟踪的敏感文件；`git grep` 私钥守卫通过。
 - 版本号照抄用户/维护者给出的值；同版本重发先删旧 tag（本地+远端）再重打，不擅自递增。
 

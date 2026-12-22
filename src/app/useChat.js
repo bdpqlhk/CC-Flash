@@ -78,8 +78,8 @@ export function useChat({
       // 期间 loadingChat 恒 true, WS 触发的补拉全部只排队不执行(聊天停更)。
       const d = await r.json();
       if (epoch !== sessionEpochOf()) {
-        // 只复位本代际: 新代际已在途时不得击穿其互斥闸(第三轮终局 P3)
-        if (epoch === sessionEpochOf()) loadingChat = false;
+        // 迟到响应不复位互斥闸(新代际已在途时不得击穿, 第三轮终局 P3);
+        // 复位由新代际的 resetSessionState → resetChatInflight 兜底
         if (reloadChatQueued) { reloadChatQueued = false; loadChat(); }
         return;
       }

@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: >
           python scripts/share-encode-smoke.py
-          --binary src-tauri/target/release/CC-Flash
+          --binary target/release/CC-Flash
           --quality hd
           --duration 10
           --max-first-frame-ms 5000

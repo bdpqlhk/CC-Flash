@@ -48,7 +48,7 @@ def expected_encode_size(source_width: int, source_height: int, quality: str) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default="src-tauri/target/debug/CC-Flash")
+    parser.add_argument("--binary", default="target/debug/CC-Flash")
     parser.add_argument("--timeout", type=float, default=12.0)
     parser.add_argument("--quality", choices=("smooth", "hd"), default="smooth")
     parser.add_argument(

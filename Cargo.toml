@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri", "engine"]
+
+# 发布构建体积优化: 去符号 + LTO + 单编译单元 + 尺寸优先
+# (workspace 根统一管理 profile; 成员 crate 不得重复定义)
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
+opt-level = "z"   # 尺寸极致(实测对比 "s" 后定夺, IO 型工具 CPU 占用低)
+panic = "abort"
+debug = false
+incremental = false
+# 构建脚本用更高优化级别: 只影响构建期速度, 不增大最终产物
+[profile.release.build-override]
+opt-level = 3

@@ -619,12 +619,12 @@ impl Session {
                     | ShareState::InputActive
                     | ShareState::Reconnecting
             );
-        // trust 层仅桌面+非安卓存在; 移动目标该判定恒 false(2026-12-21 安卓门禁)
+        // trust 判定经 trust_hook 注入(仅主进程有设备身份栈; 引擎/移动目标未注入恒拒绝)
         #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
         let can_request_control = self.permission == PermissionMode::ControlRequestable
             && self.state == ShareState::ViewOnly
             && self.viewer.is_some()
-            && super::trust::control_trust().allowed;
+            && super::trust_hook::control_trust().0;
         #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
         let can_request_control = false;
         let worker_connected = self
@@ -638,24 +638,22 @@ impl Session {
             && self.worker_capabilities.encode
             && self.worker_capabilities.webrtc;
         #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-        let (trust_allowed_ref, trust_reason) = {
-            let trust = super::trust::control_trust();
-            (trust.allowed, trust.reason.as_str())
-        };
+        let (trust_allowed_ref, trust_reason) = super::trust_hook::control_trust();
         #[cfg(not(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios")))))]
-        let (trust_allowed_ref, trust_reason) = (false, "");
-        let capability_reason = if !trust_allowed_ref {
+        let (trust_allowed_ref, trust_reason) = (false, String::new());
+        // trust_reason 来自 hook(引擎/移动端为空串), 分支值统一 String 保证两侧 cfg 组合同构
+        let capability_reason: String = if !trust_allowed_ref {
             trust_reason
         } else if self.state == ShareState::Reconnecting {
-            "媒体连接中断，正在恢复；控制权限已释放"
+            "媒体连接中断，正在恢复；控制权限已释放".to_string()
         } else if !worker_connected {
-            "媒体与输入 worker 未连接"
+            "媒体与输入 worker 未连接".to_string()
         } else if !media_ready {
-            "worker 已连接，采集、编码或 WebRTC 能力尚未启用"
+            "worker 已连接，采集、编码或 WebRTC 能力尚未启用".to_string()
         } else if !self.worker_capabilities.input {
-            "观看能力可用，输入注入能力尚未启用"
+            "观看能力可用，输入注入能力尚未启用".to_string()
         } else {
-            "worker 能力已就绪"
+            "worker 能力已就绪".to_string()
         };
         PublicSnapshot {
             version: SHARE_PROTOCOL_VERSION,
@@ -684,7 +682,7 @@ impl Session {
                 control_trusted: trust_allowed_ref,
                 input: can_input,
                 media: media_ready,
-                reason: capability_reason.into(),
+                reason: capability_reason,
             },
             transport: ShareTransport {
                 media: if media_ready {

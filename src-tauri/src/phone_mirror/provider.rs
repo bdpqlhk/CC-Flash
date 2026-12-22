@@ -2,16 +2,18 @@
 use super::adb::AdbRuntime;
 #[cfg(all(feature = "phone-mirror", target_os = "macos", target_arch = "aarch64"))]
 use super::airplay::AirPlayProvider;
-use super::events::{update_and_emit, MirrorEventSink};
+use super::events::{emit_status, update_and_emit, MirrorEventSink};
 #[cfg(all(feature = "phone-mirror", target_os = "macos"))]
 use super::harmony::HarmonyProvider;
 use super::input::{ControlCapabilities, InputHandle};
 #[cfg(target_os = "macos")]
 use super::iphone::IphoneProvider;
 use super::model::{
-    validate_private_address, MirrorDevice, MirrorInventory, Quality, RuntimeStatus,
+    validate_private_address, AdaptiveProfile, CaptureControl, MirrorDevice, MirrorInventory,
+    Quality, RuntimeStatus,
 };
-use super::scrcpy::{prepare as prepare_scrcpy, run_capture};
+use super::process::lock_recover;
+use super::scrcpy::{prepare as prepare_scrcpy, run_capture, AndroidCapture};
 use crate::media::webrtc_video::VideoWriter;
 use serde_json::Value;
 use std::net::TcpStream;
@@ -23,14 +25,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub(crate) type InputSlot = Arc<Mutex<Option<InputHandle>>>;
+
 pub(crate) struct PreparedMirror {
     pub(crate) device_name: String,
     pub(crate) child: Arc<Mutex<Option<Child>>>,
     pub(crate) extra_children: Vec<Arc<Mutex<Option<Child>>>>,
     pub(crate) capture_thread: JoinHandle<()>,
     pub(crate) stop_mode: StopMode,
-    pub(crate) input: Option<InputHandle>,
-    pub(crate) control: ControlCapabilities,
+    pub(crate) input: InputSlot,
+    pub(crate) fallback_control: ControlCapabilities,
     pub(crate) capture_stop: Option<TcpStream>,
 }
 
@@ -46,6 +50,47 @@ pub(crate) struct CaptureRuntime {
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) events: Arc<dyn MirrorEventSink>,
     pub(crate) session_id: String,
+    pub(crate) control: Arc<CaptureControl>,
+    pub(crate) input: InputSlot,
+}
+
+/// 采集循环消费一次性关键帧请求：标记等待下一个 IDR，并累计请求次数。
+pub(crate) fn service_keyframe_request(
+    control: &CaptureControl,
+    events: &Arc<dyn MirrorEventSink>,
+    session_id: &str,
+    serial: &str,
+    status: &Arc<Mutex<RuntimeStatus>>,
+) -> bool {
+    if !control.take_keyframe_request() {
+        return false;
+    }
+    update_and_emit(events, session_id, serial, status, |state| {
+        state.adaptive.keyframe_requests = state.adaptive.keyframe_requests.saturating_add(1);
+        state.adaptive.waiting_keyframe = true;
+    });
+    true
+}
+
+/// 丢帧后进入等待关键帧状态；仅在状态位翻转时补发一次事件，避免拥塞时刷屏。
+pub(crate) fn mark_waiting_keyframe(
+    events: &Arc<dyn MirrorEventSink>,
+    session_id: &str,
+    serial: &str,
+    status: &Arc<Mutex<RuntimeStatus>>,
+) {
+    let changed = {
+        let mut state = lock_recover(status);
+        if state.adaptive.waiting_keyframe {
+            false
+        } else {
+            state.adaptive.waiting_keyframe = true;
+            true
+        }
+    };
+    if changed {
+        emit_status(events, session_id, serial, status);
+    }
 }
 
 pub(crate) struct CaptureGuard {
@@ -217,35 +262,55 @@ impl MirrorProvider for AndroidProvider {
     fn prepare(
         &self,
         serial: &str,
-        quality: Quality,
+        _quality: Quality,
         capture: CaptureRuntime,
     ) -> Result<PreparedMirror, String> {
-        let mut prepared = prepare_scrcpy(&self.data_dir, &self.adb, serial, quality)?;
-        let capture_stop = prepared.shutdown_handle()?;
-        let input = prepared.take_input()?;
-        let control = input
-            .as_ref()
-            .map(InputHandle::capabilities)
-            .unwrap_or_else(|| ControlCapabilities::unavailable("Android 输入通道不可用"));
-        let device_name = prepared.device_name.clone();
-        let child = Arc::clone(&prepared.child);
         let guard = CaptureGuard::new(&capture, serial);
-        let serial = serial.to_string();
         let CaptureRuntime {
             writer,
             status,
             stop,
             events,
             session_id,
+            control,
+            input: input_slot,
         } = capture;
+        let profile = AdaptiveProfile::for_level(control.target_level());
+        let mut prepared = prepare_scrcpy(&self.data_dir, &self.adb, serial, profile)?;
+        let capture_stop = prepared.shutdown_handle()?;
+        let initial_input = prepared.take_input()?;
+        let fallback_control = initial_input
+            .as_ref()
+            .map(InputHandle::capabilities)
+            .unwrap_or_else(|| ControlCapabilities::unavailable("Android 输入通道不可用"));
+        *lock_recover(&input_slot) = initial_input;
+        let device_name = prepared.device_name.clone();
+        let child = Arc::clone(&prepared.child);
+        let data_dir = self.data_dir.clone();
+        let adb = self.adb.clone();
+        let serial = serial.to_string();
+        let capture_input = Arc::clone(&input_slot);
+        let context = AndroidCapture {
+            data_dir,
+            adb,
+            serial,
+            writer,
+            status,
+            stop,
+            events,
+            session_id,
+            control,
+            input: capture_input,
+        };
+        let thread_name = format!(
+            "phone-mirror-{}",
+            context.session_id.chars().take(8).collect::<String>()
+        );
         let capture_thread = std::thread::Builder::new()
-            .name(format!(
-                "phone-mirror-{}",
-                session_id.chars().take(8).collect::<String>()
-            ))
+            .name(thread_name)
             .spawn(move || {
                 guard.run(move || {
-                    run_capture(prepared, writer, status, stop, events, session_id, serial);
+                    run_capture(prepared, context);
                 });
             })
             .map_err(|error| format!("启动手机投屏采集线程失败: {error}"))?;
@@ -255,8 +320,8 @@ impl MirrorProvider for AndroidProvider {
             extra_children: Vec::new(),
             capture_thread,
             stop_mode: StopMode::Immediate,
-            input,
-            control,
+            input: input_slot,
+            fallback_control,
             capture_stop: Some(capture_stop),
         })
     }
@@ -348,7 +413,7 @@ mod tests {
 
     #[test]
     fn capture_panic_is_reported_as_failure() {
-        let status = Arc::new(Mutex::new(RuntimeStatus::new()));
+        let status = Arc::new(Mutex::new(RuntimeStatus::new(true, Quality::Balanced)));
         let stop = Arc::new(AtomicBool::new(false));
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let guard = CaptureGuard::from_parts(

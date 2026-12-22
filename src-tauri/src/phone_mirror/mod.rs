@@ -12,7 +12,7 @@ mod airplay;
 #[cfg(all(feature = "phone-mirror", desktop))]
 mod events;
 #[cfg(all(feature = "phone-mirror", desktop))]
-mod component_store;
+pub(crate) mod component_store;
 #[cfg(all(feature = "phone-mirror", desktop, target_os = "macos"))]
 mod harmony;
 // input 无 feature 门控是有意的: commands.rs 的 tauri 命令签名(phone_mirror_input_cmd

@@ -1,18 +1,10 @@
-#[cfg(feature = "share-webrtc")]
-use super::input_gate::{parse_input_message, InputAdmission, InputGate};
-use super::media_pipeline::MediaPipeline;
-use super::model::{
-    MediaQuality, ShareSource, ShareState, WorkerCapabilityState, SHARE_PROTOCOL_VERSION,
-};
-use super::platform::default_adapter;
+use super::model::{MediaQuality, ShareSource, ShareState, WorkerCapabilityState, SHARE_PROTOCOL_VERSION};
 use super::supervisor;
-#[cfg(feature = "share-webrtc")]
-use super::webrtc_transport::{spawn as spawn_webrtc, TransportEvent, WebRtcHandle};
 use super::worker_protocol::{
-    encode_line, parse_worker_command, parse_worker_event, WorkerCommand, WorkerEvent,
-    MAX_WORKER_LINE, WORKER_HEARTBEAT_INTERVAL, WORKER_HEARTBEAT_MISS_LIMIT,
+    encode_line, parse_worker_event, WorkerCommand, WorkerEvent, MAX_WORKER_LINE,
+    WORKER_HEARTBEAT_INTERVAL, WORKER_HEARTBEAT_MISS_LIMIT,
 };
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
@@ -39,10 +31,22 @@ struct WorkerHandle {
     webrtc_started: bool,
     webrtc_retry_at: Instant,
     webrtc_retry_attempts: u8,
+    /// 恢复机制(深检 P2-41/P2-42): worker 侧采集/编码器中途死亡后仅上报
+    /// capabilities=false 且自身永不重启, 主进程必须驱动轻重启。capture_confirmed
+    /// = 曾观测到 capabilities.capture=true; 其后再见 false 即判定中断。
+    quality: MediaQuality,
+    capture_confirmed: bool,
+    capture_retry_at: Instant,
+    capture_retry_attempts: u8,
+    capture_recovery_reported: bool,
     source: String,
     source_label: String,
     source_target: Option<String>,
 }
+
+/// 中途媒体恢复的重试上限(指数退避 1/2/4/8/15/15s ≈ 45s 窗口); 超过后停止
+/// 重启并告警日志, 会话留给用户手动结束 —— 避免对必死故障无限重启。
+const CAPTURE_RECOVERY_MAX_ATTEMPTS: u8 = 6;
 
 enum WorkerSignal {
     Event(WorkerEvent),
@@ -71,15 +75,17 @@ pub(crate) fn start_for_session(
         stop_handle(previous);
     }
 
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前可执行文件: {e}"))?;
-    let mut child = Command::new(exe)
+    // 能力包懒加载(路径 2): 重能力在 ccflash-engine 二进制里, 首用自动下载;
+    // 失败的报错文案已含引导(仓库地址/网络), 不再回退 spawn 主程序自身。
+    let engine = crate::engine_pack::ensure_engine_resolved()
+        .map_err(|e| format!("共享能力包未就绪: {e}"))?;
+    let mut child = Command::new(engine)
         .arg("--share-host")
-        .env("CCFLASH_SHARE_HOST", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("启动共享 worker 失败: {e}"))?;
+        .map_err(|e| format!("启动共享引擎失败: {e}"))?;
     let pid = child.id();
     let stdin = match child.stdin.take() {
         Some(stdin) => stdin,
@@ -187,6 +193,11 @@ pub(crate) fn start_for_session(
         webrtc_started: false,
         webrtc_retry_at: Instant::now(),
         webrtc_retry_attempts: 0,
+        quality,
+        capture_confirmed: false,
+        capture_retry_at: Instant::now(),
+        capture_retry_attempts: 0,
+        capture_recovery_reported: false,
         source: source_name(source).to_string(),
         source_label: source_label.to_string(),
         source_target: source_target.map(ToOwned::to_owned),
@@ -218,516 +229,6 @@ pub(crate) fn stop_all() {
     }
 }
 
-pub(crate) fn run_share_host_worker() -> Result<(), String> {
-    if !cfg!(desktop) {
-        return Err("共享 worker 仅在桌面平台运行".into());
-    }
-    let (command_tx, command_rx) = mpsc::channel::<WorkerCommand>();
-    thread::Builder::new()
-        .name("share-host-stdin".into())
-        .spawn(move || worker_stdin_reader(command_tx))
-        .map_err(|e| format!("worker stdin 读线程启动失败: {e}"))?;
-
-    let stdout = std::io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
-    let mut session_id: Option<String> = None;
-    let mut current_epoch = 0u64;
-    let mut heartbeat_seq = 0u64;
-    let mut next_heartbeat = Instant::now() + WORKER_HEARTBEAT_INTERVAL;
-    let mut adapter = default_adapter();
-    let mut media = MediaPipeline::new(MediaQuality::saver());
-    #[cfg(feature = "share-webrtc")]
-    let mut webrtc: Option<WebRtcHandle> = None;
-    #[cfg(feature = "share-webrtc")]
-    let mut input_gate = InputGate::new();
-    #[cfg(feature = "share-webrtc")]
-    let power = rightkit_power::Power::spawn(|| {});
-    #[cfg(feature = "share-webrtc")]
-    let mut platform_pause: Option<String> = None;
-    let mut webrtc_connected = false;
-    #[cfg(feature = "share-webrtc")]
-    let mut input_enabled = false;
-    let mut capture_started = false;
-    let mut source_revision = String::new();
-    let mut source_serial = 0u64;
-    let mut source_width = 0u32;
-    let mut source_height = 0u32;
-
-    // 主循环里任何 stdout 写失败(或提前 return)都不能直接冒泡退出: 宿主已关闭
-    // 管道/异常结束时跳过清理会让被控机"卡键"、WebRTC 悬挂。统一走与 Stop 分支
-    // 同款清理(停采集 + 释放按键 + 停 webrtc)后再退出(遍3高优先缓办)。
-    macro_rules! exit_worker {
-        ($result:expr) => {{
-            let _ = adapter.stop_capture();
-            let _ = adapter.release_all("host-pipe-closed");
-            #[cfg(feature = "share-webrtc")]
-            {
-                input_gate.deactivate("host-pipe-closed");
-                if let Some(handle) = webrtc.take() {
-                    handle.stop();
-                }
-            }
-            let _ = out.flush();
-            return $result;
-        }};
-    }
-    macro_rules! send_or_exit {
-        ($result:expr) => {
-            if $result.is_err() {
-                exit_worker!(Ok(()));
-            }
-        };
-    }
-
-    loop {
-        let now = Instant::now();
-        let idle_tick = if capture_started {
-            Duration::from_millis(16)
-        } else {
-            Duration::from_millis(250)
-        };
-        let timeout = next_heartbeat.saturating_duration_since(now).min(idle_tick);
-        match command_rx.recv_timeout(timeout) {
-            Ok(WorkerCommand::PrepareSession {
-                v,
-                session_id: wanted,
-                source,
-                source_label,
-                quality,
-            }) => {
-                if v != SHARE_PROTOCOL_VERSION {
-                    exit_worker!(Err("worker 收到不支持的协议版本".into()));
-                }
-                let _ = adapter.stop_capture();
-                #[cfg(feature = "share-webrtc")]
-                {
-                    if let Some(handle) = webrtc.take() {
-                        handle.stop();
-                    }
-                }
-                media.reset_session(quality);
-                capture_started = false;
-                source_revision.clear();
-                source_serial = 0;
-                source_width = 0;
-                source_height = 0;
-                webrtc_connected = false;
-                #[cfg(feature = "share-webrtc")]
-                {
-                    input_enabled = false;
-                }
-                #[cfg(feature = "share-webrtc")]
-                input_gate.deactivate("session-reset");
-                session_id = Some(wanted.clone());
-                let _ = (source, source_label);
-                let capabilities = media.enrich_capabilities(adapter.probe(), webrtc_connected);
-                send_or_exit!(send_capabilities(&mut out, &wanted, capabilities));
-                send_or_exit!(send_heartbeat(
-                    &mut out,
-                    &wanted,
-                    &mut heartbeat_seq,
-                    "prepared"
-                ));
-                next_heartbeat = Instant::now() + WORKER_HEARTBEAT_INTERVAL;
-            }
-            Ok(WorkerCommand::SetQuality {
-                v,
-                session_id: wanted,
-                quality,
-            }) => {
-                if v != SHARE_PROTOCOL_VERSION {
-                    exit_worker!(Err("worker 收到不支持的协议版本".into()));
-                }
-                if session_id.as_deref() == Some(wanted.as_str()) && media.set_quality(quality) {
-                    send_or_exit!(send_heartbeat(
-                        &mut out,
-                        &wanted,
-                        &mut heartbeat_seq,
-                        "quality-changed"
-                    ));
-                }
-            }
-            Ok(WorkerCommand::StartCapture {
-                session_id: wanted,
-                source,
-                source_label,
-                source_target,
-                ..
-            }) => {
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    match adapter.start_capture(&source, &source_label, source_target.as_deref()) {
-                        Ok(()) => {
-                            capture_started = true;
-                            source_revision.clear();
-                            source_serial = 0;
-                            source_width = 0;
-                            source_height = 0;
-                            send_or_exit!(send_heartbeat(
-                                &mut out,
-                                &wanted,
-                                &mut heartbeat_seq,
-                                "capture-started"
-                            ));
-                        }
-                        Err(_) => {
-                            capture_started = false;
-                            source_revision.clear();
-                        }
-                    }
-                    send_or_exit!(send_capabilities(
-                        &mut out,
-                        &wanted,
-                        media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                    ));
-                }
-            }
-            Ok(WorkerCommand::StopCapture {
-                session_id: wanted, ..
-            }) => {
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    let _ = adapter.stop_capture();
-                    capture_started = false;
-                    source_revision.clear();
-                    send_or_exit!(send_capabilities(
-                        &mut out,
-                        &wanted,
-                        media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                    ));
-                    send_or_exit!(send_heartbeat(
-                        &mut out,
-                        &wanted,
-                        &mut heartbeat_seq,
-                        "capture-stopped"
-                    ));
-                }
-            }
-            Ok(WorkerCommand::StartWebRtc {
-                session_id: wanted, ..
-            }) => {
-                #[cfg(not(feature = "share-webrtc"))]
-                let _ = wanted;
-                #[cfg(feature = "share-webrtc")]
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    if let Some(previous) = webrtc.take() {
-                        previous.stop();
-                    }
-                    webrtc_connected = false;
-                    match spawn_webrtc() {
-                        Ok(handle) => {
-                            if let Err(error) = handle.start(&wanted) {
-                                let _ = send_web_rtc_error(&mut out, &wanted, &error);
-                            } else {
-                                webrtc = Some(handle);
-                            }
-                        }
-                        Err(error) => {
-                            let _ = send_web_rtc_error(&mut out, &wanted, &error);
-                        }
-                    }
-                    send_or_exit!(send_capabilities(
-                        &mut out,
-                        &wanted,
-                        media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                    ));
-                }
-            }
-            Ok(WorkerCommand::BrowserAnswer {
-                session_id: wanted,
-                sdp,
-                ..
-            }) => {
-                #[cfg(not(feature = "share-webrtc"))]
-                let _ = (wanted, sdp);
-                #[cfg(feature = "share-webrtc")]
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    if let Some(handle) = webrtc.as_ref() {
-                        if let Err(error) = handle.set_browser_answer(sdp) {
-                            let _ = send_web_rtc_error(&mut out, &wanted, &error);
-                        }
-                    } else {
-                        let _ = send_web_rtc_error(&mut out, &wanted, "WebRTC runtime 未启动");
-                    }
-                }
-            }
-            Ok(WorkerCommand::StopWebRtc {
-                session_id: wanted, ..
-            }) => {
-                #[cfg(not(feature = "share-webrtc"))]
-                let _ = wanted;
-                #[cfg(feature = "share-webrtc")]
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    if let Some(handle) = webrtc.take() {
-                        handle.stop();
-                    }
-                    webrtc_connected = false;
-                    input_enabled = false;
-                    input_gate.deactivate("webrtc-stop");
-                    let _ = adapter.release_all("webrtc-stop");
-                    send_or_exit!(send_capabilities(
-                        &mut out,
-                        &wanted,
-                        media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                    ));
-                }
-            }
-            Ok(WorkerCommand::EnableInput {
-                session_id: wanted,
-                epoch,
-                ..
-            }) => {
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    current_epoch = current_epoch.max(epoch);
-                    match adapter.enable_input(epoch) {
-                        Ok(()) => {
-                            #[cfg(feature = "share-webrtc")]
-                            {
-                                input_enabled = true;
-                            }
-                            #[cfg(feature = "share-webrtc")]
-                            input_gate.activate(
-                                "authenticated-viewer",
-                                epoch,
-                                source_revision.clone(),
-                            );
-                            send_or_exit!(send_heartbeat(
-                                &mut out,
-                                &wanted,
-                                &mut heartbeat_seq,
-                                "input-active"
-                            ));
-                        }
-                        Err(error) => {
-                            #[cfg(feature = "share-webrtc")]
-                            {
-                                input_enabled = false;
-                            }
-                            send_or_exit!(send_worker_event(
-                                &mut out,
-                                &WorkerEvent::Fault {
-                                    v: SHARE_PROTOCOL_VERSION,
-                                    session_id: wanted,
-                                    code: "input-unsupported".into(),
-                                    message: format!("{error:?}"),
-                                },
-                            ));
-                        }
-                    }
-                }
-            }
-            Ok(WorkerCommand::ReleaseAll {
-                session_id: wanted,
-                epoch,
-                reason,
-                ..
-            }) => {
-                if session_id.as_deref() == Some(wanted.as_str()) {
-                    current_epoch = current_epoch.max(epoch);
-                    #[cfg(feature = "share-webrtc")]
-                    {
-                        input_enabled = false;
-                    }
-                    #[cfg(feature = "share-webrtc")]
-                    input_gate.deactivate(&reason);
-                    let _ = adapter.release_all(&reason);
-                    send_or_exit!(send_worker_event(
-                        &mut out,
-                        &WorkerEvent::Released {
-                            v: SHARE_PROTOCOL_VERSION,
-                            session_id: wanted,
-                            epoch: current_epoch,
-                            reason,
-                        },
-                    ));
-                }
-            }
-            Ok(WorkerCommand::Stop { .. }) | Err(RecvTimeoutError::Disconnected) => {
-                let _ = adapter.stop_capture();
-                // 崩溃/被杀路径 stdin EOF 也落此分支: 必须释放已注入的键鼠,
-                // 否则宿主机"卡键"(遍A中1); 显式 Stop 路径 release_all 幂等无害。
-                let _ = adapter.release_all("session-ended");
-                #[cfg(feature = "share-webrtc")]
-                {
-                    input_gate.deactivate("session-ended");
-                    if let Some(handle) = webrtc.take() {
-                        handle.stop();
-                    }
-                }
-                break;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        #[cfg(feature = "share-webrtc")]
-        if let Some(reason) = platform_pause_reason(&power) {
-            if platform_pause.as_deref() != Some(reason) {
-                let _ = adapter.stop_capture();
-                capture_started = false;
-                source_revision.clear();
-                if let Some(handle) = webrtc.take() {
-                    handle.stop();
-                }
-                webrtc_connected = false;
-                input_enabled = false;
-                input_gate.deactivate(reason);
-                let _ = adapter.release_all(reason);
-                if let Some(session_id) = session_id.as_ref() {
-                    send_or_exit!(send_worker_event(
-                        &mut out,
-                        &WorkerEvent::PlatformPause {
-                            v: SHARE_PROTOCOL_VERSION,
-                            session_id: session_id.clone(),
-                            reason: reason.to_string(),
-                        },
-                    ));
-                }
-                platform_pause = Some(reason.to_string());
-            }
-        } else {
-            platform_pause = None;
-        }
-        if capture_started {
-            if let Some(session_id) = session_id.as_ref() {
-                match adapter.poll_frame(Duration::ZERO) {
-                    Ok(Some(frame)) => {
-                        if source_revision.is_empty()
-                            || source_width != frame.width
-                            || source_height != frame.height
-                        {
-                            source_serial = source_serial.saturating_add(1).max(1);
-                            source_width = frame.width;
-                            source_height = frame.height;
-                            source_revision =
-                                format!("{}x{}:{source_serial}", frame.width, frame.height);
-                            send_or_exit!(send_worker_event(
-                                &mut out,
-                                &WorkerEvent::FirstFrame {
-                                    v: SHARE_PROTOCOL_VERSION,
-                                    session_id: session_id.clone(),
-                                    source_revision: source_revision.clone(),
-                                    elapsed_ms: frame.timestamp.as_millis().min(u64::MAX as u128)
-                                        as u64,
-                                    width: frame.width,
-                                    height: frame.height,
-                                },
-                            ));
-                        }
-                        if media.encoder_available() {
-                            match media.submit_frame(frame, Instant::now()) {
-                                Ok(output) => {
-                                    if let Some(stats) = output.stats {
-                                        send_or_exit!(send_worker_event(
-                                            &mut out,
-                                            &WorkerEvent::EncodeStats {
-                                                v: SHARE_PROTOCOL_VERSION,
-                                                session_id: session_id.clone(),
-                                                frames: stats.frames,
-                                                bytes: stats.bytes,
-                                                keyframes: stats.keyframes,
-                                                width: stats.width,
-                                                height: stats.height,
-                                                last_encode_us: stats.last_encode_us,
-                                            },
-                                        ));
-                                    }
-                                    #[cfg(feature = "share-webrtc")]
-                                    if let Some(packet) = output.packet {
-                                        if webrtc_connected {
-                                            if let Some(handle) = webrtc.as_ref() {
-                                                if let Err(error) = handle
-                                                    .write_h264(packet.data, media.frame_interval())
-                                                {
-                                                    webrtc_connected = false;
-                                                    let _ = send_web_rtc_error(
-                                                        &mut out, session_id, &error,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(error) => {
-                                    media.mark_failed(error);
-                                    capture_started = false;
-                                    let _ = adapter.stop_capture();
-                                    send_or_exit!(send_capabilities(
-                                        &mut out,
-                                        session_id,
-                                        media
-                                            .enrich_capabilities(adapter.probe(), webrtc_connected),
-                                    ));
-                                }
-                            }
-                        } else {
-                            capture_started = false;
-                            // The WebRTC/transport stage is not linked yet. Without
-                            // an encoder, stop after one verified frame.
-                            let _ = adapter.stop_capture();
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        capture_started = false;
-                        let _ = adapter.stop_capture();
-                        send_or_exit!(send_capabilities(
-                            &mut out,
-                            session_id,
-                            media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                        ));
-                    }
-                }
-            }
-        }
-        #[cfg(feature = "share-webrtc")]
-        if let (Some(handle), Some(session_id)) = (webrtc.as_mut(), session_id.as_ref()) {
-            let Ok(drain) = drain_web_rtc_events(&mut out, handle, session_id) else {
-                exit_worker!(Ok(()));
-            };
-            if drain.connected {
-                webrtc_connected = true;
-                send_or_exit!(send_capabilities(
-                    &mut out,
-                    session_id,
-                    media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                ));
-            }
-            if drain.disconnected {
-                webrtc_connected = false;
-                input_enabled = false;
-                input_gate.deactivate("webrtc-disconnected");
-                let _ = adapter.release_all("webrtc-disconnected");
-                send_or_exit!(send_capabilities(
-                    &mut out,
-                    session_id,
-                    media.enrich_capabilities(adapter.probe(), webrtc_connected),
-                ));
-            }
-            if input_enabled {
-                for data in drain.input_messages {
-                    send_or_exit!(apply_remote_input(
-                        &mut out,
-                        &mut adapter,
-                        &mut input_gate,
-                        session_id,
-                        current_epoch,
-                        &data,
-                    ));
-                }
-            }
-        }
-        if let Some(session_id) = session_id.as_ref() {
-            if Instant::now() >= next_heartbeat {
-                send_or_exit!(send_heartbeat(
-                    &mut out,
-                    session_id,
-                    &mut heartbeat_seq,
-                    "prepared"
-                ));
-                next_heartbeat = Instant::now() + WORKER_HEARTBEAT_INTERVAL;
-            }
-        }
-    }
-    let _ = out.flush();
-    Ok(())
-}
 
 fn ensure_bridge() -> Result<(), String> {
     static BRIDGE: OnceLock<Result<(), String>> = OnceLock::new();
@@ -799,6 +300,48 @@ fn apply_snapshot(snapshot: super::model::PublicSnapshot) {
             | ShareState::InputActive
             | ShareState::Reconnecting
     );
+
+    // 中途媒体存活确认与恢复(深检 P2-41/P2-42): worker 侧采集/编码器故障后仅上报
+    // capabilities=false 并停采集, 自身永不重启; 原实现只看 capture_started 布尔,
+    // viewer 冻结死会话。镜像 webrtc 退避模式: 确认过存活后再见 false 即中断 →
+    // 重发 PrepareSession 轻重启(重建采集管线与编码器), 复位 started 标志后由下方
+    // 既有 reconcile 按正常启动序补发 StartCapture/StartWebRtc。
+    if supervisor().worker_capture_alive(&snapshot.session_id) {
+        handle.capture_confirmed = true;
+        handle.capture_retry_attempts = 0;
+        handle.capture_retry_at = Instant::now();
+    } else if capture_should_run
+        && handle.capture_started
+        && handle.capture_confirmed
+        && Instant::now() >= handle.capture_retry_at
+    {
+        if handle.capture_retry_attempts < CAPTURE_RECOVERY_MAX_ATTEMPTS {
+            handle.capture_retry_attempts = handle.capture_retry_attempts.saturating_add(1);
+            let exponent = u32::from(handle.capture_retry_attempts.saturating_sub(1)).min(3);
+            handle.capture_retry_at =
+                Instant::now() + Duration::from_secs(1u64 << exponent).min(Duration::from_secs(15));
+            let _ = handle.tx.send(WorkerCommand::PrepareSession {
+                v: SHARE_PROTOCOL_VERSION,
+                session_id: snapshot.session_id.clone(),
+                source: handle.source.clone(),
+                source_label: handle.source_label.clone(),
+                quality: handle.quality,
+            });
+            // PrepareSession 在 worker 侧会停掉采集并取走 WebRTC 句柄: 复位双标志,
+            // 后续命令按 prepare → capture → webrtc 的既有顺序在下一拍补齐
+            handle.capture_started = false;
+            handle.capture_confirmed = false;
+            handle.webrtc_started = false;
+            handle.webrtc_retry_attempts = 0;
+            handle.webrtc_retry_at = Instant::now();
+        } else if !handle.capture_recovery_reported {
+            handle.capture_recovery_reported = true;
+            crate::server::push_log_warn(format!(
+                "[share] 采集中断且 {CAPTURE_RECOVERY_MAX_ATTEMPTS} 次轻重启未恢复, 已停止自动重启; 请结束会话后重新发起共享"
+            ));
+        }
+    }
+
     if capture_should_run && !handle.capture_started {
         let _ = handle.tx.send(WorkerCommand::StartCapture {
             v: SHARE_PROTOCOL_VERSION,
@@ -858,7 +401,11 @@ fn apply_snapshot(snapshot: super::model::PublicSnapshot) {
                 .unwrap_or_else(|| "state-change".into()),
         });
     }
-    if snapshot.state == ShareState::InputActive && handle.last_state != ShareState::InputActive {
+    if snapshot.state == ShareState::InputActive
+        && (handle.last_state != ShareState::InputActive || handle.last_epoch != snapshot.epoch)
+    {
+        // epoch 变化也要重发(深检存疑实锤: 控制中重连轮换 epoch 后, worker 门
+        // 以 last_seq=0 重新武装, 浏览器刷新后的新 seq 流才不会被当 Duplicate)
         let _ = handle.tx.send(WorkerCommand::EnableInput {
             v: SHARE_PROTOCOL_VERSION,
             session_id: snapshot.session_id.clone(),
@@ -902,35 +449,6 @@ fn mark_webrtc_failed(session_id: &str) {
         v: SHARE_PROTOCOL_VERSION,
         session_id: session_id.to_string(),
     });
-}
-
-#[cfg(feature = "share-webrtc")]
-fn platform_pause_reason(power: &rightkit_power::Power) -> Option<&'static str> {
-    let conditions = power.conditions();
-    if conditions.locked {
-        return Some("screen-locked");
-    }
-    if conditions.display_off {
-        return Some("display-off");
-    }
-    let mut reason = None;
-    for event in power.events() {
-        match event {
-            rightkit_power::Event::Suspending(ack) => {
-                ack.done();
-                reason = Some("system-sleeping");
-            }
-            rightkit_power::Event::EndingSession(ack) => {
-                ack.done();
-                reason = Some("session-ending");
-            }
-            rightkit_power::Event::Locked => {
-                reason = Some("screen-locked");
-            }
-            rightkit_power::Event::Resumed | rightkit_power::Event::Unlocked => {}
-        }
-    }
-    reason
 }
 
 fn command_writer(
@@ -1252,204 +770,6 @@ fn kill_child(child: &Arc<Mutex<Child>>) {
     let _ = child.wait();
 }
 
-fn worker_stdin_reader(commands: mpsc::Sender<WorkerCommand>) {
-    let stdin = std::io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let mut limited = (&mut reader).take((MAX_WORKER_LINE + 1) as u64);
-        let Ok(read) = limited.read_until(b'\n', &mut line) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        if line.len() > MAX_WORKER_LINE {
-            continue;
-        }
-        if let Ok(command) = parse_worker_command(&line) {
-            if commands.send(command).is_err() {
-                break;
-            }
-        } else if !line.is_empty() {
-            // 静默丢弃会让宿主误以为命令已投递: 写一行到 stderr 供宿主收集
-            eprintln!("worker: 丢弃非法命令行({} 字节)", line.len());
-        }
-    }
-}
-
-fn send_heartbeat<W: Write>(
-    out: &mut W,
-    session_id: &str,
-    seq: &mut u64,
-    state: &str,
-) -> Result<(), String> {
-    *seq = seq.saturating_add(1);
-    send_worker_event(
-        out,
-        &WorkerEvent::Heartbeat {
-            v: SHARE_PROTOCOL_VERSION,
-            session_id: session_id.to_string(),
-            seq: *seq,
-            state: state.to_string(),
-        },
-    )
-}
-
-fn send_capabilities<W: Write>(
-    out: &mut W,
-    session_id: &str,
-    capabilities: WorkerCapabilityState,
-) -> Result<(), String> {
-    send_worker_event(
-        out,
-        &WorkerEvent::Capabilities {
-            v: SHARE_PROTOCOL_VERSION,
-            session_id: session_id.to_string(),
-            platform: capabilities.platform,
-            capture: capabilities.capture,
-            encode: capabilities.encode,
-            webrtc: capabilities.webrtc,
-            input: capabilities.input,
-            reason: capabilities.reason,
-            screen_permission: capabilities.screen_permission,
-            input_permission: capabilities.input_permission,
-        },
-    )
-}
-
-#[cfg(feature = "share-webrtc")]
-struct WebRtcDrain {
-    connected: bool,
-    disconnected: bool,
-    input_messages: Vec<Vec<u8>>,
-}
-
-#[cfg(feature = "share-webrtc")]
-fn drain_web_rtc_events<W: Write>(
-    out: &mut W,
-    handle: &WebRtcHandle,
-    session_id: &str,
-) -> Result<WebRtcDrain, String> {
-    let mut drain = WebRtcDrain {
-        connected: false,
-        disconnected: false,
-        input_messages: Vec::new(),
-    };
-    loop {
-        match handle.events.try_recv() {
-            Ok(TransportEvent::Offer {
-                session_id: event_session,
-                sdp,
-            }) if event_session == session_id => {
-                send_worker_event(
-                    out,
-                    &WorkerEvent::WebRtcOffer {
-                        v: SHARE_PROTOCOL_VERSION,
-                        session_id: session_id.to_string(),
-                        sdp,
-                    },
-                )?;
-            }
-            Ok(TransportEvent::Connected) => {
-                send_worker_event(
-                    out,
-                    &WorkerEvent::WebRtcConnected {
-                        v: SHARE_PROTOCOL_VERSION,
-                        session_id: session_id.to_string(),
-                    },
-                )?;
-                drain.connected = true;
-            }
-            Ok(TransportEvent::Disconnected { reason })
-            | Ok(TransportEvent::Error { message: reason }) => {
-                send_worker_event(
-                    out,
-                    &WorkerEvent::WebRtcDisconnected {
-                        v: SHARE_PROTOCOL_VERSION,
-                        session_id: session_id.to_string(),
-                        reason,
-                    },
-                )?;
-                drain.disconnected = true;
-            }
-            Ok(TransportEvent::Offer { .. }) => {}
-            Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => {
-                break;
-            }
-        }
-    }
-    drain.input_messages.extend(handle.drain_inputs(64));
-    Ok(drain)
-}
-
-#[cfg(feature = "share-webrtc")]
-fn apply_remote_input<W: Write>(
-    out: &mut W,
-    adapter: &mut Box<dyn super::platform::PlatformAdapter>,
-    input_gate: &mut InputGate,
-    session_id: &str,
-    epoch: u64,
-    data: &[u8],
-) -> Result<(), String> {
-    let Ok(frame) = parse_input_message(data, epoch) else {
-        return Ok(());
-    };
-    let admission = input_gate.submit(frame, Instant::now());
-    if matches!(
-        admission,
-        InputAdmission::Inactive
-            | InputAdmission::StaleEpoch
-            | InputAdmission::Duplicate
-            | InputAdmission::StaleTimestamp
-            | InputAdmission::SourceChanged
-            | InputAdmission::QueueFull
-            | InputAdmission::FailedClosed
-    ) {
-        return Ok(());
-    }
-    for frame in input_gate.drain(16) {
-        if adapter.apply_input(&frame.event).is_err() {
-            let _ = adapter.release_all("input-apply-failed");
-            input_gate.deactivate("input-apply-failed");
-            send_worker_event(
-                out,
-                &WorkerEvent::Fault {
-                    v: SHARE_PROTOCOL_VERSION,
-                    session_id: session_id.to_string(),
-                    code: "input-apply-failed".into(),
-                    message: "远程输入注入失败，已释放全部按键".into(),
-                },
-            )?;
-            break;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "share-webrtc")]
-fn send_web_rtc_error<W: Write>(
-    out: &mut W,
-    session_id: &str,
-    message: &str,
-) -> Result<(), String> {
-    send_worker_event(
-        out,
-        &WorkerEvent::WebRtcDisconnected {
-            v: SHARE_PROTOCOL_VERSION,
-            session_id: session_id.to_string(),
-            reason: message.to_string(),
-        },
-    )
-}
-
-fn send_worker_event<W: Write>(out: &mut W, event: &WorkerEvent) -> Result<(), String> {
-    let line = encode_line(event).map_err(|e| format!("worker 事件序列化失败: {e}"))?;
-    out.write_all(&line)
-        .and_then(|()| out.flush())
-        .map_err(|e| format!("worker stdout 写入失败: {e}"))
-}
 
 fn manager() -> &'static Mutex<Option<WorkerHandle>> {
     static MANAGER: OnceLock<Mutex<Option<WorkerHandle>>> = OnceLock::new();
@@ -1480,15 +800,17 @@ pub(crate) fn submit_browser_answer(session_id: &str, sdp: String) -> Result<(),
 }
 
 pub(crate) fn set_quality(session_id: &str, quality: MediaQuality) -> Result<(), String> {
-    let guard = manager()
+    let mut guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_ref() else {
+    let Some(handle) = guard.as_mut() else {
         return Err("共享 worker 未启动".into());
     };
     if handle.session_id != session_id {
         return Err("共享 worker 会话不匹配".into());
     }
+    // 记录当前档位: 中途媒体恢复(P2-41)重发 PrepareSession 时需要
+    handle.quality = quality;
     handle
         .tx
         .send(WorkerCommand::SetQuality {

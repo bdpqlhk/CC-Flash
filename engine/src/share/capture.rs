@@ -2,7 +2,7 @@
 
 #[cfg(feature = "share-input")]
 use super::input_gate::InputEvent;
-use super::model::WorkerCapabilityState;
+use crate::protocol::model::WorkerCapabilityState;
 use super::permission::{probe_permissions, PermissionState};
 use super::platform::{CapturedFrame, PlatformAdapter, PlatformError};
 #[cfg(feature = "share-input")]
@@ -544,6 +544,52 @@ fn key_for_code(code: &str) -> Option<Key> {
         "Backquote" => Key::Unicode('`'),
         _ => return None,
     })
+}
+
+
+/// 共享来源枚举(显示器 + 可共享窗口): 引擎以 `--list-sources` 子命令形态被主程序
+/// 调用, stdout 输出一份 JSON 后退出 —— 源枚举随能力包走, 主包不再链接 xcap。
+pub fn list_sources_json() -> Result<serde_json::Value, String> {
+    let monitors = xcap::Monitor::all()
+        .map_err(|error| format!("枚举显示器失败: {error:?}"))?
+        .into_iter()
+        .filter_map(|monitor| {
+            let id = monitor.id().ok()?;
+            Some(serde_json::json!({
+                "id": format!("display:{id}"),
+                "label": normalize_label(
+                    &monitor
+                        .friendly_name()
+                        .or_else(|_| monitor.name())
+                        .unwrap_or_else(|_| format!("显示器 {id}")),
+                ),
+                "width": monitor.width().unwrap_or(0),
+                "height": monitor.height().unwrap_or(0),
+                "primary": monitor.is_primary().unwrap_or(false),
+            }))
+        })
+        .collect::<Vec<_>>();
+    let windows = xcap::Window::all()
+        .map_err(|error| format!("枚举窗口失败: {error:?}"))?
+        .into_iter()
+        .filter_map(|window| {
+            let id = window.id().ok()?;
+            let title = normalize_label(&window.title().ok()?);
+            if title.is_empty() || window.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            Some(serde_json::json!({
+                "id": format!("window:{id}"),
+                "label": title,
+                "appName": normalize_label(&window.app_name().unwrap_or_default()),
+                "width": window.width().unwrap_or(0),
+                "height": window.height().unwrap_or(0),
+                "focused": window.is_focused().unwrap_or(false),
+            }))
+        })
+        .take(80)
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({ "monitors": monitors, "windows": windows }))
 }
 
 #[cfg(test)]

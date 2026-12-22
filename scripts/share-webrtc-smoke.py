@@ -273,7 +273,7 @@ def wait_viewer_ws_message(page, kind: str, timeout: float) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default="src-tauri/target/debug/CC-Flash")
+    parser.add_argument("--binary", default="target/debug/CC-Flash")
     parser.add_argument(
         "--capture",
         action="store_true",

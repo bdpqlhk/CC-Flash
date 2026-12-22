@@ -1,0 +1,321 @@
+//! 桌面共享能力包(ccflash-engine)的落盘管理与调用。
+//!
+//! 能力包懒加载(路径 2): 重能力物理拆入 engine/ crate, 主包不含采集/编码/WebRTC/
+//! 输入注入; 用户首次使用投屏/远控时经 component_store 下载引擎二进制(平台专属
+//! zst 包, sha256 校验 + 原子落盘), 之后永久离线可用。
+//!
+//! 布局: <data_dir>/phone-mirror/components/desktop-engine/
+//!   - engine-<版本>-<平台>.zst      下载原包(spec.file 随 CARGO_PKG_VERSION 变化 → 版本升级自动重下)
+//!   - installed-<版本>              安装完成标记(存在即视为已就绪)
+//!   - ccflash-engine                解压后的引擎二进制(固定名, 覆盖旧版)
+//!
+//! dev 覆盖: CCFLASH_ENGINE_PATH 指向本地构建的引擎二进制时跳过下载(调试引擎改动用)。
+//!
+//! 顶层模块(不挂 share/desktop): 桌面共享与手机投屏两条链路都经它获取引擎,
+//! 只依赖桌面目标与 phone-mirror 的组件下载栈(zstd 解压段单独门控)。
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use crate::phone_mirror::component_store::ComponentSpec;
+
+/// 主程序 data_dir 全局上下文: tauri 命令层启动早期注入一次, spawn 链路(supervisor →
+/// worker)内部读取 —— 避免 create 签名穿透改动(与 supervisor 单例同模式)。
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn set_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
+fn resolved_data_dir() -> Result<&'static Path, String> {
+    DATA_DIR
+        .get()
+        .map(|p| p.as_path())
+        .ok_or_else(|| "共享能力包目录未初始化(服务未就绪)".to_string())
+}
+
+/// 组件平台目录名(component_store 布局)。
+const ENGINE_PLATFORM: &str = "desktop-engine";
+/// 解压后的引擎二进制固定文件名。
+const ENGINE_BINARY: &str = "ccflash-engine";
+
+// --- 平台目标标识与包指纹(scripts/engine-pack.sh 产出后回填; 资源变更必须同步) ---
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const ENGINE_TARGET: &str = "darwin-aarch64";
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+const ENGINE_TARGET: &str = "darwin-x86_64";
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+const ENGINE_TARGET: &str = "windows-x86_64";
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const ENGINE_TARGET: &str = "linux-x86_64";
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+const ENGINE_TARGET: &str = "linux-aarch64";
+// 尚无产出的平台: 常量留 pending 值, 下载前即拒绝(防呆, 不允许错误安装)。
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "windows"),
+    all(target_arch = "x86_64", target_os = "linux"),
+    all(target_arch = "aarch64", target_os = "linux")
+)))]
+const ENGINE_TARGET: &str = "unknown";
+
+/// 引擎包 spec: file 名带版本(编译期与主包版本同步), 升版本 = 换文件名 = 自动重下。
+fn engine_spec() -> ComponentSpec {
+    ComponentSpec {
+        platform: ENGINE_PLATFORM,
+        file: engine_file_name(),
+        size: engine_pack_size(),
+        sha256: engine_pack_sha256(),
+        label: "共享能力包(投屏/远控引擎)",
+    }
+}
+
+// concat! 只接受字面量 → 平台段以字面量写死在各 cfg 分支
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "darwin-aarch64", ".zst")
+}
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "darwin-x86_64", ".zst")
+}
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "windows-x86_64", ".zst")
+}
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "linux-x86_64", ".zst")
+}
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "linux-aarch64", ".zst")
+}
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "windows"),
+    all(target_arch = "x86_64", target_os = "linux"),
+    all(target_arch = "aarch64", target_os = "linux")
+)))]
+fn engine_file_name() -> &'static str {
+    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "unknown", ".zst")
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn engine_pack_size() -> u64 {
+    1_392_067 // engine-1.3.3-darwin-aarch64.zst (scripts/engine-pack.sh 产出, 2026-12-22, 含 cf_str NUL 修复)
+}
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn engine_pack_sha256() -> &'static str {
+    "cbf72d13d33f69dddc3f57178fb8dc2cbb1924d9a97961a748ee7122dbb97b3e"
+}
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+fn engine_pack_size() -> u64 {
+    1_453_500 // engine-1.3.3-darwin-x86_64.zst (scripts/engine-pack.sh 交叉产出, 2026-12-22)
+}
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+fn engine_pack_sha256() -> &'static str {
+    "2cb56603000132a32270d4be9d77d7f1783169ae6f004ff945f80b512ab24487"
+}
+// windows 块由 engine-pack.yml 工作流自动回填(构建产出 → scripts/engine-pack-backfill.py
+// 校验并落盘 → 提交本文件); pending/0 时下载侧防呆拒绝, 不允许错误安装。
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn engine_pack_size() -> u64 {
+    0
+}
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn engine_pack_sha256() -> &'static str {
+    "pending"
+}
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "windows")
+)))]
+fn engine_pack_size() -> u64 {
+    0
+}
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "windows")
+)))]
+fn engine_pack_sha256() -> &'static str {
+    "pending" // linux 等平台暂不发布引擎包; 接入时由 engine-pack.yml 自动回填
+}
+
+pub(crate) fn engine_dir(data_dir: &Path) -> PathBuf {
+    crate::phone_mirror::component_store::component_dir(data_dir, ENGINE_PLATFORM)
+}
+
+fn engine_binary_path(data_dir: &Path) -> PathBuf {
+    engine_dir(data_dir).join(ENGINE_BINARY)
+}
+
+fn installed_marker_path(data_dir: &Path) -> PathBuf {
+    engine_dir(data_dir).join(format!("installed-{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// dev 覆盖: CCFLASH_ENGINE_PATH 指向的本地引擎二进制。
+fn engine_override() -> Option<PathBuf> {
+    std::env::var_os("CCFLASH_ENGINE_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+}
+
+/// 引擎是否可用(dev 覆盖优先, 其次已安装标记)。
+pub(crate) fn engine_available(data_dir: &Path) -> bool {
+    engine_override().is_some() || installed_marker_path(data_dir).exists()
+}
+
+/// 解析可执行引擎路径; 不可用时返回 None。
+pub(crate) fn engine_executable(data_dir: &Path) -> Option<PathBuf> {
+    engine_override().or_else(|| {
+        let path = engine_binary_path(data_dir);
+        path.is_file().then_some(path)
+    })
+}
+
+/// 确保引擎在位并返回可执行路径(spawn 入口用): 全局 data_dir + ensure + 解析。
+pub(crate) fn ensure_engine_resolved() -> Result<PathBuf, String> {
+    let data_dir = resolved_data_dir()?;
+    ensure_engine(data_dir)?;
+    engine_executable(data_dir).ok_or_else(|| "引擎包安装状态异常, 请重试".to_string())
+}
+
+/// 确保引擎能力包在位: 缺失时下载 + sha256 校验 + 解压 + chmod + 写安装标记。
+/// 下载约 2-3MiB, 同步阻塞 —— 调用方必须在 blocking 线程里跑(先例: phone_mirror 组件下载)。
+pub(crate) fn ensure_engine(data_dir: &Path) -> Result<(), String> {
+    // 安装互斥(深检 P2-10): 桌面共享(share/worker.rs, 不持 manager operation 锁)与
+    // 手机投屏(manager 持锁)可能并发首次触发下载 —— 临时文件按进程 PID 命名, 同进程
+    // 并发写同一文件互踩必致 sha256 校验失败。同进程内以静态锁串行化整段安装。
+    static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _install_guard = INSTALL_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 就绪判定 = 安装标记与引擎二进制同时在场(深检 P2-3): 标记在而二进制被清理工具
+    // 删除时继续走下方重装, 避免提前返回造成"安装状态异常, 请重试"无自愈死循环。
+    if engine_available(data_dir) && engine_executable(data_dir).is_some() {
+        return Ok(());
+    }
+    if engine_spec().sha256.starts_with("pending") {
+        return Err(format!(
+            "共享能力包尚未支持当前平台({ENGINE_TARGET}): 请等待后续版本发布"
+        ));
+    }
+    #[cfg(not(feature = "phone-mirror"))]
+    {
+        let _ = data_dir;
+        Err("当前构建不含组件下载栈, 无法获取共享能力包".into())
+    }
+    #[cfg(feature = "phone-mirror")]
+    {
+        let spec = engine_spec();
+        let no_progress = |_| {};
+        let no_cancel = || false;
+        crate::phone_mirror::component_store::download_component(
+            data_dir,
+            &spec,
+            &no_progress,
+            &no_cancel,
+        )?;
+
+        // zst → 引擎二进制: 流式解压 + 原子落盘
+        let pack_path =
+            crate::phone_mirror::component_store::component_path(data_dir, &spec);
+        let binary = engine_binary_path(data_dir);
+        let temp_binary =
+            engine_dir(data_dir).join(format!(".{ENGINE_BINARY}.{}.tmp", std::process::id()));
+        decompress_to(&pack_path, &temp_binary)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp_binary, std::fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("设置引擎执行权限失败: {error}"))?;
+        }
+        std::fs::rename(&temp_binary, &binary)
+            .map_err(|error| format!("发布引擎二进制失败: {error}"))?;
+        let _ = std::fs::remove_file(&pack_path); // 原包用后即弃(省磁盘)
+
+        std::fs::write(installed_marker_path(data_dir), env!("CARGO_PKG_VERSION"))
+            .map_err(|error| format!("写入安装标记失败: {error}"))?;
+        Ok(())
+    }
+}
+
+/// zstd 流式解压(与投屏组件同一依赖栈); 输出写临时路径, 由调用方原子 rename。
+#[cfg(feature = "phone-mirror")]
+fn decompress_to(pack: &Path, out: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let input = std::fs::File::open(pack).map_err(|error| format!("打开引擎包失败: {error}"))?;
+    let mut decoder = zstd::stream::Decoder::new(std::io::BufReader::new(input))
+        .map_err(|error| format!("初始化 zstd 解码失败: {error}"))?;
+    let output =
+        std::fs::File::create(out).map_err(|error| format!("创建引擎临时文件失败: {error}"))?;
+    let mut writer = std::io::BufWriter::new(output);
+    std::io::copy(&mut decoder, &mut writer).map_err(|error| format!("解压引擎包失败: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("落盘引擎失败: {error}"))?;
+    Ok(())
+}
+
+/// 引擎 `--list-sources` 一次性子命令: stdout JSON(显示器+窗口枚举)。
+/// 引擎不可用时返回 None(调用方降级为静态主屏幕项); 引擎僵死时 5s 超时收割,
+/// 避免调用线程随子进程永久挂起(深检 P2-4)。
+pub(crate) fn list_sources(data_dir: &Path) -> Option<serde_json::Value> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let engine = engine_executable(data_dir)?;
+    let mut child = std::process::Command::new(engine)
+        .arg("--list-sources")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
+    serde_json::from_str(stdout.trim()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_paths_are_versioned_and_stable() {
+        let dir = Path::new("/tmp/ccflash-engine-test");
+        assert!(engine_dir(dir).ends_with(ENGINE_PLATFORM));
+        assert!(installed_marker_path(dir)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn spec_file_carries_version_and_target() {
+        let spec = engine_spec();
+        assert_eq!(spec.platform, ENGINE_PLATFORM);
+        assert!(spec.file.contains(env!("CARGO_PKG_VERSION")));
+        assert!(spec.file.contains(ENGINE_TARGET));
+    }
+}

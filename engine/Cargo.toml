@@ -1,0 +1,66 @@
+[package]
+name = "ccflash-engine"
+version = "1.3.3"
+description = "CC Flash 能力包引擎: 桌面共享采集/编码/WebRTC 推流/输入注入(按需下载的独立进程)"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/bdpqlhk/CC-Flash"
+publish = false
+
+# 引擎二进制不进 DMG: 由主程序经 component_store 首用下载(能力包懒加载, 路径 2)。
+# 与主程序的唯一交互面 = 仓库根 protocol/ 的 stdio JSON 行协议。
+
+[[bin]]
+name = "ccflash-engine"
+path = "src/main.rs"
+
+[features]
+# 共享源文件里的 cfg(feature = "share-*") 在引擎侧恒开: 引擎就是主 crate
+# "share 重能力构建"的物理分离形态。share-device-id 不含(设备身份/信任判定
+# 只存在于主进程, model.rs 的 trust 段在引擎走 cfg-not 分支恒 false)。
+default = [
+    "share-desktop",
+    "share-capture",
+    "share-encode",
+    "share-input",
+    "share-webrtc",
+]
+share-desktop = []
+share-device-id = ["share-desktop"]
+share-capture = ["share-desktop"]
+share-encode = ["share-capture"]
+share-input = ["share-capture"]
+share-webrtc = ["share-encode", "share-input"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "io-util"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+xcap = { version = "0.10", default-features = false }
+enigo = "0.6.1"
+rightkit-power = "0.1.0"
+webrtc = { version = "0.21.3", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+rtc = "0.21.3"
+async-trait = "0.1"
+bytes = "1"
+
+
+# Windows/Linux 用 openh264 软编; macOS 用 VideoToolbox 硬件编码(encode_vt.rs)。
+# 与 engine/src/share/encode.rs 的 cfg(not(target_os = "macos")) 使用点一一对应;
+# 2026-12-22 深检 P2-40: 能力包拆分时依赖未跟走, 非 macOS 目标 E0433 无法编译。
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+openh264 = "0.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+] }

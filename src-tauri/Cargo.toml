@@ -13,11 +13,12 @@ name = "lan_transfer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# default = 精简发行形态: 不含鸿蒙/AirPlay 重型嵌入组件(合计5.75MiB, 方案A门控)。
-# 全功能构建: tauri build --features dist-full
+# default = 精简发行形态: 不含鸿蒙/AirPlay 重型嵌入组件(合计5.75MiB, 方案A门控),
+# 也不含桌面共享重能力(采集/编码/WebRTC/输入注入, 已物理拆入引擎 crate ccflash-engine,
+# 首用经 component_store 按需下载)。全功能构建: tauri build --features dist-full
 # 鸿蒙/无线投屏开发调试: --features mirror-harmony,mirror-airplay
 # 与 ci-build-dmg.sh/release.yml 的显式 features 组合对齐(见 scripts/ 与 workflow)。
-default = ["share-desktop", "share-v6", "share-device-id", "phone-mirror"]
+default = ["share-desktop", "share-device-id", "phone-mirror"]
 # 桌面共享控制面：关闭后不注册 viewer 路由，Tauri 命令返回 feature-unavailable。
 share-desktop = []
 # 设备身份与可信设备库。私钥进入系统安全存储，不写入普通配置文件。
@@ -27,35 +28,15 @@ share-device-id = [
     "dep:keyring",
     "dep:zeroize",
 ]
-# 真实桌面帧采集实验层。独立开启，避免 xcap 平台依赖进入默认包和移动端构建。
-share-capture = ["share-desktop", "dep:xcap"]
-# 软件 H.264 编码验证层。必须与采集层一起启用，默认不进入发布包。
-share-encode = [
-    "share-capture",
-    "dep:openh264",
-]
-# 平台输入注入层。只在真实控制链路中启用，默认不进入发布包。
-share-input = ["share-capture", "dep:enigo"]
-# WebRTC 传输。独立 feature，默认不编译 DTLS/SRTP 与 SDP runtime。
-share-webrtc = [
-    "share-encode",
-    "share-input",
-    "dep:rightkit-power",
-    "dep:webrtc",
-    "dep:rtc",
-    "dep:async-trait",
-    "dep:bytes",
-]
-# V6 发布别名：启用真实采集、编码、WebRTC 与输入注入，同时保留默认轻量构建。
+# --- 以下 share-* feature 为名义兼容保留(2026-12-22 能力包拆分): 对应重能力实现已
+# --- 移入 engine/ crate, 这些 feature 不再拉取任何重依赖; 历史脚本/文档按旧名传参不受影响。
+share-capture = ["share-desktop"]
+share-encode = ["share-capture"]
+share-input = ["share-capture"]
+share-webrtc = ["share-encode", "share-input"]
 share-v6 = ["share-webrtc", "share-device-id"]
-# 手机投屏只引入视频 WebRTC，不拉入桌面采集、软件编码或输入注入。
-phone-mirror = [
-    "dep:webrtc",
-    "dep:rtc",
-    "dep:async-trait",
-    "dep:bytes",
-    "dep:zstd",
-]
+# 手机投屏: 视频推流已物理拆入引擎(桥驱动), 仅保留组件下载栈的 zstd。
+phone-mirror = ["dep:zstd"]
 # 投屏组件平台化门控(方案A, 2026-12-16): 鸿蒙 hosscrcpy(4.09MiB)与 AirPlay
 # 接收器(1.66MiB)按发行目标选嵌, 精简包剔除后 provider 返回明确错误。
 # 依赖 phone-mirror: 组件是投屏宿主的子能力, 不单独存在。
@@ -69,18 +50,7 @@ dist-full = ["mirror-harmony", "mirror-airplay", "embed-scrcpy-server"]
 name = "CC-Flash"
 path = "src/main.rs"
 
-# 发布构建体积优化: 去符号 + LTO + 单编译单元 + 尺寸优先
-[profile.release]
-strip = true
-lto = "fat"
-codegen-units = 1
-opt-level = "z"   # 尺寸极致(实测对比 "s" 后定夺, IO 型工具 CPU 占用低)
-panic = "abort"
-debug = false
-incremental = false
-# 构建脚本用更高优化级别: 只影响构建期速度, 不增大最终产物
-[profile.release.build-override]
-opt-level = 3
+# 发布构建 profile 已上移 workspace 根 Cargo.toml(成员 crate 不得重复定义)
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -151,10 +121,9 @@ if-addrs = { version = "0.15.0", features = ["link-local"] }
 socket2 = "0.6"
 
 # 开机自启 + 单实例守卫(仅桌面; 移动端无此概念, 按目标平台条件引入避免移动端编译)
+# (xcap/enigo/rightkit-power 已随重栈拆入 engine crate; webrtc/rtc 仍由 phone-mirror
+#  的 media/webrtc_video 使用, 待视频桥接批次移入引擎)
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-xcap = { version = "0.10", optional = true, default-features = false }
-enigo = { version = "0.6.1", optional = true }
-rightkit-power = { version = "0.1.0", optional = true }
 webrtc = { version = "0.21.3", optional = true, default-features = false, features = ["runtime-tokio", "crypto-ring"] }
 rtc = { version = "0.21.3", optional = true, default-features = false }
 async-trait = { version = "0.1", optional = true }
@@ -192,6 +161,5 @@ windows-sys = { version = "0.61", features = [
 # 真实 WebSocket 升级测试(自定义 HTTP/1.1 accept 循环 + with_upgrades), 复用主依赖 tokio-tungstenite
 rust-embed = { version = "8", features = ["compression"] }
 
-# Windows/Linux 用 openh264 软编; macOS 用 VideoToolbox 硬件编码(体积与性能更优)
-[target."cfg(any(target_os = \"windows\", target_os = \"linux\"))".dependencies]
-openh264 = { version = "0.6", optional = true }
+# (openh264 软编依赖已随共享栈拆入 engine crate —— 2026-12-22 深检 P2-40:
+#  拆分时依赖未跟走导致 Windows/Linux 引擎无法编译, 见 engine/Cargo.toml)

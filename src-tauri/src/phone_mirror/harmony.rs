@@ -1,10 +1,13 @@
-use super::events::update_and_emit;
+use super::events::{update_and_emit, update_status};
 use super::input::{ControlCapabilities, InputEvent, InputHandle, TouchPhase};
 use super::model::{
     validate_private_address, MirrorDevice, MirrorInventory, Quality, RuntimeStatus,
 };
 use super::process::{decode_zstd, run_with_timeout, terminate_child, terminate_child_slot};
-use super::provider::{CaptureGuard, CaptureRuntime, MirrorProvider, PreparedMirror, StopMode};
+use super::provider::{
+    mark_waiting_keyframe, service_keyframe_request, CaptureGuard, CaptureRuntime, InputSlot,
+    MirrorProvider, PreparedMirror, StopMode,
+};
 use crate::media::h264::contains_idr;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -459,6 +462,8 @@ impl MirrorProvider for HarmonyProvider {
             stop,
             events,
             session_id,
+            control: capture_control,
+            input: _input_slot,
         } = capture;
         // 组件按需下载：缺失时自动拉取（进度经 status.progress_text 透出，
         // 前端 startProgressText 优先显示）；取消 = 用户停止会话。
@@ -577,6 +582,8 @@ impl MirrorProvider for HarmonyProvider {
             "harmony-mirror-{}",
             session_id.chars().take(8).collect::<String>()
         );
+        let control = input.capabilities();
+        let input_slot: InputSlot = Arc::new(Mutex::new(Some(input)));
         let capture_thread = thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
@@ -589,6 +596,8 @@ impl MirrorProvider for HarmonyProvider {
                             stop,
                             events,
                             session_id,
+                            control: capture_control,
+                            input: _input_slot,
                         },
                         serial_for_thread,
                         error_rx,
@@ -606,8 +615,8 @@ impl MirrorProvider for HarmonyProvider {
             extra_children: Vec::new(),
             capture_thread,
             stop_mode: HARMONY_STOP_MODE,
-            control: input.capabilities(),
-            input: Some(input),
+            input: input_slot,
+            fallback_control: control,
             capture_stop: None,
         })
     }
@@ -649,6 +658,8 @@ fn run_capture(
         stop,
         events,
         session_id,
+        control,
+        input: _input_slot,
     } = capture;
     update_and_emit(&events, &session_id, &serial, &status, |state| {
         state.state = "capturing".into();
@@ -658,6 +669,9 @@ fn run_capture(
     let mut last_emit = Instant::now();
     let result = (|| -> Result<(), String> {
         while !stop.load(Ordering::Acquire) {
+            if service_keyframe_request(&control, &events, &session_id, &serial, &status) {
+                waiting_keyframe = true;
+            }
             let mut length = [0u8; 4];
             stdout
                 .read_exact(&mut length)
@@ -684,18 +698,15 @@ fn run_capture(
             if waiting_keyframe && !keyframe {
                 continue;
             }
-            if !writer.write_h264(data, duration) {
+            let outcome = writer.write_h264(data, duration);
+            if !outcome.delivered || outcome.dropped {
                 waiting_keyframe = true;
+                mark_waiting_keyframe(&events, &session_id, &serial, &status);
                 continue;
             }
             waiting_keyframe = false;
-            update_and_emit(
-                &events,
-                &session_id,
-                &serial,
-                &status,
-                RuntimeStatus::mark_frame,
-            );
+            // 逐帧点静默更新, 发射交给循环内 1s 节流(深检 P2-9)
+            update_status(&status, RuntimeStatus::mark_frame);
             if last_emit.elapsed() >= Duration::from_secs(1) {
                 super::events::emit_status(&events, &session_id, &serial, &status);
                 last_emit = Instant::now();

@@ -7,7 +7,7 @@
 #   scripts/upload-components.sh <用户@服务器> [服务器组件目录]
 #   默认目录: /srv/ccflash/components
 #
-# 组件来源: src-tauri/target/<profile>/build/wlan-flash-transfer-tauri-*/out/
+# 组件来源: target/<profile>/build/wlan-flash-transfer-tauri-*/out/
 #   （tauri build 后自动生成；上传前脚本会校验 4 个文件的 sha256 存在）
 # =====================================================================
 set -euo pipefail
@@ -15,13 +15,38 @@ set -euo pipefail
 HOST="${1:?用法: $0 <用户@服务器> [组件目录]}"
 DEST="${2:-/srv/ccflash/components}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_DIR="$(ls -td "$ROOT"/src-tauri/target/debug/build/wlan-flash-transfer-tauri-*/out 2>/dev/null | head -1)"
+OUT_DIR="$(ls -td "$ROOT"/target/debug/build/wlan-flash-transfer-tauri-*/out 2>/dev/null | head -1)"
 [ -n "$OUT_DIR" ] || { echo "未找到构建产物目录，请先执行一次 tauri build"; exit 1; }
 
 FILES=(harmony/hosscrcpy.pack.zst harmony/harmony-bridge.jar.zst harmony/harmony-video-bridge.zst harmony/unpack200-aarch64.zst harmony/unpack200-x86_64.zst)
 
-echo "组件来源: $OUT_DIR"
+# 共享能力包(路径 2 能力包懒加载): 引擎 zst 放 target/engine-pack/<triple>/
+# (scripts/engine-pack.sh 产出), 按实际产出的平台文件上传。
+ENGINE_DIR="$ROOT/target/engine-pack"
+shopt -s nullglob
+ENGINE_FILES=()
+for f in "$ENGINE_DIR"/*/*.zst; do
+  ENGINE_FILES+=("desktop-engine/$(basename "$f"):$f")
+done
+shopt -u nullglob
+
+echo "组件来源: $OUT_DIR (引擎包: $ENGINE_DIR)"
 echo "目标: $HOST:$DEST"
+
+# 引擎能力包(存在才传; mkdir desktop-engine)
+for entry in "${ENGINE_FILES[@]:-}"; do
+  [ -n "$entry" ] || continue
+  rel="${entry%%:*}"; src="${entry#*:}"
+  name="$(basename "$rel")"
+  sha_local="$(shasum -a 256 "$src" | awk '{print $1}')"
+  echo "上传 $name ($(du -h "$src" | cut -f1)) sha256=${sha_local:0:12}…"
+  ssh "$HOST" "mkdir -p '$DEST/desktop-engine'"
+  scp -q "$src" "$HOST:$DEST/desktop-engine/$name"
+  sha_remote="$(ssh "$HOST" "sha256sum '$DEST/desktop-engine/$name'" | awk '{print $1}')"
+  [ "$sha_local" = "$sha_remote" ] || { echo "✘ $name 远端校验不一致"; exit 1; }
+  echo "  ✓ 已上传并校验"
+done
+
 for rel in "${FILES[@]}"; do
   name="$(basename "$rel")"
   src="$OUT_DIR/$name"

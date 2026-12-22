@@ -12,7 +12,7 @@
 - 六套主题 × 明暗、八档视口适配。
 - 透明品牌 Logo、压缩图标与自定义安装窗。
 - 结构化工程：服务端按功能域拆分（15 个功能域模块 + share/phone_mirror 独立域）、前端 src/composables 与 src/app 双层 hooks + ws-bus 事件总线 + 契约防漂移测试、发现报文决策纯函数化、CSS 十二模块、gzip 压缩（下载/预览除外）、日志双 FIFO 与丢弃计数、桌面/手机/浏览器端上交互深审。
-- 包体积双形态（方案A）：Cargo feature 门控 mirror-harmony/mirror-airplay，default=精简发行形态、`--features dist-full` 全功能；CI test-full 全功能门禁；build.rs 嵌入资源占比报告。
+- **包体积能力包懒加载（2026-12-22 完成，取代方案A双形态）**：主包 DMG 9.5MB → **3.09MB**（实测 -69%）；桌面共享引擎拆独立 crate（ccflash-engine）首用自动下载（1.4MB），鸿蒙/AirPlay 组件不再嵌入按需下载；workspace 双 crate + protocol/ 共享线协议；`--features dist-full` 保留为可选离线全量嵌入形态。后续：release workflow 引擎打包 job（windows/linux 产出）、组件仓库地址设置页 UI（当前走配置文件/环境变量，内置默认已可用）。
 
 ## 近期主题（待评估/进行中）
 

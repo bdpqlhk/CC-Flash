@@ -1,7 +1,8 @@
 use super::input::ControlCapabilities;
 use serde::Serialize;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Quality {
@@ -28,6 +29,15 @@ impl Quality {
         }
     }
 
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Speed => "流畅",
+            Self::Balanced => "高清",
+            Self::Sharp => "原画",
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn bitrate(self) -> u32 {
         match self {
             Self::Speed => 2_000_000,
@@ -36,6 +46,7 @@ impl Quality {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn max_dimension(self) -> u32 {
         match self {
             Self::Speed => 720,
@@ -45,6 +56,7 @@ impl Quality {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn max_fps(self) -> u32 {
         match self {
             Self::Speed => 20,
@@ -52,6 +64,373 @@ impl Quality {
             // 清晰档 60fps: 滑动/滚动观感流畅度提升
             Self::Sharp => 60,
         }
+    }
+
+    /// 自适应阶梯中该用户档位对应的基础级别。
+    pub(crate) fn base_level(self) -> u8 {
+        match self {
+            Self::Sharp => 0,
+            Self::Balanced => 3,
+            Self::Speed => 6,
+        }
+    }
+}
+
+pub(crate) const ADAPTIVE_PROFILE_COUNT: usize = 9;
+pub(crate) const ADAPTIVE_MAX_LEVEL: u8 = (ADAPTIVE_PROFILE_COUNT - 1) as u8;
+pub(crate) const ADAPTIVE_BAD_SAMPLE_LIMIT: u8 = 4;
+pub(crate) const ADAPTIVE_GOOD_SAMPLE_LIMIT: u8 = 12;
+pub(crate) const ADAPTIVE_COOLDOWN: Duration = Duration::from_secs(4);
+pub(crate) const ADAPTIVE_KEYFRAME_INTERVAL: Duration = Duration::from_millis(1200);
+
+/// 单调自适应阶梯：每级只退化一个维度（先帧率、再码率、最后分辨率）。
+/// 索引 0/3/6 分别对应原画/高清/流畅的用户初始档位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AdaptiveProfile {
+    pub(crate) level: u8,
+    pub(crate) quality: Quality,
+    pub(crate) fps: u32,
+    pub(crate) bitrate: u32,
+    pub(crate) max_dimension: u32,
+}
+
+const fn adaptive_profile(
+    level: u8,
+    quality: Quality,
+    fps: u32,
+    bitrate: u32,
+    max_dimension: u32,
+) -> AdaptiveProfile {
+    AdaptiveProfile {
+        level,
+        quality,
+        fps,
+        bitrate,
+        max_dimension,
+    }
+}
+
+pub(crate) const ADAPTIVE_PROFILES: [AdaptiveProfile; ADAPTIVE_PROFILE_COUNT] = [
+    adaptive_profile(0, Quality::Sharp, 60, 24_000_000, 0),
+    adaptive_profile(1, Quality::Sharp, 30, 24_000_000, 0),
+    adaptive_profile(2, Quality::Sharp, 30, 12_000_000, 0),
+    adaptive_profile(3, Quality::Balanced, 30, 8_000_000, 1080),
+    adaptive_profile(4, Quality::Balanced, 20, 8_000_000, 1080),
+    adaptive_profile(5, Quality::Balanced, 20, 4_000_000, 1080),
+    adaptive_profile(6, Quality::Speed, 20, 2_000_000, 720),
+    adaptive_profile(7, Quality::Speed, 15, 2_000_000, 720),
+    adaptive_profile(8, Quality::Speed, 15, 1_000_000, 720),
+];
+
+impl AdaptiveProfile {
+    pub(crate) fn for_level(level: u8) -> Self {
+        ADAPTIVE_PROFILES[usize::from(level.min(ADAPTIVE_MAX_LEVEL))]
+    }
+
+    pub(crate) fn step(self) -> &'static str {
+        match self.level {
+            0 => "base",
+            1 | 4 | 7 => "frame-rate",
+            2 | 5 | 8 => "bitrate",
+            3 | 6 => "resolution",
+            _ => "base",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        self.quality.label()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AdaptiveStatus {
+    pub(crate) supported: bool,
+    pub(crate) state: &'static str,
+    pub(crate) level: u8,
+    pub(crate) base_level: u8,
+    pub(crate) target_fps: u32,
+    pub(crate) target_bitrate: u32,
+    pub(crate) max_dimension: u32,
+    pub(crate) label: &'static str,
+    pub(crate) step: &'static str,
+    pub(crate) reason: Option<&'static str>,
+    pub(crate) switching: bool,
+    pub(crate) waiting_keyframe: bool,
+    pub(crate) keyframe_requests: u64,
+    pub(crate) transitions: u64,
+}
+
+impl AdaptiveStatus {
+    pub(crate) fn new(supported: bool, base: Quality) -> Self {
+        let base_level = base.base_level();
+        let profile = AdaptiveProfile::for_level(base_level);
+        Self {
+            supported,
+            state: if supported { "steady" } else { "unsupported" },
+            level: base_level,
+            base_level,
+            target_fps: profile.fps,
+            target_bitrate: profile.bitrate,
+            max_dimension: profile.max_dimension,
+            label: profile.label(),
+            step: profile.step(),
+            reason: if supported {
+                None
+            } else {
+                Some("当前设备保持固定画质，仍会检测卡顿并请求关键帧")
+            },
+            switching: false,
+            waiting_keyframe: false,
+            keyframe_requests: 0,
+            transitions: 0,
+        }
+    }
+
+    pub(crate) fn apply_profile(&mut self, profile: AdaptiveProfile) {
+        self.level = profile.level;
+        self.target_fps = profile.fps;
+        self.target_bitrate = profile.bitrate;
+        self.max_dimension = profile.max_dimension;
+        self.label = profile.label();
+        self.step = profile.step();
+    }
+
+    pub(crate) fn refresh_state(&mut self, recovering: bool, reason: Option<&'static str>) {
+        if !self.supported {
+            self.state = "unsupported";
+            self.reason = Some("当前设备保持固定画质，仍会检测卡顿并请求关键帧");
+            return;
+        }
+        if self.level > self.base_level {
+            self.state = if recovering {
+                "recovering"
+            } else {
+                "degraded"
+            };
+        } else {
+            self.state = "steady";
+        }
+        self.reason = reason;
+    }
+}
+
+/// 滞回自适应闸门：连续坏样本降一档，连续好样本升一档，切档后冷却。
+#[derive(Debug)]
+pub(crate) struct AdaptiveGate {
+    supported: bool,
+    base_level: u8,
+    level: u8,
+    bad_samples: u8,
+    good_samples: u8,
+    recovering: bool,
+    transitions: u64,
+    cooldown_until: Option<Instant>,
+    last_keyframe_request: Option<Instant>,
+    reason: Option<&'static str>,
+}
+
+impl AdaptiveGate {
+    pub(crate) fn new(supported: bool, base: Quality) -> Self {
+        let level = base.base_level();
+        Self {
+            supported,
+            base_level: level,
+            level,
+            bad_samples: 0,
+            good_samples: 0,
+            recovering: false,
+            transitions: 0,
+            cooldown_until: None,
+            last_keyframe_request: None,
+            reason: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supported(&self) -> bool {
+        self.supported
+    }
+
+    #[cfg(test)]
+    pub(crate) fn level(&self) -> u8 {
+        self.level
+    }
+
+    pub(crate) fn profile(&self) -> AdaptiveProfile {
+        AdaptiveProfile::for_level(self.level)
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.recovering
+    }
+
+    pub(crate) fn transitions(&self) -> u64 {
+        self.transitions
+    }
+
+    pub(crate) fn reason(&self) -> Option<&'static str> {
+        self.reason
+    }
+
+    pub(crate) fn reset_streak(&mut self) {
+        self.bad_samples = 0;
+        self.good_samples = 0;
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        bad: bool,
+        good: bool,
+        now: Instant,
+    ) -> Option<AdaptiveProfile> {
+        if !self.supported {
+            return None;
+        }
+        if let Some(until) = self.cooldown_until {
+            if now < until {
+                return None;
+            }
+            self.cooldown_until = None;
+        }
+        if bad {
+            self.good_samples = 0;
+            self.bad_samples = self.bad_samples.saturating_add(1);
+            if self.bad_samples >= ADAPTIVE_BAD_SAMPLE_LIMIT {
+                self.bad_samples = 0;
+                if self.level < ADAPTIVE_MAX_LEVEL {
+                    self.level += 1;
+                    self.recovering = false;
+                    self.transitions = self.transitions.saturating_add(1);
+                    self.cooldown_until = Some(now + ADAPTIVE_COOLDOWN);
+                    let profile = self.profile();
+                    self.reason = Some(degrade_reason(profile));
+                    return Some(profile);
+                }
+            }
+            return None;
+        }
+        if good {
+            self.bad_samples = self.bad_samples.saturating_sub(1);
+            self.good_samples = self.good_samples.saturating_add(1);
+            if self.good_samples >= ADAPTIVE_GOOD_SAMPLE_LIMIT {
+                self.good_samples = 0;
+                if self.level > self.base_level {
+                    self.level -= 1;
+                    self.recovering = self.level > self.base_level;
+                    self.transitions = self.transitions.saturating_add(1);
+                    self.cooldown_until = Some(now + ADAPTIVE_COOLDOWN);
+                    self.reason = if self.recovering {
+                        Some("网络恢复，正在回升画质")
+                    } else {
+                        None
+                    };
+                    return Some(self.profile());
+                }
+            }
+            return None;
+        }
+        self.good_samples = self.good_samples.saturating_sub(1);
+        self.bad_samples = self.bad_samples.saturating_sub(1);
+        None
+    }
+
+    pub(crate) fn allow_keyframe_request(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last_keyframe_request {
+            if now.saturating_duration_since(last) < ADAPTIVE_KEYFRAME_INTERVAL {
+                return false;
+            }
+        }
+        self.last_keyframe_request = Some(now);
+        true
+    }
+}
+
+fn degrade_reason(profile: AdaptiveProfile) -> &'static str {
+    match profile.step() {
+        "frame-rate" => "网络波动，已自动降低帧率",
+        "bitrate" => "网络波动，已自动降低码率",
+        "resolution" => "网络波动，已自动降低分辨率",
+        _ => "网络波动，已自动降低画质",
+    }
+}
+
+/// 采集线程与自适应控制器之间的共享控制面：
+/// 目标档位用于 Android scrcpy 运行时重启切档，关键帧请求为一次性标志。
+#[derive(Debug)]
+pub(crate) struct CaptureControl {
+    target_level: AtomicU8,
+    keyframe_requested: AtomicBool,
+}
+
+impl CaptureControl {
+    pub(crate) fn new(base: Quality) -> Self {
+        Self {
+            target_level: AtomicU8::new(base.base_level()),
+            keyframe_requested: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn target_level(&self) -> u8 {
+        self.target_level.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_target_level(&self, level: u8) {
+        self.target_level
+            .store(level.min(ADAPTIVE_MAX_LEVEL), Ordering::Release);
+    }
+
+    pub(crate) fn request_keyframe(&self) {
+        self.keyframe_requested.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_keyframe_request(&self) -> bool {
+        self.keyframe_requested.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DecodeTelemetry {
+    pub(crate) frames_received: u64,
+    pub(crate) frames_decoded: u64,
+    pub(crate) frames_dropped: u64,
+    pub(crate) bytes_received: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DecodeSnapshot {
+    pub(crate) received: u64,
+    pub(crate) decoded: u64,
+    pub(crate) dropped: u64,
+    pub(crate) bytes: u64,
+    pub(crate) reports: u64,
+}
+
+/// 前端 WebRTC getStats() 上报的真实解码反馈（累计值）。
+/// 用互斥锁保证四个累计计数来自同一次上报，避免控制器跨上报读到撕裂快照。
+#[derive(Debug, Default)]
+pub(crate) struct DecodeFeedback {
+    snapshot: std::sync::Mutex<DecodeSnapshot>,
+}
+
+impl DecodeFeedback {
+    pub(crate) fn update(&self, telemetry: DecodeTelemetry) {
+        let mut snapshot = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        snapshot.received = telemetry.frames_received;
+        snapshot.decoded = telemetry.frames_decoded;
+        snapshot.dropped = telemetry.frames_dropped;
+        snapshot.bytes = telemetry.bytes_received;
+        snapshot.reports = snapshot.reports.saturating_add(1);
+    }
+
+    pub(crate) fn snapshot(&self) -> DecodeSnapshot {
+        *self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -113,6 +492,10 @@ pub(crate) struct SessionSnapshot {
     pub(crate) error: Option<String>,
     pub(crate) control: ControlCapabilities,
     pub(crate) airplay_pin: Option<String>,
+    pub(crate) bitrate_bps: u64,
+    pub(crate) frame_interval_ms: u32,
+    pub(crate) dropped_frames: u64,
+    pub(crate) adaptive: AdaptiveStatus,
 }
 
 #[derive(Debug)]
@@ -128,13 +511,21 @@ pub(crate) struct RuntimeStatus {
     pub(crate) error: Option<String>,
     pub(crate) airplay_pin: Option<String>,
     pub(crate) control: Option<ControlCapabilities>,
+    /// 本地 WebRTC transport 实际发送码率（bps）
+    pub(crate) bitrate_bps: u64,
+    /// 最近帧间隔 EWMA（毫秒）
+    pub(crate) frame_interval_ms: u32,
+    /// 发送队列累计丢帧
+    pub(crate) dropped_frames: u64,
+    pub(crate) adaptive: AdaptiveStatus,
     pub(crate) started_at: Instant,
     pub(crate) fps_window_at: Instant,
     pub(crate) fps_window_frames: u64,
+    pub(crate) last_frame_at: Option<Instant>,
 }
 
 impl RuntimeStatus {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(supported: bool, base: Quality) -> Self {
         let now = Instant::now();
         Self {
             state: "starting".into(),
@@ -147,13 +538,32 @@ impl RuntimeStatus {
             error: None,
             airplay_pin: None,
             control: None,
+            bitrate_bps: 0,
+            frame_interval_ms: 0,
+            dropped_frames: 0,
+            adaptive: AdaptiveStatus::new(supported, base),
             started_at: now,
             fps_window_at: now,
             fps_window_frames: 0,
+            last_frame_at: None,
         }
     }
 
     pub(crate) fn mark_frame(&mut self) {
+        let now = Instant::now();
+        if let Some(last) = self.last_frame_at {
+            let delta_ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
+            if delta_ms.is_finite() && delta_ms > 0.0 {
+                let sample = delta_ms.clamp(1.0, 60_000.0);
+                self.frame_interval_ms = if self.frame_interval_ms == 0 {
+                    sample.round() as u32
+                } else {
+                    ((f64::from(self.frame_interval_ms) * 3.0 + sample) / 4.0).round() as u32
+                };
+            }
+        }
+        self.last_frame_at = Some(now);
+        self.adaptive.waiting_keyframe = false;
         self.decoded_frames = self.decoded_frames.saturating_add(1);
         self.fps_window_frames = self.fps_window_frames.saturating_add(1);
         if self.first_frame_ms.is_none() {
@@ -250,5 +660,240 @@ mod tests {
         assert_eq!(Quality::Sharp.max_dimension(), 0);
         assert!(Quality::Speed.max_dimension() < Quality::Balanced.max_dimension());
         assert!(Quality::Speed.max_fps() < Quality::Sharp.max_fps());
+    }
+
+    #[test]
+    fn adaptive_ladder_changes_one_dimension_at_a_time() {
+        assert_eq!(ADAPTIVE_PROFILES.len(), ADAPTIVE_PROFILE_COUNT);
+        for pair in ADAPTIVE_PROFILES.windows(2) {
+            let (high, low) = (pair[0], pair[1]);
+            assert_eq!(low.level, high.level + 1);
+            assert!(low.fps <= high.fps);
+            assert!(low.bitrate <= high.bitrate);
+            let high_dim = if high.max_dimension == 0 {
+                u32::MAX
+            } else {
+                high.max_dimension
+            };
+            let low_dim = if low.max_dimension == 0 {
+                u32::MAX
+            } else {
+                low.max_dimension
+            };
+            assert!(low_dim <= high_dim);
+            let changed = high.fps != low.fps
+                || high.bitrate != low.bitrate
+                || high.max_dimension != low.max_dimension;
+            assert!(changed, "level {} does not differ from {}", low.level, high.level);
+        }
+        assert_eq!(ADAPTIVE_PROFILES[1].step(), "frame-rate");
+        assert_eq!(ADAPTIVE_PROFILES[2].step(), "bitrate");
+        assert_eq!(ADAPTIVE_PROFILES[3].step(), "resolution");
+        assert_eq!(ADAPTIVE_PROFILES[4].step(), "frame-rate");
+        assert_eq!(ADAPTIVE_PROFILES[5].step(), "bitrate");
+        assert_eq!(ADAPTIVE_PROFILES[6].step(), "resolution");
+        assert_eq!(ADAPTIVE_PROFILES[7].step(), "frame-rate");
+        assert_eq!(ADAPTIVE_PROFILES[8].step(), "bitrate");
+        assert_eq!(ADAPTIVE_PROFILES[0].step(), "base");
+    }
+
+    #[test]
+    fn quality_base_profiles_match_user_modes() {
+        for quality in [Quality::Sharp, Quality::Balanced, Quality::Speed] {
+            let profile = AdaptiveProfile::for_level(quality.base_level());
+            assert_eq!(profile.quality, quality);
+            assert_eq!(profile.fps, quality.max_fps());
+            assert_eq!(profile.bitrate, quality.bitrate());
+            assert_eq!(profile.max_dimension, quality.max_dimension());
+            assert_eq!(profile.label(), quality.label());
+            let status = AdaptiveStatus::new(true, quality);
+            assert_eq!(status.level, quality.base_level());
+            assert_eq!(status.state, "steady");
+            assert_eq!(status.label, quality.label());
+        }
+        let fixed = AdaptiveStatus::new(false, Quality::Balanced);
+        assert_eq!(fixed.state, "unsupported");
+        assert!(!fixed.supported);
+        assert!(fixed.reason.is_some());
+    }
+
+    #[test]
+    fn adaptive_gate_degrades_and_recovers_with_hysteresis() {
+        let mut gate = AdaptiveGate::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT - 1 {
+            assert_eq!(gate.observe(true, false, now), None);
+            now += Duration::from_millis(500);
+        }
+        let degraded_at = now;
+        let stepped = gate
+            .observe(true, false, now)
+            .expect("fourth consecutive bad sample steps down");
+        assert_eq!(stepped.level, 1);
+        assert_eq!(stepped.step(), "frame-rate");
+        assert_eq!(gate.level(), 1);
+        assert_eq!(gate.transitions(), 1);
+        assert!(gate.reason().is_some());
+        assert!(!gate.recovering());
+
+        // 切档冷却窗口内忽略样本，既不继续降档也不累计好样本
+        now += Duration::from_millis(500);
+        for step in 0..6 {
+            let result = if step % 2 == 0 {
+                gate.observe(true, false, now)
+            } else {
+                gate.observe(false, true, now)
+            };
+            assert_eq!(result, None);
+            now += Duration::from_millis(500);
+            assert!(now < degraded_at + ADAPTIVE_COOLDOWN);
+        }
+        assert_eq!(gate.level(), 1);
+        assert_eq!(gate.transitions(), 1);
+
+        // 冷却结束后需要连续 12 个好样本才回升一档
+        now = degraded_at + ADAPTIVE_COOLDOWN;
+        for _ in 0..ADAPTIVE_GOOD_SAMPLE_LIMIT - 1 {
+            assert_eq!(gate.observe(false, true, now), None);
+            now += Duration::from_millis(500);
+        }
+        let recovered = gate.observe(false, true, now).expect("good samples recover a step");
+        assert_eq!(recovered.level, 0);
+        assert_eq!(gate.level(), 0);
+        assert_eq!(gate.transitions(), 2);
+        assert!(!gate.recovering());
+        assert_eq!(gate.reason(), None);
+    }
+
+    #[test]
+    fn adaptive_gate_is_bounded_by_floor_and_base_level() {
+        let mut gate = AdaptiveGate::new(true, Quality::Speed);
+        let mut now = Instant::now();
+        let mut steps = Vec::new();
+        for _ in 0..40 {
+            now += Duration::from_secs(1);
+            if let Some(profile) = gate.observe(true, false, now) {
+                steps.push(profile.level);
+            }
+        }
+        assert_eq!(steps, vec![7, 8]);
+        assert_eq!(gate.level(), ADAPTIVE_MAX_LEVEL);
+
+        let mut recoveries = Vec::new();
+        for _ in 0..80 {
+            now += Duration::from_secs(1);
+            if let Some(profile) = gate.observe(false, true, now) {
+                recoveries.push(profile.level);
+            }
+        }
+        assert_eq!(recoveries, vec![7, 6]);
+        assert_eq!(gate.level(), Quality::Speed.base_level());
+        assert!(!gate.recovering());
+        assert_eq!(gate.reason(), None);
+    }
+
+    #[test]
+    fn adaptive_gate_uses_one_sided_urn_for_intermediate_steps() {
+        let mut gate = AdaptiveGate::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        for _ in 0..4 {
+            now += Duration::from_secs(5);
+            let _ = gate.observe(true, false, now);
+        }
+        assert_eq!(gate.level(), 1);
+        // 3 个坏样本后用 1 个好样本只抵消 1 格坏计数（不清零），再 2 个坏样本才降下一档
+        for _ in 0..3 {
+            now += Duration::from_secs(5);
+            assert_eq!(gate.observe(true, false, now), None);
+        }
+        now += Duration::from_secs(5);
+        assert_eq!(gate.observe(false, true, now), None);
+        now += Duration::from_secs(5);
+        assert_eq!(gate.observe(true, false, now), None);
+        now += Duration::from_secs(5);
+        assert!(gate.observe(true, false, now).is_some());
+        assert_eq!(gate.level(), 2);
+
+        // 恢复只回到用户选择的原画档(0)，不跨档升到更高
+        let mut recovering = AdaptiveGate::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        for _ in 0..120 {
+            now += Duration::from_secs(1);
+            let _ = recovering.observe(true, false, now);
+        }
+        assert_eq!(recovering.level(), ADAPTIVE_MAX_LEVEL);
+        let mut levels = Vec::new();
+        for _ in 0..200 {
+            now += Duration::from_secs(1);
+            if let Some(profile) = recovering.observe(false, true, now) {
+                levels.push(profile.level);
+            }
+        }
+        assert_eq!(levels, vec![7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(recovering.level(), 0);
+    }
+
+    #[test]
+    fn unsupported_gate_never_switches_but_keyframes_are_rate_limited() {
+        let mut gate = AdaptiveGate::new(false, Quality::Balanced);
+        let mut now = Instant::now();
+        for _ in 0..100 {
+            now += Duration::from_millis(500);
+            assert_eq!(gate.observe(true, false, now), None);
+        }
+        assert_eq!(gate.level(), Quality::Balanced.base_level());
+        assert!(!gate.supported());
+
+        assert!(gate.allow_keyframe_request(now));
+        assert!(!gate.allow_keyframe_request(now + Duration::from_millis(300)));
+        assert!(!gate.allow_keyframe_request(now + ADAPTIVE_KEYFRAME_INTERVAL - Duration::from_millis(1)));
+        assert!(gate.allow_keyframe_request(now + ADAPTIVE_KEYFRAME_INTERVAL));
+    }
+
+    #[test]
+    fn runtime_status_tracks_frame_interval_and_live_metrics() {
+        let mut status = RuntimeStatus::new(true, Quality::Balanced);
+        assert_eq!(status.adaptive.state, "steady");
+        status.adaptive.waiting_keyframe = true;
+        status.mark_frame();
+        status.mark_frame();
+        assert_eq!(status.decoded_frames, 2);
+        assert_eq!(status.state, "streaming");
+        assert!(status.first_frame_ms.is_some());
+        assert!(!status.adaptive.waiting_keyframe);
+        assert!(status.frame_interval_ms >= 1);
+        assert!(status.frame_interval_ms <= 60_000);
+    }
+
+    #[test]
+    fn capture_control_round_trips_target_and_keyframe_flag() {
+        let control = CaptureControl::new(Quality::Balanced);
+        assert_eq!(control.target_level(), 3);
+        control.set_target_level(8);
+        assert_eq!(control.target_level(), 8);
+        control.set_target_level(255);
+        assert_eq!(control.target_level(), ADAPTIVE_MAX_LEVEL);
+        assert!(!control.take_keyframe_request());
+        control.request_keyframe();
+        assert!(control.take_keyframe_request());
+        assert!(!control.take_keyframe_request());
+    }
+
+    #[test]
+    fn decode_feedback_reports_latest_counters() {
+        let feedback = DecodeFeedback::default();
+        assert_eq!(feedback.snapshot(), DecodeSnapshot::default());
+        feedback.update(DecodeTelemetry {
+            frames_received: 120,
+            frames_decoded: 118,
+            frames_dropped: 2,
+            bytes_received: 900_000,
+        });
+        let snapshot = feedback.snapshot();
+        assert_eq!(snapshot.received, 120);
+        assert_eq!(snapshot.decoded, 118);
+        assert_eq!(snapshot.dropped, 2);
+        assert_eq!(snapshot.bytes, 900_000);
+        assert_eq!(snapshot.reports, 1);
     }
 }

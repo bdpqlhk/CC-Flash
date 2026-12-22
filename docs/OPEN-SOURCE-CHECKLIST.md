@@ -7,7 +7,7 @@
 - [ ] `git status --short` 只包含预期改动；没有未跟踪的构建产物/本地配置。
 - [ ] `git ls-files -ci --exclude-standard` 为空（没有“被忽略但仍被跟踪”的文件）。
 - [ ] `git check-ignore -v` 抽查：`.env*`、`*.pem/key/p12/jks/keystore`、`*.mobileprovision`、`local.properties`、`google-services.json`、`build/`、`target/`、`node_modules/`、`dist/`、日志/数据库/上传临时文件。
-- [ ] 没有 `node_modules/`、`src-tauri/target/`、`dist/`、`.site-build/`、`.impeccable/`、`.DS_Store`、`.idea/`、`.vscode/` 被跟踪。
+- [ ] 没有 `node_modules/`、`target/`（workspace 根）、`dist/`、`.site-build/`、`.impeccable/`、`.DS_Store`、`.idea/`、`.vscode/` 被跟踪。
 - [ ] 公开前确认 `.gitignore` 不会误伤 `docs/assets/`、`src-tauri/icons/`、`src-tauri/dmg-assets/`、`.selftest/`、`assets/brand/`。
 
 ## 2. 密钥与个人数据
@@ -31,7 +31,7 @@
 
 ## 4. 工程配套
 
-- [ ] CI（`.github/workflows/ci.yml`）在 PR/push 上跑前端构建 + Rust 单测（串行，精简组合）+ test-full 作业（`--features dist-full` 全功能 clippy 与单测，覆盖 mirror-* 门控模块）+ cargo-deny/npm audit + Android/Linux/Windows 编译检查。
+- [ ] CI 在 PR/push 上跑前端构建 + 主程序 Rust 单测（串行，精简组合）+ dist-full 全功能 clippy 与单测 + 引擎 crate（`-p ccflash-engine`）clippy 与单测 + cargo-deny/npm audit + Android/Linux/Windows 编译检查。
 - [ ] Dependabot（npm/cargo/actions/gradle）已开启；Actions 权限默认只读。
 - [ ] CODEOWNERS 指向维护者。
 - [ ] `.editorconfig`、`.gitattributes`、`.nvmrc`、`rust-toolchain.toml` 与 CI 版本一致。

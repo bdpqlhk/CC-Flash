@@ -63,7 +63,7 @@ build_mac() {
       { die "macOS 打包失败: $t"; return 1; }
     # 与 CI 对齐: 重建自定义安装窗(应用+箭头+应用程序+帮助 doc)。
     # 旧脚本直接打印 tauri 默认 DMG, 本地产物与 Release 产物不一致。
-    local bundle="src-tauri/target/$t/release/bundle" arch=x64 base dmg
+    local bundle="target/$t/release/bundle" arch=x64 base dmg
     [[ "$t" == aarch64-* ]] && arch=aarch64
     base=$(node -p "require('./package.json').version") || { die "无法读取版本"; return 1; }
     dmg="$bundle/dmg/CC-Flash_${base}_${arch}.dmg"
@@ -172,10 +172,10 @@ build_ios() {
   ensure_dist_frontend || return 1
   if [[ "$VARIANT" == "debug" || "$VARIANT" == "sim" ]]; then
     npm run tauri ios build -- --target aarch64-apple-ios-sim --debug || { die "iOS 模拟器构建失败"; return 1; }
-    ok "产物(模拟器): src-tauri/target/aarch64-apple-ios-sim/debug/ —— 可用 Xcode 或 模拟器 安装运行"
+    ok "产物(模拟器): target/aarch64-apple-ios-sim/debug/ —— 可用 Xcode 或 模拟器 安装运行"
   else
     npm run tauri ios build -- --target aarch64-apple-ios || { die "iOS 真机构建失败(多为未签名)"; return 1; }
-    ok "产物: src-tauri/target/aarch64-apple-ios/release/bundle/ios/*.ipa"
+    ok "产物: target/aarch64-apple-ios/release/bundle/ios/*.ipa"
     warn "真机安装: Xcode → gen/apple 工程 → 两个 target 选 Team → 或使用 altstore/自签工具安装未签名 ipa 需自有证书"
   fi
   warn "若构建在签名一步失败: 用 Xcode 打开 src-tauri/gen/apple/CC-Flash.xcworkspace,"

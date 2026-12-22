@@ -1,12 +1,16 @@
 use super::events::{emit_status, MirrorEventSink};
 use super::input::{ControlCapabilities, InputEvent, InputHandle};
 use super::model::{
-    validate_serial, MirrorDevice, MirrorInventory, ProviderStatus, Quality, RuntimeStatus,
-    SessionSnapshot,
+    validate_serial, AdaptiveGate, CaptureControl, DecodeFeedback, DecodeTelemetry, MirrorDevice,
+    MirrorInventory, ProviderStatus, Quality, RuntimeStatus, SessionSnapshot,
 };
 use super::process::{lock_recover, terminate_child};
-use super::provider::{provider_for_platform, CaptureRuntime, MirrorProvider, StopMode};
-use crate::media::webrtc_video::{spawn as spawn_video, VideoEvent, VideoTransport};
+use super::provider::{
+    provider_for_platform, CaptureRuntime, InputSlot, MirrorProvider, StopMode,
+};
+use crate::media::webrtc_video::{
+    spawn as spawn_video, VideoEvent, VideoFeedback, VideoFeedbackSnapshot, VideoTransport,
+};
 use serde_json::{json, Value};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
@@ -26,6 +30,13 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 const HARMONY_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(40);
 const IPHONE_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(70);
 const AIRPLAY_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+// 自适应控制器：500ms 采样一次，100ms 粒度感知停止；坏信号锁存 1.5s，
+// 避免前端 1s 一次的解码上报让坏/好样本交替、永远攒不够连续 4 个坏样本。
+const ADAPTIVE_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+const ADAPTIVE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const ADAPTIVE_BAD_LATCH: Duration = Duration::from_millis(1500);
+const ADAPTIVE_QUEUE_WAIT_MIN_US: u64 = 150_000;
+const ADAPTIVE_SEND_TIME_LIMIT_US: u64 = 150_000;
 
 struct ActiveSession {
     platform: String,
@@ -40,17 +51,17 @@ struct ActiveSession {
     capture_thread: Option<JoinHandle<()>>,
     stop_mode: StopMode,
     video: VideoTransport,
-    input: Option<InputHandle>,
-    control: ControlCapabilities,
+    input: InputSlot,
+    fallback_control: ControlCapabilities,
+    decode_feedback: Arc<DecodeFeedback>,
+    controller_thread: Option<JoinHandle<()>>,
     capture_stop: Option<TcpStream>,
-    #[cfg(feature = "share-webrtc")]
-    remote: Option<Mutex<crate::media::webrtc_video::VideoTransport>>,
 }
 
 impl ActiveSession {
     fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(input) = &self.input {
+        if let Some(input) = lock_recover(&self.input).take() {
             input.reset();
         }
         if let Some(stream) = self.capture_stop.take() {
@@ -71,6 +82,11 @@ impl ActiveSession {
         if let Some(thread) = self.capture_thread.take() {
             let _ = thread.join();
         }
+        // 采集线程退出前可能刚把重启后的新输入句柄放回槽里，这里统一清空。
+        drop(lock_recover(&self.input).take());
+        if let Some(thread) = self.controller_thread.take() {
+            let _ = thread.join();
+        }
     }
 
     fn snapshot(&self) -> SessionSnapshot {
@@ -78,11 +94,10 @@ impl ActiveSession {
             .status
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let control = self
-            .input
+        let control = lock_recover(&self.input)
             .as_ref()
             .map(InputHandle::capabilities)
-            .unwrap_or_else(|| self.control.clone());
+            .unwrap_or_else(|| self.fallback_control.clone());
         SessionSnapshot {
             session_id: self.session_id.clone(),
             serial: self.serial.clone(),
@@ -97,6 +112,10 @@ impl ActiveSession {
             error: status.error.clone(),
             control,
             airplay_pin: status.airplay_pin.clone(),
+            bitrate_bps: status.bitrate_bps,
+            frame_interval_ms: status.frame_interval_ms,
+            dropped_frames: status.dropped_frames,
+            adaptive: status.adaptive.clone(),
         }
     }
 }
@@ -272,27 +291,23 @@ pub(crate) fn start(
     let provider = provider_for_platform(platform, app_data_dir)?;
     remember_provider(&provider);
     let session_id = crate::server::random_token();
-    let status = Arc::new(Mutex::new(RuntimeStatus::new()));
+    let supported = platform == "android";
+    let status = Arc::new(Mutex::new(RuntimeStatus::new(supported, quality)));
     let stop = Arc::new(AtomicBool::new(false));
+    let capture_control = Arc::new(CaptureControl::new(quality));
+    let decode_feedback = Arc::new(DecodeFeedback::default());
+    let input_slot: InputSlot = Arc::new(Mutex::new(None));
     let mut video = spawn_video("CC Flash Phone".into())?;
     video.start(&session_id)?;
     let video_events = video.take_events()?;
     let offer = wait_for_offer(&video_events, &session_id, Duration::from_secs(8))?;
-    // 局域网 viewer 通道（share-webrtc）：上电即建，offer 待控制端请求
-    #[cfg(feature = "share-webrtc")]
-    let remote_video = {
-        let transport = crate::media::webrtc_video::spawn("CC Flash Phone Remote".into())?;
-        Some(transport)
-    };
-    #[cfg(not(feature = "share-webrtc"))]
-    let remote_video: Option<crate::media::webrtc_video::VideoTransport> = None;
-    #[cfg(feature = "share-webrtc")]
-    let writer = match remote_video.as_ref().and_then(|remote| remote.first_tx()) {
-        Some(remote_tx) => video.merged_writer_with(&[remote_tx]),
-        None => video.writer(),
-    };
-    #[cfg(not(feature = "share-webrtc"))]
+    // (局域网 viewer 远程通道已随 share-webrtc 拆分移入引擎桥, 阶段5视频桥恢复)
     let writer = video.writer();
+    // 自适应控制器读取每个 sink 的队列/发送反馈；本机 sink 恒在首位。
+    let mut feedbacks: Vec<Arc<VideoFeedback>> = Vec::new();
+    if let Some(feedback) = video.feedback() {
+        feedbacks.push(feedback);
+    }
     let prepared = match provider.prepare(
         serial,
         quality,
@@ -302,6 +317,8 @@ pub(crate) fn start(
             stop: Arc::clone(&stop),
             events: Arc::clone(&events),
             session_id: session_id.clone(),
+            control: Arc::clone(&capture_control),
+            input: Arc::clone(&input_slot),
         },
     ) {
         Ok(prepared) => prepared,
@@ -316,10 +333,20 @@ pub(crate) fn start(
     let capture_thread = prepared.capture_thread;
     let stop_mode = prepared.stop_mode;
     let input = prepared.input;
-    let control = prepared.control;
+    let fallback_control = prepared.fallback_control;
     let capture_stop = prepared.capture_stop;
     let status_at_start = Arc::clone(&status);
     let stop_at_start = Arc::clone(&stop);
+    let controller_context = AdaptiveContext {
+        status: Arc::clone(&status),
+        control: Arc::clone(&capture_control),
+        decode: Arc::clone(&decode_feedback),
+        feedbacks,
+        events: Arc::clone(&events),
+        session_id: session_id.clone(),
+        serial: serial.to_string(),
+        stop: Arc::clone(&stop),
+    };
     let mut active = ActiveSession {
         platform: platform.to_string(),
         session_id: session_id.clone(),
@@ -334,10 +361,18 @@ pub(crate) fn start(
         stop_mode,
         video,
         input,
-        control,
+        fallback_control,
+        decode_feedback,
+        controller_thread: None,
         capture_stop,
-        remote: remote_video.map(Mutex::new),
     };
+    match spawn_adaptive_controller(controller_context, supported, quality, &session_id) {
+        Ok(thread) => active.controller_thread = Some(thread),
+        Err(error) => {
+            active.stop();
+            return Err(error);
+        }
+    }
     let snapshot = active.snapshot();
     if SHUTTING_DOWN.load(Ordering::Acquire) {
         active.stop();
@@ -434,46 +469,23 @@ pub(crate) fn answer(session_id: &str, sdp: &str) -> Result<(), String> {
     active.video.set_answer(sdp.to_string())
 }
 
-/// 局域网 viewer：生成手机投屏 WebRTC offer，供控制端取用。
-#[cfg(feature = "share-webrtc")]
+/// 局域网 viewer（桌面共享控制端）：对手机会话发起远程观看通道并取 offer。
+/// 引擎内在同一帧流上扇出第二 PeerConnection; 幂等（重复请求直接等既有 offer）。
 pub(crate) fn remote_offer(session_id: &str) -> Result<String, String> {
-    let offer = {
+    let transport = {
         let state = manager()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let active = find_session(&state, session_id)
             .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-        let remote = active
-            .remote
-            .as_ref()
-            .ok_or_else(|| "当前构建不含远程投屏通道".to_string())?;
-        let mut remote_guard = remote
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let events = remote_guard
-            .take_events()
-            .map_err(|_| "远程投屏事件通道已被占用".to_string())?;
-        remote_guard.start(&format!("{session_id}-remote"))?;
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline {
-            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(VideoEvent::Offer { sdp, .. }) => return Ok(sdp),
-                Ok(_) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    return Err("等待远程投屏 WebRTC offer 超时".into());
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("远程投屏通道已断开".into());
-                }
-            }
-        }
-        Err::<String, _>("等待远程投屏 WebRTC offer 超时".into())
+        active.video.clone()
     };
-    offer
+    // 重复调用时引擎返回 remote-already-init —— 忽略并直接等既有 offer。
+    let _ = transport.start_remote_viewer(session_id);
+    transport.wait_remote_offer(Duration::from_secs(8))
 }
 
 /// 远程 viewer：接受 answer，完成 WebRTC 协商。
-#[cfg(feature = "share-webrtc")]
 pub(crate) fn remote_answer(session_id: &str, sdp: &str) -> Result<(), String> {
     if sdp.is_empty() || sdp.len() > 128 * 1024 || !sdp.starts_with("v=0") {
         return Err("远程 WebRTC answer 无效".into());
@@ -483,48 +495,28 @@ pub(crate) fn remote_answer(session_id: &str, sdp: &str) -> Result<(), String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let active = find_session(&state, session_id)
         .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-    let remote = active
-        .remote
-        .as_ref()
-        .ok_or_else(|| "当前构建不含远程投屏通道".to_string())?;
-    let result = remote
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .set_answer(sdp.to_string());
-    result
+    active.video.set_remote_answer(session_id, sdp.to_string())
 }
 
 /// 远程 viewer：输入透传（与本地输入同一 InputHandle 分派：安卓 scrcpy / 鸿蒙 hosscrcpy）。
 pub(crate) fn remote_input(session_id: &str, event: InputEvent) -> Result<(), String> {
-    event.validate()?;
-    let state = manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let active = find_session(&state, session_id)
-        .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-    let input = active
-        .input
-        .as_ref()
-        .ok_or_else(|| "当前会话不支持操控".to_string())?;
-    input.send(event)
+    input(session_id, event)
 }
 
-/// 远程 viewer：JSON 形式输入（share viewer-frame 帧调用）。
-#[cfg(feature = "share-webrtc")]
+/// 远程 viewer：JSON 形式输入（share viewer 页 WS 调用）。
 pub(crate) fn remote_input_json(session_id: &str, value: &serde_json::Value) -> Result<(), String> {
     let event: InputEvent = serde_json::from_value(value.clone())
         .map_err(|error| format!("远程输入事件格式无效：{error}"))?;
     remote_input(session_id, event)
 }
 
-/// 远程 viewer：停用远程通道。
-#[cfg(feature = "share-webrtc")]
+/// 远程 viewer：停用远程通道（引擎侧回收第二 PeerConnection, 本地画面不受影响）。
 pub(crate) fn remote_stop(session_id: &str) {
-    let mut state = manager()
+    let state = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(active) = state.sessions.iter_mut().find(|a| a.session_id == session_id) {
-        active.remote = None;
+    if let Some(active) = find_session(&state, session_id) {
+        let _ = active.video.stop_remote_viewer(session_id);
     }
 }
 
@@ -535,13 +527,14 @@ pub(crate) fn input(session_id: &str, event: InputEvent) -> Result<(), String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let active = find_session(&state, session_id)
         .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-    let input = active.input.as_ref().ok_or_else(|| {
-        active
-            .control
+    let input = lock_recover(&active.input);
+    let Some(input) = input.as_ref() else {
+        return Err(active
+            .fallback_control
             .detail
             .clone()
-            .unwrap_or_else(|| "当前手机不支持电脑操控".into())
-    })?;
+            .unwrap_or_else(|| "当前手机不支持电脑操控".into()));
+    };
     let capabilities = input.capabilities();
     if !capabilities.available {
         return Err(capabilities
@@ -549,6 +542,17 @@ pub(crate) fn input(session_id: &str, event: InputEvent) -> Result<(), String> {
             .unwrap_or_else(|| "当前手机操控通道尚未就绪".into()));
     }
     input.send(event)
+}
+
+/// 前端 WebRTC getStats() 解码反馈上报（累计值，仅更新反馈快照）。
+pub(crate) fn telemetry(session_id: &str, report: DecodeTelemetry) -> Result<(), String> {
+    let state = manager()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let active = find_session(&state, session_id)
+        .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
+    active.decode_feedback.update(report);
+    Ok(())
 }
 
 /// 投屏会话摘要列表（远程设备页"手机"卡片数据源; 多会话全量返回）。
@@ -734,7 +738,8 @@ fn spawn_media_watchdog(
                             "视频连接已断开，手机采集已自动停止".to_string()
                         }
                         VideoEvent::Error { message } => message,
-                        VideoEvent::Connected | VideoEvent::Offer { .. } => continue,
+                        VideoEvent::Connected | VideoEvent::Offer { .. }
+                        | VideoEvent::RemoteOffer { .. } => continue,
                     };
                     stop_with_reason(&events, &session_id, &serial, &status, message);
                     return;
@@ -837,10 +842,483 @@ fn spawn_failure_watchdog(
         .map_err(|error| format!("启动采集失败看门狗失败: {error}"))
 }
 
+struct AdaptiveContext {
+    status: Arc<Mutex<RuntimeStatus>>,
+    control: Arc<CaptureControl>,
+    decode: Arc<DecodeFeedback>,
+    feedbacks: Vec<Arc<VideoFeedback>>,
+    events: Arc<dyn MirrorEventSink>,
+    session_id: String,
+    serial: String,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct AdaptiveTracker {
+    previous: Vec<VideoFeedbackSnapshot>,
+    decode_reports: u64,
+    decode_received: u64,
+    decode_decoded: u64,
+    decode_dropped: u64,
+    decode_stall_reports: u8,
+    last_bad_at: Option<Instant>,
+}
+
+struct AdaptiveController {
+    gate: AdaptiveGate,
+    tracker: AdaptiveTracker,
+}
+
+impl AdaptiveController {
+    fn new(ctx: &AdaptiveContext, supported: bool, base: Quality) -> Self {
+        Self {
+            gate: AdaptiveGate::new(supported, base),
+            tracker: AdaptiveTracker {
+                previous: vec![VideoFeedbackSnapshot::default(); ctx.feedbacks.len()],
+                ..AdaptiveTracker::default()
+            },
+        }
+    }
+
+    fn tick(&mut self, ctx: &AdaptiveContext, elapsed: Duration, now: Instant) {
+        let frame_interval_ms = lock_recover(&ctx.status).frame_interval_ms;
+        let wait_threshold_us = ADAPTIVE_QUEUE_WAIT_MIN_US
+            .max(u64::from(frame_interval_ms.clamp(1, 120)) * 2_500);
+
+        let mut flowing = false;
+        let mut sent_delta = 0u64;
+        let mut dropped_total = 0u64;
+        let mut dropped_delta = 0u64;
+        let mut errors_delta = 0u64;
+        let mut local_bytes_delta = 0u64;
+        let mut congested = false;
+        let mut write_slow = false;
+
+        for (index, feedback) in ctx.feedbacks.iter().enumerate() {
+            let snapshot = feedback.snapshot();
+            let previous = self
+                .tracker
+                .previous
+                .get(index)
+                .copied()
+                .unwrap_or_default();
+            let sent = snapshot.frames_sent.saturating_sub(previous.frames_sent);
+            let bytes = snapshot.bytes_sent.saturating_sub(previous.bytes_sent);
+            let dropped = snapshot.queue_drops.saturating_sub(previous.queue_drops);
+            let errors = snapshot.write_errors.saturating_sub(previous.write_errors);
+            flowing |= snapshot.flowing;
+            sent_delta = sent_delta.saturating_add(sent);
+            dropped_total = dropped_total.saturating_add(snapshot.queue_drops);
+            dropped_delta = dropped_delta.saturating_add(dropped);
+            errors_delta = errors_delta.saturating_add(errors);
+            if index == 0 {
+                local_bytes_delta = bytes;
+            }
+            // 队列等待/发送耗时仅在窗口内确实发过帧时判定，避免静态画面下
+            // EWMA 残留把样本永久判坏、画质再也回不来。
+            if snapshot.flowing && sent > 0 {
+                if snapshot.queue_wait_us > wait_threshold_us {
+                    congested = true;
+                }
+                if snapshot.send_time_us > ADAPTIVE_SEND_TIME_LIMIT_US {
+                    write_slow = true;
+                }
+            }
+            if let Some(slot) = self.tracker.previous.get_mut(index) {
+                *slot = snapshot;
+            }
+        }
+
+        let decode = ctx.decode.snapshot();
+        let mut decode_bad = false;
+        if decode.reports != self.tracker.decode_reports {
+            let rewind = decode.received < self.tracker.decode_received
+                || decode.decoded < self.tracker.decode_decoded
+                || decode.dropped < self.tracker.decode_dropped;
+            if rewind {
+                // PeerConnection 重建后计数归零，不把回退误判成丢帧。
+                self.tracker.decode_stall_reports = 0;
+            } else {
+                let received = decode.received - self.tracker.decode_received;
+                let decoded = decode.decoded - self.tracker.decode_decoded;
+                let dropped = decode.dropped - self.tracker.decode_dropped;
+                if dropped >= 2 {
+                    decode_bad = true;
+                }
+                // 连续两个上报周期"有帧到达但解码数不增"才算停滞，避免单次抖动误报。
+                if received > 0 && decoded == 0 {
+                    self.tracker.decode_stall_reports =
+                        self.tracker.decode_stall_reports.saturating_add(1);
+                    if self.tracker.decode_stall_reports >= 2 {
+                        decode_bad = true;
+                        self.tracker.decode_stall_reports = 0;
+                    }
+                } else {
+                    self.tracker.decode_stall_reports = 0;
+                }
+            }
+            self.tracker.decode_reports = decode.reports;
+            self.tracker.decode_received = decode.received;
+            self.tracker.decode_decoded = decode.decoded;
+            self.tracker.decode_dropped = decode.dropped;
+        }
+
+        let instant_bad =
+            dropped_delta > 0 || errors_delta > 0 || congested || write_slow || decode_bad;
+        if instant_bad {
+            self.tracker.last_bad_at = Some(now);
+        }
+        let latched_bad = self
+            .tracker
+            .last_bad_at
+            .is_some_and(|at| now.saturating_duration_since(at) < ADAPTIVE_BAD_LATCH);
+        let bad = instant_bad || latched_bad;
+        let good = flowing && !bad && sent_delta > 0;
+
+        let elapsed_secs = elapsed.as_secs_f64();
+        let bitrate_bps = if elapsed_secs > 0.0 {
+            (local_bytes_delta as f64 * 8.0 / elapsed_secs)
+                .round()
+                .clamp(0.0, u64::MAX as f64) as u64
+        } else {
+            0
+        };
+
+        let switching = lock_recover(&ctx.status).adaptive.switching;
+        let next_profile = if switching {
+            // 重启采集期间没有有效帧，重置连续计数以免把切换空窗算进坏/好样本。
+            self.gate.reset_streak();
+            None
+        } else {
+            self.gate.observe(flowing && bad, good, now)
+        };
+        let request_keyframe = !switching
+            && next_profile.is_none()
+            && flowing
+            && bad
+            && self.gate.allow_keyframe_request(now);
+
+        {
+            let mut state = lock_recover(&ctx.status);
+            state.bitrate_bps = bitrate_bps;
+            state.dropped_frames = dropped_total;
+            if let Some(profile) = next_profile {
+                // 同一把状态锁内先下发采集目标，再更新展示并进入切换态，
+                // 保证前端看到的档位就是采集线程即将准备的新档位。
+                ctx.control.set_target_level(profile.level);
+                state.adaptive.apply_profile(profile);
+                state.adaptive.switching = true;
+            }
+            state.adaptive.transitions = self.gate.transitions();
+            state
+                .adaptive
+                .refresh_state(self.gate.recovering(), self.gate.reason());
+        }
+        if request_keyframe {
+            ctx.control.request_keyframe();
+        }
+        emit_status(&ctx.events, &ctx.session_id, &ctx.serial, &ctx.status);
+    }
+}
+
+fn spawn_adaptive_controller(
+    ctx: AdaptiveContext,
+    supported: bool,
+    base: Quality,
+    session_id: &str,
+) -> Result<JoinHandle<()>, String> {
+    let thread_name = format!(
+        "phone-mirror-adaptive-{}",
+        session_id.chars().take(8).collect::<String>()
+    );
+    std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let mut controller = AdaptiveController::new(&ctx, supported, base);
+            let mut last_tick = Instant::now();
+            wait_adaptive_interval(&ctx.stop, ADAPTIVE_SAMPLE_INTERVAL);
+            while !ctx.stop.load(Ordering::Acquire) {
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(last_tick);
+                last_tick = now;
+                controller.tick(&ctx, elapsed, now);
+                wait_adaptive_interval(&ctx.stop, ADAPTIVE_SAMPLE_INTERVAL);
+            }
+        })
+        .map_err(|error| format!("启动自适应控制器失败: {error}"))
+}
+
+fn wait_adaptive_interval(stop: &AtomicBool, interval: Duration) {
+    let deadline = Instant::now() + interval;
+    while !stop.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(ADAPTIVE_POLL_INTERVAL));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::model::{ADAPTIVE_BAD_SAMPLE_LIMIT, ADAPTIVE_GOOD_SAMPLE_LIMIT};
     use super::*;
     use std::sync::Mutex;
+
+    struct TestSink(Mutex<Vec<Value>>);
+
+    impl TestSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self(Mutex::new(Vec::new())))
+        }
+
+        fn last(&self) -> Value {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .last()
+                .cloned()
+                .expect("status emitted")
+        }
+    }
+
+    impl MirrorEventSink for TestSink {
+        fn emit_status(&self, payload: Value) {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(payload);
+        }
+    }
+
+    struct ControllerHarness {
+        ctx: AdaptiveContext,
+        control: Arc<CaptureControl>,
+        feedback: Arc<VideoFeedback>,
+        status: Arc<Mutex<RuntimeStatus>>,
+        decode: Arc<DecodeFeedback>,
+        events: Arc<TestSink>,
+        controller: AdaptiveController,
+    }
+
+    impl ControllerHarness {
+        fn new(supported: bool, base: Quality) -> Self {
+            let status = Arc::new(Mutex::new(RuntimeStatus::new(supported, base)));
+            let control = Arc::new(CaptureControl::new(base));
+            let decode = Arc::new(DecodeFeedback::default());
+            let feedback = Arc::new(VideoFeedback::default());
+            let events = TestSink::new();
+            let ctx = AdaptiveContext {
+                status: Arc::clone(&status),
+                control: Arc::clone(&control),
+                decode: Arc::clone(&decode),
+                feedbacks: vec![Arc::clone(&feedback)],
+                events: Arc::clone(&events) as Arc<dyn MirrorEventSink>,
+                session_id: "test-session".into(),
+                serial: "test-serial".into(),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+            let controller = AdaptiveController::new(&ctx, supported, base);
+            Self {
+                ctx,
+                control,
+                feedback,
+                status,
+                decode,
+                events,
+                controller,
+            }
+        }
+
+        fn send_frame(&self, bytes: usize) {
+            self.feedback.set_flowing(true);
+            self.feedback.record_sent(bytes);
+            lock_recover(&self.status).frame_interval_ms = 33;
+        }
+
+        fn tick(&mut self, now: Instant) {
+            self.controller
+                .tick(&self.ctx, Duration::from_millis(500), now);
+        }
+    }
+
+    #[test]
+    fn adaptive_controller_degrades_on_queue_drops_and_recovers() {
+        let mut harness = ControllerHarness::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        harness.send_frame(100_000);
+        harness.tick(now);
+        {
+            let state = lock_recover(&harness.status);
+            assert_eq!(state.adaptive.state, "steady");
+            assert_eq!(state.adaptive.level, 0);
+            assert_eq!(state.bitrate_bps, 1_600_000);
+            assert_eq!(state.adaptive.transitions, 0);
+        }
+
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            harness.send_frame(100_000);
+            harness.feedback.record_queue_drop();
+            harness.tick(now);
+            if step + 1 < ADAPTIVE_BAD_SAMPLE_LIMIT {
+                let state = lock_recover(&harness.status);
+                assert_eq!(state.adaptive.level, 0);
+                assert!(!state.adaptive.switching);
+                assert_eq!(state.adaptive.transitions, 0);
+            }
+        }
+        {
+            let state = lock_recover(&harness.status);
+            assert_eq!(state.adaptive.level, 1);
+            assert_eq!(state.adaptive.step, "frame-rate");
+            assert_eq!(state.adaptive.state, "degraded");
+            assert!(state.adaptive.switching);
+            assert_eq!(state.adaptive.transitions, 1);
+            assert_eq!(state.adaptive.target_fps, 30);
+            assert_eq!(state.dropped_frames, 4);
+            assert!(state.adaptive.reason.is_some());
+        }
+        assert_eq!(harness.control.target_level(), 1);
+        assert_eq!(harness.events.last()["adaptive"]["level"], 1);
+        assert_eq!(harness.events.last()["adaptive"]["switching"], true);
+        // 模拟采集线程完成重启并投递首帧后清除 switching
+        lock_recover(&harness.status).adaptive.switching = false;
+
+        // 冷却 4s 之后，连续 12 个好样本回升一档
+        now += Duration::from_secs(5);
+        for step in 0..ADAPTIVE_GOOD_SAMPLE_LIMIT {
+            harness.send_frame(100_000);
+            harness.tick(now);
+            now += Duration::from_millis(500);
+            if step + 1 < ADAPTIVE_GOOD_SAMPLE_LIMIT {
+                assert_eq!(lock_recover(&harness.status).adaptive.level, 1);
+            }
+        }
+        let state = lock_recover(&harness.status);
+        assert_eq!(state.adaptive.level, 0);
+        assert_eq!(state.adaptive.state, "steady");
+        assert_eq!(state.adaptive.step, "base");
+        assert!(state.adaptive.switching);
+        assert_eq!(state.adaptive.transitions, 2);
+        assert_eq!(state.adaptive.reason, None);
+        assert_eq!(harness.control.target_level(), 0);
+        drop(state);
+
+        // 采集线程按新目标重启并投递首帧后清除 switching，稳态恢复
+        lock_recover(&harness.status).adaptive.switching = false;
+        now += Duration::from_millis(500);
+        harness.send_frame(100_000);
+        harness.tick(now);
+        let settled = lock_recover(&harness.status);
+        assert_eq!(settled.adaptive.level, 0);
+        assert_eq!(settled.adaptive.state, "steady");
+        assert!(!settled.adaptive.switching);
+        assert_eq!(settled.adaptive.transitions, 2);
+    }
+
+    #[test]
+    fn adaptive_controller_latches_sparse_decode_drops() {
+        let mut harness = ControllerHarness::new(true, Quality::Balanced);
+        let mut now = Instant::now();
+        harness.feedback.set_flowing(true);
+        let (mut received, mut decoded, mut dropped) = (0u64, 0u64, 0u64);
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            harness.feedback.record_sent(50_000);
+            if step % 2 == 0 {
+                received += 30;
+                decoded += 28;
+                dropped += 2;
+                harness.decode.update(DecodeTelemetry {
+                    frames_received: received,
+                    frames_decoded: decoded,
+                    frames_dropped: dropped,
+                    bytes_received: received * 50_000,
+                });
+            }
+            harness.tick(now);
+        }
+        let state = lock_recover(&harness.status);
+        assert_eq!(state.adaptive.level, 4);
+        assert_eq!(state.adaptive.step, "frame-rate");
+        assert_eq!(state.adaptive.state, "degraded");
+        assert_eq!(state.adaptive.transitions, 1);
+        assert_eq!(harness.control.target_level(), 4);
+    }
+
+    #[test]
+    fn adaptive_controller_fixed_quality_still_requests_keyframes() {
+        let mut harness = ControllerHarness::new(false, Quality::Balanced);
+        let mut now = Instant::now();
+        harness.feedback.set_flowing(true);
+        harness.feedback.record_sent(50_000);
+        harness.feedback.record_queue_drop();
+        harness.tick(now);
+        assert!(harness.control.take_keyframe_request());
+        {
+            let state = lock_recover(&harness.status);
+            assert_eq!(state.adaptive.level, 3);
+            assert_eq!(state.adaptive.state, "unsupported");
+            assert!(!state.adaptive.supported);
+        }
+
+        // 1.2s 内不重复请求关键帧
+        now += Duration::from_millis(500);
+        harness.feedback.record_sent(50_000);
+        harness.tick(now);
+        assert!(!harness.control.take_keyframe_request());
+        now += Duration::from_millis(800);
+        harness.feedback.record_sent(50_000);
+        harness.tick(now);
+        assert!(harness.control.take_keyframe_request());
+        assert_eq!(lock_recover(&harness.status).adaptive.level, 3);
+        assert_eq!(
+            harness.events.last()["adaptive"]["state"],
+            "unsupported"
+        );
+    }
+
+    #[test]
+    fn adaptive_controller_detects_decoder_stall() {
+        let mut harness = ControllerHarness::new(false, Quality::Sharp);
+        let mut now = Instant::now();
+        harness.feedback.set_flowing(true);
+        harness.feedback.record_sent(50_000);
+        harness.decode.update(DecodeTelemetry {
+            frames_received: 30,
+            frames_decoded: 30,
+            frames_dropped: 0,
+            bytes_received: 300_000,
+        });
+        harness.tick(now);
+        assert!(!harness.control.take_keyframe_request());
+
+        // 第一次"有到达但解码不增"只记停滞，不立刻判坏
+        now += Duration::from_secs(1);
+        harness.feedback.record_sent(50_000);
+        harness.decode.update(DecodeTelemetry {
+            frames_received: 60,
+            frames_decoded: 30,
+            frames_dropped: 0,
+            bytes_received: 600_000,
+        });
+        harness.tick(now);
+        assert!(!harness.control.take_keyframe_request());
+
+        // 连续第二次停滞判坏并请求关键帧
+        now += Duration::from_secs(1);
+        harness.feedback.record_sent(50_000);
+        harness.decode.update(DecodeTelemetry {
+            frames_received: 90,
+            frames_decoded: 30,
+            frames_dropped: 0,
+            bytes_received: 900_000,
+        });
+        harness.tick(now);
+        assert!(harness.control.take_keyframe_request());
+        assert_eq!(lock_recover(&harness.status).adaptive.level, 0);
+    }
 
     #[test]
     fn concurrent_device_operations_serialize_instead_of_failing() {

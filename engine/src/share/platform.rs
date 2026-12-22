@@ -1,6 +1,6 @@
 #[cfg(feature = "share-input")]
 use super::input_gate::InputEvent;
-use super::model::WorkerCapabilityState;
+use crate::protocol::model::WorkerCapabilityState;
 use super::permission::{probe_permissions, PermissionState};
 use std::time::Duration;
 

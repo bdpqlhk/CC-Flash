@@ -171,7 +171,9 @@ if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
   OLD_TAG="$PREV_TAG"
   OLD_APP="${PREV_TAG#v}"
   for f in $DOC_FILES; do
-    perl -pi -e "s/\Q${OLD_TAG}\E/v${TAG_VERSION}/g; s/\Q${OLD_APP}\E/${TAG_VERSION}/g" "$f" 2>/dev/null || true
+    # (?![0-9.]) 负向断言: 1.3.3 → 1.3.3.1 这类"超集版本"重跑时不得把已替换的
+    # v1.3.3.1 再咬成 v1.3.3.1.1; 同时保护 1.3.300 这类 bundleVersion 串(审查发版实测)
+    perl -pi -e "s/\Q${OLD_TAG}\E(?![0-9.])/v${TAG_VERSION}/g; s/\Q${OLD_APP}\E(?![0-9.])/${TAG_VERSION}/g" "$f" 2>/dev/null || true
   done
   echo "文档版本串: $OLD_TAG/$OLD_APP → v$TAG_VERSION/$TAG_VERSION($(echo "$DOC_FILES" | wc -l | tr -d ' ') 个文件)"
 fi
@@ -198,7 +200,8 @@ perl -pi -e "s{github/downloads/bdpqlhk/CC-Flash/v[0-9.]+/}{github/downloads/bdp
 if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
   LEFT=""
   for f in $DOC_FILES; do
-    if grep -qF "$OLD_APP" "$f" 2>/dev/null || grep -qF "$OLD_TAG" "$f" 2>/dev/null; then
+    # 边界匹配: "1.3.3.1" 含子串 "1.3.3" 但不是残留 —— 前后都不能是数字/点
+    if grep -qE "(^|[^0-9.])${OLD_APP}([^0-9.]|$)" "$f" 2>/dev/null || grep -qE "(^|[^0-9.])${OLD_TAG}([^0-9.]|$)" "$f" 2>/dev/null; then
       LEFT="$LEFT $f"
     fi
   done
@@ -326,6 +329,28 @@ push_retry() {
 
 # 推送顺序: 先 tag 后 main —— main 触发的 CI 的 check-docs 会拉远端 tags 判定最新版本,
 # 反序会在 FORCE「删旧 tag→推新 tag」窗口内拉取而判旧版本, 门禁假红(2026-12-07 v1.3.2.3 重发实测)
+
+# ---------- 2.5) 分相出口(RELEASE_NO_TAG=1, 2026-12-22 引擎包时序) ----------
+# 能力包懒加载后, 应用二进制编译期钉住引擎包指纹(engine_pack.rs 常量), tag 树必须
+# 含 engine-pack.yml 的回填提交 —— 版本变更必须分两相:
+#   相 1(本出口): 升版本+文档同步+提交+推 main, 不打 tag → engine-pack.yml 自动
+#                 构建三平台引擎包/回填常量/推 Gitee
+#   相 2(手动):   确认回填提交进 main 后, git tag v$TAG_VERSION && git push origin v$TAG_VERSION
+if [ "${RELEASE_NO_TAG:-0}" = "1" ]; then
+  if push_retry "$BRANCH"; then
+    echo
+    echo "✔ main 已推送(相 1/2 完成, 未打 tag)。等 engine-pack.yml 跑完(构建三平台引擎包"
+    echo "  → 回填 engine_pack.rs 常量 → 推 Gitee)后, 确认 origin/$BRANCH 顶部是回填提交,"
+    echo "  再执行相 2:"
+    echo "    git fetch origin && git log --oneline origin/$BRANCH -3"
+    echo "    git tag v$TAG_VERSION && git push origin v$TAG_VERSION"
+    echo "  (Release 说明与官网部署在发布验证后按 RELEASING.md §4 手动执行)"
+    exit 0
+  fi
+  echo "✘ $BRANCH 推送失败。网络恢复后手动: git push origin $BRANCH"
+  exit 1
+fi
+
 if [ "${FORCE_TAG:-0}" = "1" ]; then
   echo "删除远端旧 tag v${TAG_VERSION}，以重新触发构建..."
   git push origin ":refs/tags/v$TAG_VERSION" >/dev/null 2>&1 \

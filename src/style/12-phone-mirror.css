@@ -939,6 +939,44 @@ body:has(.pm-page) .toast-container {
 .pm-preview-foot > span { min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .pm-preview-foot .pm-control-hint { display: block; flex: 1 1 100%; color: var(--pm-tertiary); line-height: 1.5; }
 .pm-preview-foot .pm-recording-status { color: var(--pm-danger); font-variant-numeric: tabular-nums; }
+.pm-preview-foot .pm-adaptive {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border: 1px solid var(--pm-line);
+  border-radius: 999px;
+  background: var(--pm-surface-inset);
+  color: var(--pm-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: help;
+}
+.pm-preview-foot .pm-adaptive.is-steady {
+  border-color: var(--pm-line);
+  background: var(--pm-success-bg);
+  color: var(--pm-success);
+}
+.pm-preview-foot .pm-adaptive.is-degraded {
+  border-color: var(--pm-warning-border);
+  background: var(--pm-warning-bg);
+  color: var(--pm-warning);
+}
+.pm-preview-foot .pm-adaptive.is-recovering {
+  border-color: var(--pm-accent-border);
+  background: var(--pm-accent-bg);
+  color: var(--pm-accent);
+}
+.pm-preview-foot .pm-adaptive.is-switching {
+  border-color: var(--pm-accent-border-soft);
+  background: var(--pm-surface-inset);
+  color: var(--pm-secondary);
+}
+.pm-preview-foot .pm-adaptive.is-unsupported {
+  border-color: var(--pm-line);
+  background: var(--pm-surface-inset);
+  color: var(--pm-tertiary);
+}
 
 .pm-spinner {
   width: 18px;

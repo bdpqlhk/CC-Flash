@@ -28,7 +28,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 # Match the release directory inspected by check-windows-version.ps1,
 # even when the user's Cargo configuration points builds elsewhere.
-$env:CARGO_TARGET_DIR = Join-Path $Root 'src-tauri/target'
+$env:CARGO_TARGET_DIR = Join-Path $Root 'target'
 
 Step "环境检查"
 foreach ($cmd in @("node", "npm", "cargo")) {
@@ -48,7 +48,7 @@ if ($targets -notcontains "x86_64-pc-windows-msvc") {
 
 node scripts/windows-version.mjs prepare
 if ($LASTEXITCODE -ne 0) { throw "Windows 版本配置失败" }
-$versionConfig = "src-tauri/target/windows-version/config.json"
+$versionConfig = "target/windows-version/config.json"
 
 Step "构建前端 (vite -> dist\)"
 npm run build

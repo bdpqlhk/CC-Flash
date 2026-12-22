@@ -121,3 +121,62 @@ test("phone mirror retries critical input instead of dropping releases under bac
     /message\.includes\("繁忙"\)[\s\S]*?inputQueue\.unshift\(event\)/,
   );
 });
+
+test("phone mirror reports decoder telemetry and renders adaptive quality status", () => {
+  assert.match(mirror, /function collectPeerTelemetry\(connection\)/);
+  assert.match(mirror, /connection\.getStats\(\)/);
+  assert.match(mirror, /entry\?\.type !== "inbound-rtp"/);
+  assert.match(mirror, /entry\.kind !== "video" && entry\.mediaType !== "video"/);
+  assert.match(mirror, /report\.framesReceived/);
+  assert.match(mirror, /report\.framesDecoded/);
+  assert.match(mirror, /report\.framesDropped/);
+  assert.match(mirror, /report\.bytesReceived/);
+  assert.match(
+    mirror,
+    /invoke\("phone_mirror_telemetry_cmd",\s*\{[\s\S]*?sessionId,[\s\S]*?framesReceived:[\s\S]*?framesDecoded:[\s\S]*?framesDropped:[\s\S]*?bytesReceived:/,
+  );
+  // 只对当前激活的真实会话采样，预览/已卸载/非 streaming 状态不取 stats
+  assert.match(mirror, /if \(disposed \|\| previewMode\.value \|\| telemetryInFlight\) return;/);
+  assert.match(mirror, /if \(!connection \|\| !sessionId \|\| state\.value !== "streaming"\) return;/);
+  assert.match(mirror, /if \(peer !== connection \|\| session\.value\?\.sessionId !== sessionId\) return;/);
+  assert.match(mirror, /telemetryTimer = setInterval\(\(\) => \{ void reportTelemetryTick\(\); \}, 1000\)/);
+  assert.match(mirror, /function stopTelemetryTimer\(\)[\s\S]*?clearInterval\(telemetryTimer\)/);
+  assert.match(mirror, /onUnmounted\(\(\) => \{[\s\S]*?stopTelemetryTimer\(\);/);
+
+  // 页脚实际码率/帧间隔与自适应徽标、tooltip 内容
+  assert.match(mirror, /const shownBitrate = computed\(/);
+  assert.match(mirror, /const shownFrameInterval = computed\(/);
+  assert.match(mirror, /formatBitrate\(shownBitrate\)/);
+  assert.match(mirror, /Math\.round\(shownFrameInterval\)/);
+  assert.match(
+    mirror,
+    /<span v-if="streaming && adaptiveBadge" class="pm-adaptive" :class="'is-' \+ adaptiveBadge\.tone" :title="adaptiveTitle">\{\{ adaptiveBadge\.label \}\}<\/span>/,
+  );
+  for (const label of ["自适应 · 稳定", "已降档", "回升中", "切换中", "固定画质"]) {
+    assert.ok(mirror.includes(`"${label}"`), `missing adaptive badge label: ${label}`);
+  }
+  assert.match(mirror, /if \(adaptive\.switching\) return \{ tone: "switching", label: "切换中" \};/);
+  assert.match(mirror, /当前档位：/);
+  assert.match(mirror, /目标帧率：/);
+  assert.match(mirror, /目标码率：/);
+  assert.match(mirror, /原因：/);
+  assert.match(mirror, /关键帧请求：\$\{adaptive\.keyframeRequests \?\? 0\} 次/);
+  // 预览 fixture 必须补齐新字段，避免模板读取 undefined
+  assert.match(mirror, /bitrateBps: 6_400_000,[\s\S]*?frameIntervalMs: 36,[\s\S]*?droppedFrames: 0,[\s\S]*?adaptive: \{/);
+});
+
+test("phone mirror adaptive badge uses skin status tokens only", () => {
+  const blocks = [
+    [".pm-preview-foot .pm-adaptive", "--pm-secondary"],
+    [".pm-preview-foot .pm-adaptive.is-steady", "--pm-success"],
+    [".pm-preview-foot .pm-adaptive.is-degraded", "--pm-warning"],
+    [".pm-preview-foot .pm-adaptive.is-recovering", "--pm-accent"],
+    [".pm-preview-foot .pm-adaptive.is-switching", "--pm-secondary"],
+    [".pm-preview-foot .pm-adaptive.is-unsupported", "--pm-tertiary"],
+  ];
+  for (const [selector, token] of blocks) {
+    const block = declaration(selector);
+    assert.match(block, new RegExp(`color:\\s*var\\(${token}\\)`), `${selector} must use ${token}`);
+    assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, `${selector} must not hard-code colors`);
+  }
+});

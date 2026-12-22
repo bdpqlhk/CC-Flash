@@ -31,26 +31,28 @@ npm run dev            # 仅前端 dev server（默认代理到本机 1688）
 ```bash
 npm run build                    # 前端 dist
 npm run check                    # cargo check
-npm test                         # Rust 单测（串行，精简组合 242 过 / 7 忽略）
-node --test src/*.test.js scripts/*.test.mjs  # 前端+脚本单测（当前 127 项）
+npm test                         # Rust 单测（串行，精简组合 273 过 / 12 忽略，2026-12-22）
+node --test src/*.test.js scripts/*.test.mjs  # 前端+脚本单测（当前 133 项，2026-12-22）
 npx tauri build                  # 当前平台安装包（macOS: .app/.dmg；Windows: NSIS）
 ```
 
-**Feature 门控与双形态发行（2026-12-16）**：Cargo `default` 是精简发行形态——不含鸿蒙 hosscrcpy（4.09 MiB）与 AirPlay 接收器（1.66 MiB）嵌入组件，合计省 5.75 MiB。按发行目标选形态：
+**能力包懒加载发行（2026-12-22 起，取代方案A双形态）**：主包默认精简——桌面共享引擎（采集/编码/WebRTC/输入注入）物理拆入独立 crate `engine/`（`ccflash-engine` 二进制），鸿蒙 hosscrcpy（≈4.3 MB）与 AirPlay 接收器（≈1.7 MB）组件不再嵌入；用户首次使用对应功能时自动从内置组件仓库（Gitee 源 `component_store::DEFAULT_COMPONENT_REPO`，可被环境变量 `CCFLASH_COMPONENT_REPO_URL` 或设置覆盖）下载，sha256 校验 + 原子落盘，一次下载离线可用。macOS 精简 DMG 实测约 3.1 MB。
 
 | 形态 | 命令 | 行为 |
 |---|---|---|
-| 精简（default） | `npx tauri build` | Android USB/无线投屏正常；鸿蒙/iPhone 无线投屏入口给出"此版本未包含该组件"的明确提示 |
-| 全功能 | `npx tauri build --features dist-full` | 三平台投屏组件全嵌入（发版默认形态；AirPlay 接收仅 Apple Silicon，Intel x64 包不含该组件） |
-| 按需调试 | `--features mirror-harmony` / `--features mirror-airplay` | 只开单个组件开发调试 |
+| 精简（default，发版形态） | `npx tauri build` | 全功能可用：重能力首用自动下载（组件仓库）；鸿蒙/iPhone 无线投屏首用自动下载组件 |
+| 离线全量（可选） | `npx tauri build --features dist-full` | 额外嵌入鸿蒙/AirPlay 组件（合计 +5.75 MiB），适合无网/私有分发；AirPlay 接收仅 Apple Silicon |
+| 开发调试 | `--features mirror-harmony` / `--features mirror-airplay` | 只嵌单个组件调试；引擎调试用 `CCFLASH_ENGINE_PATH=<本地 ccflash-engine>` 跳过下载 |
 
-门控是编译期 `#[cfg(feature)]` 剔除（非运行期判空）；发版脚本与 CI（`scripts/ci-build-dmg.sh`、`scripts/build-all.sh`、`release.yml`）显式传 `share-v6,phone-mirror,mirror-harmony,mirror-airplay`，不会静默丢组件；CI 的 `test-full` 作业与发版日 `test` 作业跑全功能组合（clippy + 单测）兜底。
+**Workspace 结构（2026-12-22）**：仓库根 `Cargo.toml` 为 workspace（release profile 统一在根），成员 = `src-tauri/`（主程序）+ `engine/`（ccflash-engine）；`protocol/` 目录是主程序与引擎共享的线协议（`#[path]` 引用同一文件，单一事实来源）。**cargo/tauri 的 `target/` 目录在仓库根**（非 `src-tauri/` 下）。旧的 `share-*` feature 名仍可传参但已是空壳（名义兼容历史脚本）。
+
+CI（`release.yml`）门禁覆盖两个 crate：主程序 `clippy/test --features dist-full` + 引擎 `clippy/test -p ccflash-engine`；发版脚本（`ci-build-dmg.sh`）显式传 `phone-mirror,mirror-harmony,mirror-airplay`。
 
 macOS 自定义安装窗（需要 Xcode CLT 的 `SetFile`/`Rez`）：
 
 ```bash
 bash scripts/rebuild-dmg.sh
-bash scripts/verify-dmg.sh src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/CC-Flash_<版本>_aarch64.dmg
+bash scripts/verify-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg/CC-Flash_<版本>_aarch64.dmg
 ```
 
 安装窗为 640×480 内容区：`CC Flash.app` 左、`Applications` 右、说明文字居中、帮助文档在说明文字下方右侧。`.background/` 与 `.VolumeIcon.icns` 是必需的点文件，Finder 默认隐藏。布局由构建期直接写 `.DS_Store` 完成（macOS 15 的 Finder 不再持久化磁盘映像视图设置）：依赖 `scripts/vendor` 内置的 `ds_store`/`mac_alias`（MIT）与模板 `src-tauri/dmg-assets/ds-store-template`，`verify-dmg.sh` 会校验 `.DS_Store` 大小。`hdiutil attach/detach` 带重试；卷被 Finder 提前卸载按已卸载处理，不中止构建。
@@ -102,7 +104,7 @@ Windows/Linux：在对应系统上 `npx tauri build`；Windows 安装包使用 W
 
 - 共享目录默认 `~/CC-Flash`（可在 CC设置修改）。
 - 偏好/聊天/历史/令牌在 Tauri app data/config dir；卸载不会自动删除共享目录。
-- 构建产物在 `dist/`、`src-tauri/target/`，均被忽略。
+- 构建产物在 `dist/`（前端）、`target/`（Rust，workspace 根目录）、`target/engine-pack/`（引擎能力包），均被忽略。
 
 ## 6. 常见问题
 

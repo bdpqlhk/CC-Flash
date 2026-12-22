@@ -12,9 +12,21 @@ cd "$ROOT"
 # 短暂缺最新 tag 而 docs 已写新版本(2026-12-07 v1.3.2.3 重发实测) —— 不一致时强制
 # 重拉 tags 重判, 仍不一致才红; 同时断言下载资产文件名已随版本同步(防 404 漏网)。
 verify_doc_versions() {
-  local latest app_ver f
+  local latest docs_ver app_ver f
   latest="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -1)"
   [ -n "$latest" ] || { echo "✘ 仓库无 v* tag, 无法校验文档版本" >&2; return 1; }
+  # docs 声明的版本: 分相发版(RELEASE_NO_TAG 相1, 2026-12-22 引擎包时序)窗口内
+  # docs 合法地领先 tag —— 此时跳过断言, 等 tag 落地后恢复全量校验。
+  docs_ver="$(grep -m1 '最近发布 tag' docs/README.md | sed 's/.*tag v\([0-9.]*\).*/\1/')"
+  [ -n "$docs_ver" ] || docs_ver="${latest#v}"
+  if [ "v$docs_ver" != "$latest" ]; then
+    if [ "$(printf '%s\nv%s\n' "$latest" "$docs_ver" | sort -V | tail -1)" = "v$docs_ver" ]; then
+      echo "⚠ 文档版本 v$docs_ver 领先最新 tag $latest(发版分相窗口), 本次跳过版本断言"
+      return 0
+    fi
+    echo "✘ docs/README.md 版本 v$docs_ver 落后最新 tag $latest(文档滞后于代码)" >&2
+    return 1
+  fi
   app_ver="${latest#v}"
   for f in docs/README.md docs/site/官网页面.html; do
     grep -q "$latest" "$f" || { echo "✘ $f 未包含最新发布版本 $latest(文档滞后于代码)" >&2; return 1; }

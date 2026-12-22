@@ -48,7 +48,10 @@ else
 fi
 # No second PKCS#12 import by Tauri, and no credentials passed to build scripts.
 unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
-npm run tauri -- build --ci --target "$target" --features share-v6,phone-mirror,mirror-harmony,mirror-airplay --bundles app
+# 精简发行形态(2026-12-22 深检): 鸿蒙/AirPlay 重组件不再嵌入(约省 5.75MiB),
+# 首用经 component_store 按需下载(Gitee 仓库已实测在位) —— 与 README/check-size
+# (DMG<=4.5MB)口径一致; phone-mirror 保留 scrcpy-server 嵌入(安卓 USB 即插即用)。
+npm run tauri -- build --ci --target "$target" --features phone-mirror --bundles app
 [[ -d "$app" ]]
 if [[ -n "$identity" ]]; then
   codesign --verify --deep --strict -R="certificate leaf = H\"$identity\"" "$app"

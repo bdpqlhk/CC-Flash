@@ -4,7 +4,9 @@ use super::model::{MediaQuality, SHARE_PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub(crate) const MAX_WORKER_LINE: usize = 64 * 1024;
+/// stdin 行上限(深检 P2-51): 主进程 SDP 上限 128KB, 64KB 行限会截断合法大 SDP
+/// (候选极多的 answer), 两侧统一提到 256KB 留 JSON 信封余量。
+pub(crate) const MAX_WORKER_LINE: usize = 256 * 1024;
 pub(crate) const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const WORKER_HEARTBEAT_MISS_LIMIT: u8 = 3;
 

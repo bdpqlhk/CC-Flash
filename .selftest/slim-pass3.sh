@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=/tmp/ccflash-selftest; mkdir -p "$OUT"
-DMG=$(cat "$OUT/dmg-path.txt" 2>/dev/null || find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
-APP=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/macos -name '*.app' -type d | head -1)
+DMG=$(cat "$OUT/dmg-path.txt" 2>/dev/null || find target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
+APP=$(find target/aarch64-apple-darwin/release/bundle/macos -name '*.app' -type d | head -1)
 VI=src-tauri/dmg-assets/volume-icon.icns
 
 echo "== [Pass2] DMG 重打包（含新卷图标）=="

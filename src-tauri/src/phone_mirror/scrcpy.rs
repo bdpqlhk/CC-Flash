@@ -1,12 +1,13 @@
 use super::adb::AdbRuntime;
-use super::events::{emit_status, update_and_emit, MirrorEventSink};
+use super::events::{emit_status, update_and_emit, update_status, MirrorEventSink};
 use super::input::{ControlCapabilities, InputEvent, InputHandle, TouchPhase};
-use super::model::{Quality, RuntimeStatus};
+use super::model::{AdaptiveProfile, CaptureControl, RuntimeStatus};
 use super::process::{decode_zstd, lock_recover};
+use super::provider::{mark_waiting_keyframe, service_keyframe_request, InputSlot};
 use crate::media::h264::contains_idr;
 use crate::media::webrtc_video::VideoWriter;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -51,6 +52,21 @@ const SESSION_FLAG: u64 = 1 << 63;
 const CONFIG_FLAG: u64 = 1 << 62;
 const KEY_FLAG: u64 = 1 << 61;
 const MAX_LOG_BYTES: usize = 16 * 1024;
+/// 读取轮询周期：让切档重启、停止与关键帧请求在静态画面下也能及时响应。
+const CAPTURE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+pub(crate) struct AndroidCapture {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) adb: AdbRuntime,
+    pub(crate) serial: String,
+    pub(crate) writer: VideoWriter,
+    pub(crate) status: Arc<Mutex<RuntimeStatus>>,
+    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) events: Arc<dyn MirrorEventSink>,
+    pub(crate) session_id: String,
+    pub(crate) control: Arc<CaptureControl>,
+    pub(crate) input: InputSlot,
+}
 
 pub(crate) struct PreparedCapture {
     pub(crate) stream: TcpStream,
@@ -61,6 +77,7 @@ pub(crate) struct PreparedCapture {
     pub(crate) forward_port: u16,
     pub(crate) remote_path: String,
     pub(crate) device_name: String,
+    pub(crate) level: u8,
     cleaned: AtomicBool,
 }
 
@@ -98,8 +115,21 @@ pub(crate) fn prepare(
     app_data_dir: &Path,
     adb: &AdbRuntime,
     serial: &str,
-    quality: Quality,
+    profile: AdaptiveProfile,
 ) -> Result<PreparedCapture, String> {
+    prepare_inner(app_data_dir, adb, serial, profile, None)
+}
+
+fn prepare_inner(
+    app_data_dir: &Path,
+    adb: &AdbRuntime,
+    serial: &str,
+    profile: AdaptiveProfile,
+    stop: Option<&AtomicBool>,
+) -> Result<PreparedCapture, String> {
+    if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("手机投屏已停止".into());
+    }
     adb.start_server()?;
     adb.get_state(serial)?;
     let host_jar = write_server_resource(app_data_dir)?;
@@ -134,9 +164,9 @@ pub(crate) fn prepare(
                 "control=true",
                 "audio=false",
                 "video_codec=h264",
-                &format!("video_bit_rate={}", quality.bitrate()),
-                &format!("max_size={}", quality.max_dimension()),
-                &format!("max_fps={}", quality.max_fps()),
+                &format!("video_bit_rate={}", profile.bitrate),
+                &format!("max_size={}", profile.max_dimension),
+                &format!("max_fps={}", profile.fps),
                 // profile: Android CodecProfileLevel.AVCProfileHigh=8 (原 Baseline=1 压缩效率低, 同码率画质差)
                 "video_codec_options=i-frame-interval:int=1,profile:int=8",
                 "power_on=false",
@@ -165,9 +195,10 @@ pub(crate) fn prepare(
                 return Err("手机投屏进程状态锁已损坏".into());
             }
         }
-        let (device_name, stream, control) = connect_capture(forward_port, &child_slot, &log)?;
+        let (device_name, stream, control) =
+            connect_capture(forward_port, &child_slot, &log, stop)?;
         stream
-            .set_read_timeout(None)
+            .set_read_timeout(Some(CAPTURE_POLL_INTERVAL))
             .map_err(|error| format!("设置视频读取超时失败: {error}"))?;
         Ok(PreparedCapture {
             stream,
@@ -178,6 +209,7 @@ pub(crate) fn prepare(
             forward_port,
             remote_path: remote_path.clone(),
             device_name,
+            level: profile.level,
             cleaned: AtomicBool::new(false),
         })
     })();
@@ -217,45 +249,119 @@ impl PreparedCapture {
     }
 }
 
-pub(crate) fn run_capture(
-    prepared: PreparedCapture,
-    writer: VideoWriter,
-    status: Arc<Mutex<RuntimeStatus>>,
-    stop: Arc<AtomicBool>,
-    events: Arc<dyn MirrorEventSink>,
-    session_id: String,
-    serial: String,
-) {
+pub(crate) fn run_capture(initial: PreparedCapture, capture: AndroidCapture) {
+    let AndroidCapture {
+        data_dir,
+        adb,
+        serial,
+        writer,
+        status,
+        stop,
+        events,
+        session_id,
+        control,
+        input,
+    } = capture;
     update_and_emit(&events, &session_id, &serial, &status, |state| {
         state.state = "capturing".into();
     });
-    let result = capture_loop(
-        &prepared,
-        &writer,
-        &status,
-        &stop,
-        &events,
-        &session_id,
-        &serial,
-    );
+    let loop_ctx = CaptureLoopContext {
+        writer: &writer,
+        status: &status,
+        stop: &stop,
+        events: &events,
+        session_id: &session_id,
+        serial: &serial,
+        control: control.as_ref(),
+    };
+    let mut current = Some(initial);
+    let result = (|| -> Result<(), String> {
+        while let Some(prepared) = current.as_ref() {
+            match capture_loop(prepared, &loop_ctx) {
+                Ok(CaptureExit::Stopped) => break,
+                Ok(CaptureExit::Restart) => {
+                    if let Some(done) = current.take() {
+                        done.cleanup();
+                    }
+                    clear_input(&input);
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let next = loop {
+                        if stop.load(Ordering::Acquire) {
+                            break None;
+                        }
+                        let profile = AdaptiveProfile::for_level(control.target_level());
+                        let mut candidate =
+                            match prepare_inner(&data_dir, &adb, &serial, profile, Some(&stop)) {
+                                Ok(candidate) => candidate,
+                                Err(_) if stop.load(Ordering::Acquire) => break None,
+                                Err(error) => return Err(error),
+                            };
+                        if stop.load(Ordering::Acquire) {
+                            candidate.cleanup();
+                            break None;
+                        }
+                        let handle = candidate.take_input()?;
+                        if let Some(handle) = handle {
+                            *lock_recover(&input) = Some(handle);
+                        }
+                        if control.target_level() == candidate.level {
+                            break Some(candidate);
+                        }
+                        // 准备期间控制器再次切档：丢弃这一代，按最新目标重来。
+                        candidate.cleanup();
+                        clear_input(&input);
+                    };
+                    let Some(next) = next else {
+                        break;
+                    };
+                    {
+                        let mut state = lock_recover(&status);
+                        state.width = 0;
+                        state.height = 0;
+                    }
+                    current = Some(next);
+                }
+                Err(error) => {
+                    if let Some(done) = current.take() {
+                        done.cleanup();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Some(prepared) = current.take() {
+        prepared.cleanup();
+    }
+    clear_input(&input);
     if let Err(error) = result {
         if !stop.load(Ordering::Acquire) {
             update_and_emit(&events, &session_id, &serial, &status, |state| {
                 state.state = "failed".into();
                 state.error = Some(error);
+                state.adaptive.switching = false;
             });
         }
     }
-    prepared.cleanup();
     let already_failed = status
         .lock()
         .is_ok_and(|state| state.state == "failed" || state.error.is_some());
     if stop.load(Ordering::Acquire) && !already_failed {
         update_and_emit(&events, &session_id, &serial, &status, |state| {
             state.state = "released".into();
+            state.adaptive.switching = false;
         });
     }
 }
+
+fn clear_input(input: &InputSlot) {
+    let old = lock_recover(input).take();
+    drop(old);
+}
+
 /// 常见断流 io 错误的中文转写(用户可读、可行动); 未识别原文保留
 fn friendly_stream_error(error: &std::io::Error) -> String {
     let text = error.to_string();
@@ -271,26 +377,99 @@ fn friendly_stream_error(error: &std::io::Error) -> String {
     text
 }
 
+enum CaptureExit {
+    Stopped,
+    Restart,
+}
+
+enum ReadFill {
+    Filled,
+    Stopped,
+    Restart,
+}
+
+struct CaptureLoopContext<'a> {
+    writer: &'a VideoWriter,
+    status: &'a Arc<Mutex<RuntimeStatus>>,
+    stop: &'a AtomicBool,
+    events: &'a Arc<dyn MirrorEventSink>,
+    session_id: &'a str,
+    serial: &'a str,
+    control: &'a CaptureControl,
+}
+
+/// 读满 buffer 或检测到停止/切档。读超时中断后保留已读进度，
+/// 不会像 read_exact 那样在超时后丢掉半包进度。
+fn read_exact_interruptible(
+    mut stream: impl Read,
+    buffer: &mut [u8],
+    stop: &AtomicBool,
+    control: &CaptureControl,
+    level: u8,
+    context: &str,
+) -> Result<ReadFill, String> {
+    let mut offset = 0;
+    while offset < buffer.len() {
+        if stop.load(Ordering::Acquire) {
+            return Ok(ReadFill::Stopped);
+        }
+        if control.target_level() != level {
+            return Ok(ReadFill::Restart);
+        }
+        match stream.read(&mut buffer[offset..]) {
+            Ok(0) => {
+                let error =
+                    io::Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer");
+                return Err(format!("{context}: {}", friendly_stream_error(&error)));
+            }
+            Ok(read) => offset += read,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(format!("{context}: {}", friendly_stream_error(&error))),
+        }
+    }
+    Ok(ReadFill::Filled)
+}
 
 fn capture_loop(
     prepared: &PreparedCapture,
-    writer: &VideoWriter,
-    status: &Arc<Mutex<RuntimeStatus>>,
-    stop: &AtomicBool,
-    events: &Arc<dyn MirrorEventSink>,
-    session_id: &str,
-    serial: &str,
-) -> Result<(), String> {
-    let mut stream = &prepared.stream;
+    ctx: &CaptureLoopContext<'_>,
+) -> Result<CaptureExit, String> {
+    let level = prepared.level;
+    let stream = &prepared.stream;
     let mut config_packet = Vec::new();
     let mut previous_timestamp = None;
     let mut waiting_keyframe = true;
     let mut last_emit = Instant::now();
-    while !stop.load(Ordering::Acquire) {
+    while !ctx.stop.load(Ordering::Acquire) {
+        if ctx.control.target_level() != level {
+            return Ok(CaptureExit::Restart);
+        }
+        if service_keyframe_request(
+            ctx.control,
+            ctx.events,
+            ctx.session_id,
+            ctx.serial,
+            ctx.status,
+        ) {
+            waiting_keyframe = true;
+        }
         let mut header = [0u8; 12];
-        stream
-            .read_exact(&mut header)
-            .map_err(|error| format!("读取手机视频帧失败: {}", friendly_stream_error(&error)))?;
+        match read_exact_interruptible(
+            stream,
+            &mut header,
+            ctx.stop,
+            ctx.control,
+            level,
+            "读取手机视频帧失败",
+        )? {
+            ReadFill::Filled => {}
+            ReadFill::Stopped => return Ok(CaptureExit::Stopped),
+            ReadFill::Restart => return Ok(CaptureExit::Restart),
+        }
         let timestamp_flags = u64::from_be_bytes(
             header[0..8]
                 .try_into()
@@ -307,10 +486,16 @@ fn capture_loop(
             if width == 0 || height == 0 || width > 16384 || height > 16384 {
                 return Err("手机画面尺寸无效".into());
             }
-            update_and_emit(events, session_id, serial, status, |state| {
-                state.width = width;
-                state.height = height;
-            });
+            update_and_emit(
+                ctx.events,
+                ctx.session_id,
+                ctx.serial,
+                ctx.status,
+                |state| {
+                    state.width = width;
+                    state.height = height;
+                },
+            );
             continue;
         }
         let length = packet_size as usize;
@@ -318,9 +503,18 @@ fn capture_loop(
             return Err("手机视频帧长度超出安全范围".into());
         }
         let mut data = vec![0u8; length];
-        stream
-            .read_exact(&mut data)
-            .map_err(|error| format!("读取手机视频数据失败: {}", friendly_stream_error(&error)))?;
+        match read_exact_interruptible(
+            stream,
+            &mut data,
+            ctx.stop,
+            ctx.control,
+            level,
+            "读取手机视频数据失败",
+        )? {
+            ReadFill::Filled => {}
+            ReadFill::Stopped => return Ok(CaptureExit::Stopped),
+            ReadFill::Restart => return Ok(CaptureExit::Restart),
+        }
         if timestamp_flags & CONFIG_FLAG != 0 {
             config_packet = data;
             waiting_keyframe = true;
@@ -342,24 +536,24 @@ fn capture_loop(
             .map(|delta| Duration::from_micros(delta.clamp(1_000, 500_000)))
             .unwrap_or(Duration::from_millis(33));
         previous_timestamp = Some(timestamp_us);
-        if !writer.write_h264(data, duration) {
+        let outcome = ctx.writer.write_h264(data, duration);
+        if !outcome.delivered || outcome.dropped {
             waiting_keyframe = true;
+            mark_waiting_keyframe(ctx.events, ctx.session_id, ctx.serial, ctx.status);
             continue;
         }
         waiting_keyframe = false;
-        update_and_emit(
-            events,
-            session_id,
-            serial,
-            status,
-            RuntimeStatus::mark_frame,
-        );
+        // 逐帧点静默更新, 发射交给下方 1s 节流(深检 P2-9)
+        update_status(ctx.status, |state| {
+            RuntimeStatus::mark_frame(state);
+            state.adaptive.switching = false;
+        });
         if last_emit.elapsed() >= Duration::from_secs(1) {
-            emit_status(events, session_id, serial, status);
+            emit_status(ctx.events, ctx.session_id, ctx.serial, ctx.status);
             last_emit = Instant::now();
         }
     }
-    Ok(())
+    Ok(CaptureExit::Stopped)
 }
 
 fn read_capture_metadata(
@@ -391,13 +585,18 @@ fn connect_capture(
     port: u16,
     child: &Arc<Mutex<Option<Child>>>,
     log: &Arc<Mutex<String>>,
+    stop: Option<&AtomicBool>,
 ) -> Result<(String, TcpStream, TcpStream), String> {
+    let stopped = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
     let address = ("127.0.0.1", port)
         .to_socket_addrs()
         .map_err(|error| format!("解析手机投屏转发地址失败: {error}"))?
         .next()
         .ok_or_else(|| "手机投屏转发地址为空".to_string())?;
     for _ in 0..80 {
+        if stopped() {
+            return Err("手机投屏已停止".into());
+        }
         if let Some(process) = lock_recover(child).as_mut() {
             if process
                 .try_wait()
@@ -422,6 +621,9 @@ fn connect_capture(
             // socket starts with one zero byte; retry everything else.
             let mut ready = [0u8; 1];
             if stream.read_exact(&mut ready).is_ok() && ready[0] == 0 {
+                if stopped() {
+                    return Err("手机投屏已停止".into());
+                }
                 let control = TcpStream::connect_timeout(&address, Duration::from_secs(1))
                     .map_err(|error| format!("连接 Android 输入通道失败: {error}"))?;
                 control
@@ -734,6 +936,7 @@ fn android_text(text: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::Quality;
     use super::*;
     use std::net::TcpListener;
 
@@ -764,7 +967,7 @@ mod tests {
         let child = Arc::new(Mutex::new(None));
         let log = Arc::new(Mutex::new(String::new()));
         let (name, stream, control) =
-            connect_capture(port, &child, &log).expect("valid media handshake");
+            connect_capture(port, &child, &log, None).expect("valid media handshake");
         assert_eq!(name, "Mock Android");
         drop(stream);
         drop(control);
@@ -849,8 +1052,13 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).expect("create test data directory");
         let adb = AdbRuntime::discover(&root).expect("discover adb");
-        let mut capture = prepare(&root, &adb, &serial, Quality::Balanced)
-            .expect("prepare Android media handshake");
+        let mut capture = prepare(
+            &root,
+            &adb,
+            &serial,
+            AdaptiveProfile::for_level(Quality::Balanced.base_level()),
+        )
+        .expect("prepare Android media handshake");
         assert!(!capture.device_name.trim().is_empty());
         let input = capture
             .take_input()

@@ -23,7 +23,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-APP="${1:-src-tauri/target/release/bundle/macos/CC-Flash.app}"
+APP="${1:-target/release/bundle/macos/CC-Flash.app}"
 APP_NAME="CC Flash.app"
 [[ -d "$APP" ]] || { echo "✘ 未找到 $APP"; exit 1; }
 if [[ $# -ge 2 ]]; then

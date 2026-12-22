@@ -58,12 +58,18 @@ fn prepare_phone_assets() {
     // 的 feature 门控在运行期返回明确错误兜底。
     let harmony_enabled = env::var_os("CARGO_FEATURE_MIRROR_HARMONY").is_some();
     let airplay_enabled = env::var_os("CARGO_FEATURE_MIRROR_AIRPLAY").is_some();
+    #[cfg(not(feature = "phone-mirror"))]
+    let _ = (harmony_enabled, airplay_enabled);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
+    #[cfg(feature = "phone-mirror")]
     compress_file(
         &manifest.join("resources/scrcpy-server"),
         &out.join("scrcpy-server.zst"),
     );
+    // harmony/airplay 组件依赖 phone-mirror: 该 feature 关闭时本块编译剔除,
+    // 同时避免引用被 cfg 掉的 compress_file/compress_gzip_file。
+    #[cfg(all(feature = "phone-mirror", target_os = "macos"))]
     if target_os == "macos" {
         if harmony_enabled {
             for (source, output) in [
@@ -73,6 +79,7 @@ fn prepare_phone_assets() {
             ] {
                 compress_file(&manifest.join(source), &out.join(output));
             }
+            #[cfg(feature = "phone-mirror")]
             compress_gzip_file(
                 &manifest.join("resources/hosscrcpy.pack.gz"),
                 &out.join("hosscrcpy.pack.zst"),
@@ -95,6 +102,8 @@ fn prepare_phone_assets() {
     }
 }
 
+// zstd 仅随 phone-mirror 组件嵌入启用; 关闭 phone-mirror 的组合构建不编译本函数。
+#[cfg(feature = "phone-mirror")]
 fn compress_file(source: &std::path::Path, destination: &std::path::Path) {
     use std::fs::File;
     use std::io::{BufReader, BufWriter, Write};
@@ -116,6 +125,7 @@ fn compress_file(source: &std::path::Path, destination: &std::path::Path) {
     );
 }
 
+#[cfg(feature = "phone-mirror")]
 fn compress_gzip_file(source: &std::path::Path, destination: &std::path::Path) {
     use flate2::read::GzDecoder;
     use std::fs::File;

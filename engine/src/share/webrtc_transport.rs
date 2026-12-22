@@ -7,6 +7,7 @@ use rtc::rtp_transceiver::rtp_sender::{
 };
 use rtc::rtp_transceiver::PayloadType;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::sync::{mpsc as std_mpsc, Arc};
 use std::thread::{self, JoinHandle};
@@ -49,6 +50,9 @@ pub(crate) struct WebRtcHandle {
     media_tx: mpsc::Sender<(Vec<u8>, Duration)>,
     pub(crate) events: std_mpsc::Receiver<TransportEvent>,
     queued_inputs: InputQueue,
+    /// 慢消费者队列满导致的丢帧计数(深检 P2-43): 丢的是码流中段 P 帧,
+    /// 调用方须据此强制下一帧为 IDR, 否则 viewer 花屏最长持续到周期性 IDR(2s)。
+    dropped_frames: AtomicU64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -66,12 +70,22 @@ impl WebRtcHandle {
         self_send(&self.tx, TransportCommand::BrowserAnswer { sdp })
     }
 
-    pub(crate) fn write_h264(&self, data: Vec<u8>, duration: Duration) -> Result<(), String> {
+    /// Ok(true)=已入队; Ok(false)=队列满被丢弃(深检 P2-43): 调用方应随后强制
+    /// 关键帧, 把慢消费者花屏窗口从"至下一个周期 IDR(≤2s)"缩到"下一帧"。
+    pub(crate) fn write_h264(&self, data: Vec<u8>, duration: Duration) -> Result<bool, String> {
         match self.media_tx.try_send((data, duration)) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                Ok(false)
+            }
             Err(mpsc::error::TrySendError::Closed(_)) => Err("WebRTC 媒体队列已关闭".to_string()),
         }
+    }
+
+    /// 累计队列满丢帧数(诊断用)。
+    pub(crate) fn dropped_frames(&self) -> u64 {
+        self.dropped_frames.load(Ordering::Relaxed)
     }
 
     pub(crate) fn stop(&self) {
@@ -134,6 +148,7 @@ pub(crate) fn spawn() -> Result<WebRtcHandle, String> {
         media_tx,
         events: event_rx,
         queued_inputs,
+        dropped_frames: AtomicU64::new(0),
         thread: Some(thread),
     })
 }
@@ -231,7 +246,7 @@ async fn transport_loop(
         .map_err(|error| format!("创建 PeerConnection 失败: {error}"))?;
 
     let mut ssrc_bytes = [0u8; 4];
-    crate::server::fill_random(&mut ssrc_bytes);
+    crate::media::fill_random(&mut ssrc_bytes);
     let ssrc = u32::from_le_bytes(ssrc_bytes);
     let stream_id = format!("ccflash-{session_id}");
     let track = Arc::new(
@@ -291,11 +306,19 @@ async fn transport_loop(
             command = commands.recv() => {
                 match command {
                     Some(TransportCommand::BrowserAnswer { sdp }) => {
-                        let answer = RTCSessionDescription::answer(sdp)
-                            .map_err(|error| format!("WebRTC answer 无效: {error}"))?;
-                        pc.set_remote_description(answer)
-                            .await
-                            .map_err(|error| format!("应用浏览器 answer 失败: {error}"))?;
+                        // 解析/应用失败不杀传输线程(深检 P2-50): 与 video 路径同语义 ——
+                        // 上报 Error 交给主进程退避重建; `?` 会让 handle 残留死 transport。
+                        let applied = async {
+                            let answer = RTCSessionDescription::answer(sdp)
+                                .map_err(|error| format!("WebRTC answer 无效: {error}"))?;
+                            pc.set_remote_description(answer)
+                                .await
+                                .map_err(|error| format!("应用浏览器 answer 失败: {error}"))
+                        }
+                        .await;
+                        if let Err(message) = applied {
+                            let _ = event_tx.send(TransportEvent::Error { message });
+                        }
                     }
                     Some(TransportCommand::Stop) | None => {
                         let _ = pc.close().await;

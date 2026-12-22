@@ -1,8 +1,11 @@
-use super::events::{emit_status, update_and_emit, MirrorEventSink};
+use super::events::{emit_status, update_and_emit, update_status, MirrorEventSink};
 use super::input::ControlCapabilities;
 use super::model::{MirrorDevice, MirrorInventory, Quality, RuntimeStatus};
 use super::process::{decode_zstd, terminate_child};
-use super::provider::{CaptureGuard, CaptureRuntime, MirrorProvider, PreparedMirror, StopMode};
+use super::provider::{
+    mark_waiting_keyframe, service_keyframe_request, CaptureGuard, CaptureRuntime, InputSlot,
+    MirrorProvider, PreparedMirror, StopMode,
+};
 use crate::media::h264::contains_idr;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -243,6 +246,8 @@ impl MirrorProvider for AirPlayProvider {
             stop,
             events,
             session_id,
+            control,
+            input,
         } = capture;
         let (error_tx, error_rx) = mpsc::sync_channel(8);
         if let Some(stderr) = receiver_stderr {
@@ -280,6 +285,8 @@ impl MirrorProvider for AirPlayProvider {
                             stop,
                             events,
                             session_id,
+                            control,
+                            input,
                         },
                         serial_for_thread,
                         error_rx,
@@ -297,14 +304,15 @@ impl MirrorProvider for AirPlayProvider {
                 }
                 format!("启动 AirPlay 采集线程失败: {error}")
             })?;
+        let input_slot: InputSlot = Arc::new(Mutex::new(None));
         Ok(PreparedMirror {
             device_name: receiver_name,
             child: Arc::clone(&receiver_slot),
             extra_children: vec![bridge_slot],
             capture_thread,
             stop_mode: StopMode::Immediate,
-            input: None,
-            control: ControlCapabilities::unavailable(
+            input: input_slot,
+            fallback_control: ControlCapabilities::unavailable(
                 "AirPlay 无线投屏当前仅支持观看，不支持电脑操控",
             ),
             capture_stop: None,
@@ -487,6 +495,8 @@ fn run_capture(
         stop,
         events,
         session_id,
+        control,
+        input: _input_slot,
     } = capture;
     update_and_emit(&events, &session_id, &serial, &status, |state| {
         state.state = "capturing".into();
@@ -518,6 +528,9 @@ fn run_capture(
     let mut last_emit = Instant::now();
     let result = (|| -> Result<(), String> {
         while !stop.load(Ordering::Acquire) {
+            if service_keyframe_request(&control, &events, &session_id, &serial, &status) {
+                waiting_keyframe = true;
+            }
             let mut length = [0u8; 4];
             bridge_output
                 .read_exact(&mut length)
@@ -544,18 +557,15 @@ fn run_capture(
             if waiting_keyframe && !keyframe {
                 continue;
             }
-            if !writer.write_h264(data, duration) {
+            let outcome = writer.write_h264(data, duration);
+            if !outcome.delivered || outcome.dropped {
                 waiting_keyframe = true;
+                mark_waiting_keyframe(&events, &session_id, &serial, &status);
                 continue;
             }
             waiting_keyframe = false;
-            update_and_emit(
-                &events,
-                &session_id,
-                &serial,
-                &status,
-                RuntimeStatus::mark_frame,
-            );
+            // 逐帧点静默更新, 发射交给循环内 1s 节流(深检 P2-9)
+            update_status(&status, RuntimeStatus::mark_frame);
             if last_emit.elapsed() >= Duration::from_secs(1) {
                 emit_status(&events, &session_id, &serial, &status);
                 last_emit = Instant::now();

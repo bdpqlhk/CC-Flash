@@ -172,10 +172,16 @@ const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT64: isize = 4;
 
 fn cf_str(s: &str) -> CFStringRef {
+    // Rust &str 无 NUL 终止符, 直接传给 CFStringCreateWithCString 是越界读(UB):
+    // 读到堆上偶然的 0 字节为止 —— 旧二进制布局侥幸成功, 引擎拆分后布局变化
+    // 触发 NSDictionary nil-key 异常(必现 abort)。必须经 CString 保证 NUL 终止。
+    let Ok(c) = std::ffi::CString::new(s) else {
+        return std::ptr::null_mut();
+    };
     unsafe {
         CFStringCreateWithCString(
             K_CF_ALLOCATOR_DEFAULT,
-            s.as_ptr() as *const std::os::raw::c_char,
+            c.as_ptr(),
             K_CF_STRING_ENCODING_UTF8,
         )
     }
@@ -219,11 +225,11 @@ pub(crate) struct H264Pipeline {
 
 impl H264Pipeline {
     pub(crate) fn new(options: EncodeOptions) -> Result<Self, String> {
-        if options.max_width > 3840 || options.max_height > 2160 {
-            return Err("H.264 最大分辨率不能超过 3840x2160".into());
-        }
-        let max_width = even_dimension(options.max_width);
-        let max_height = even_dimension(options.max_height);
+        // 超上限(>4K)不再拒绝而是钳制: 帧侧 fit_even_dimensions 本就按纵横比下采样到
+        // max 之内, 拒绝只会把"原画档+高分辨率显示器"变成创建期被吞错的僵尸会话。
+        // (2026-12-22 深检 P2-45)
+        let max_width = even_dimension(options.max_width.min(3840));
+        let max_height = even_dimension(options.max_height.min(2160));
         if max_width < 2 || max_height < 2 {
             return Err("H.264 目标分辨率无效".into());
         }

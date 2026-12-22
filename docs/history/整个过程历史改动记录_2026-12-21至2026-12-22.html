@@ -1,0 +1,68 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CC Flash · 2026-12-21→12-22 主包瘦身专项（能力包懒加载）</title>
+<style>body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:920px;margin:24px auto;padding:0 18px;color:#1f2430;background:#f7f8fa;line-height:1.75}h1{font-size:24px}h2{font-size:19px;border-bottom:2px solid #4f8af7;padding-bottom:6px;margin-top:30px}h3{font-size:15.5px;margin:18px 0 8px}.meta{color:#5a6474;font-size:13px;margin-bottom:18px}.callout{background:#eef4ff;border-left:4px solid #4f8af7;padding:10px 14px;border-radius:6px;margin:14px 0}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px;background:#fff}td,th{border:1px solid #dfe3ea;padding:8px 10px;text-align:left;vertical-align:top}th{background:#eef1f6}code{background:#eef1f6;padding:1px 5px;border-radius:4px}.small{text-align:center;color:#5a6474;font-size:12.5px;padding:16px 0}</style></head><body>
+<h1>CC Flash · 2026-12-21→12-22 主包瘦身专项（能力包懒加载）</h1>
+<div class="meta">范围：workspace 双 crate 拆分（<code>src-tauri/</code> 主程序 + <code>engine/</code> 引擎 crate + 仓库根 <code>protocol/</code> 共享线协议）、桌面共享/手机投屏重能力进程化、组件按需下载。全程台账留痕于 <code>.slim-5mb-ledger.md</code>；<b>改动留工作树未提交，等发版指令</b>。应用版本 1.3.3（工作树）。</div>
+<div class="callout"><b>结果</b>主包 DMG <b>9.53 MiB → 3.09 MiB（实测 -69%，达成 ≤5MB 目标）</b>，功能零裁剪：桌面共享引擎（1.4MB）、鸿蒙组件（≈4.3MB）、AirPlay 接收器（≈1.7MB）全部改为首用自动从内置组件仓库（Gitee <code>yihangshixiong/ccflash-components</code>，可覆盖）下载，sha256 强校验+原子落盘，一次下载离线可用。两个会话完成：会话一=workspace 拆分+引擎下载链路；会话二=手机投屏视频桥+remote 通道恢复+发布链路+内置默认仓库。附带修复一个潜伏于已发布版本的 CFString UB 崩溃（见 §4）。</div>
+
+<h2>一、架构定稿（路径 2：能力包懒加载）</h2>
+<table>
+<tr><th>决策</th><th>内容</th><th>理由</th></tr>
+<tr><td>引擎形态=独立进程（非 dlopen）</td><td>重能力编译为独立二进制 <code>ccflash-engine</code>，主程序按需 spawn</td><td>share 栈已是进程边界架构（--share-host worker）；webrtc-rs 异步栈跨 dlopen 边界危险；进程崩溃隔离</td></tr>
+<tr><td>workspace 双 crate + protocol/ 共享</td><td>仓库根 Cargo.toml 为 workspace（release profile 统一在根）；<code>protocol/</code>（model/worker_protocol/video_protocol）两侧 #[path] 引用同一文件，只允许 serde/std</td><td>同 crate 双 bin 无法分 feature；协议单一事实来源防漂移；trust 判定经 trust_hook 注入解耦（引擎/无身份构建默认拒绝）</td></tr>
+<tr><td>通道划分</td><td>控制面 stdio JSON 行；数据面 127.0.0.1 动态端口 TCP（帧头 [u32 len][u8 kind][u64 dur_us]，上限 4MB）</td><td>读写分离互不阻塞，TCP 自带背压；loopback 全平台通用</td></tr>
+<tr><td>背压闭环</td><td>主进程有界队列(8帧)+专用写线程；引擎慢→TCP 缓冲满→写线程滞留→队满丢帧记 drops→自适应码控降码</td><td>无 unbounded 延迟；丢帧后 waiting_keyframe 语义自恢复（既有）</td></tr>
+</table>
+
+<h2>二、会话一（12-22 上）：workspace 拆分 + 引擎下载链路</h2>
+<ul>
+<li><b>重栈物理移入 engine crate</b>：capture/encode/encode_vt/input_gate/permission/platform/media_pipeline/webrtc_transport/platform_guard + worker host 侧（worker.rs 1507 行按进程边界拆：client 留主 crate、host 进引擎，原行段 221-730/1255-1452）；主 crate 删除 enigo/xcap/rightkit-power/openh264 依赖，<code>share-*</code> feature 变空壳（名义兼容旧脚本）。</li>
+<li><b>引擎下载链路</b>：<code>src-tauri/src/engine_pack.rs</code>（顶层模块，share/phone-mirror 双链路共用）：ensure_engine=下载→sha256→zstd 解压→chmod 755→版本安装标记（file 名含版本号，升版本自动重下）→spawn；dev 覆盖 <code>CCFLASH_ENGINE_PATH</code>；<code>scripts/engine-pack.sh</code> 打包+指纹产出。</li>
+<li><b>共享源枚举</b>走引擎 <code>--list-sources</code> 一次性子命令（主包不再链 xcap）；无引擎时降级主屏幕项。</li>
+<li><b>端到端测试</b>：<code>#[ignore] engine_pack_downloads_installs_and_runs</code>（模拟组件仓库→下载→校验→安装→引擎执行）。</li>
+<li><b>潜伏崩溃修复（影响已发布版本）</b>：<code>engine/src/share/encode_vt.rs</code> cf_str() 把 Rust &amp;str（无 NUL 终止）直接传 CFStringCreateWithCString=越界读 UB——旧二进制布局侥幸，引擎布局必现 NSDictionary nil-key 异常 abort；lldb <code>break set -E objc</code> 抓栈定位，改经 CString 保证 NUL 终止，连跑 5 次稳定。</li>
+<li><b>既有组合坑修复</b>：build.rs zstd 调用未按 phone-mirror cfg 门控（--no-default-features 组合 E0433）/ webrtc_video rtc_ice_servers 缺 cfg / manager remote 字段构造不对称。</li>
+</ul>
+
+<h2>三、会话二（12-22 下）：手机投屏视频桥 + 发布链路</h2>
+<ul>
+<li><b>线协议</b> <code>protocol/video_protocol.rs</code>：Init/Answer/RemoteInit/RemoteAnswer/RemoteStop/Stop ↔ Ready/Offer/RemoteOffer/Connected/Disconnected/Feedback/Error/Exiting；单会话单引擎进程（--video-host），remote viewer 在引擎内扇出第二 PeerConnection（merged writer），RemoteStop 走 Closed-sink 静默语义不影响本地画面。</li>
+<li><b>主 crate 桥</b>：<code>media/webrtc_video.rs</code> 同名 API 重写（spawn/VideoTransport/VideoWriter/VideoEvent/VideoFeedback），上层 manager/provider/scrcpy/airplay/harmony/iphone 零语义改动；VideoTransport 引用克隆（owner 标志防克隆体误杀引擎）；Drop 纪律=Stop→400ms 宽限→kill+wait 防僵尸。</li>
+<li><b>remote viewer 通道恢复</b>（功能零裁剪）：manager 五函数桥版 + share/api.rs phone-mirror-* WS 分支 + supervisor.phone_control_allowed 复活。</li>
+<li><b>验证</b>：引擎 --video-host 协议冒烟 6 步全过（Init→Ready+Offer→TCP 帧→无效 answer 拒→RemoteOffer→Feedback→Stop→Exiting rc=0）；主 crate 桥 #[ignore] 测试过（真引擎进程 0.41s）；测试 273+29 全绿、clippy 双 crate -D warnings 全绿。</li>
+<li><b>发布链路</b>：ci-build-dmg.sh/release.yml features 去 share-v6；CI 门禁补引擎 crate clippy/test；upload-components.sh 扩 desktop-engine 目录；darwin 双架构指纹回填；workspace 后 target 目录挪根的 20 处脚本/CI 路径连锁批改；npm @tauri-apps/api 2.13.0 / plugin-dialog 2.9.0 对齐（tauri 版本一致性检查挡构建）。</li>
+<li><b>体积门禁</b>：check-size.sh 阈值收紧（DMG 13.5→4.5MB / exe 10→6.5MB）。</li>
+</ul>
+
+<h2>四、内置组件仓库（12-22 追加，开箱即用）</h2>
+<ul>
+<li>默认仓库 <code>https://gitee.com/yihangshixiong/ccflash-components/raw/master</code>（公开，raw 直链 302 跟随）；component_repo_url fallback 链=环境变量 → component-repo.json → 内置默认，用户自定义源仍可覆盖。</li>
+<li>仓库侧核验：hosscrcpy.pack.zst 直链下载 sha256 与主程序 spec 完全对齐；desktop-engine/ 双架构引擎包（用户推送）直链指纹对齐。</li>
+<li>真实下载测试：<code>#[ignore] builtin_repo_</code>（4.3MB 鸿蒙组件 3.25s 下载校验落盘）、<code>engine_pack_downloads</code> 全链路复测通过（内置默认仓库，2.54s：下载→sha256→解压→chmod→安装标记→引擎 --list-sources 执行）。</li>
+</ul>
+
+<h2>五、体积账（aarch64-apple-darwin 同口径 rebuild-dmg.sh）</h2>
+<table>
+<tr><th>产物</th><th>之前</th><th>现在</th></tr>
+<tr><td>DMG</td><td>9.53 MiB（v1.3.3）</td><td><b>3.09 MiB</b>（-69%）</td></tr>
+<tr><td>引擎能力包 zst（首用下载）</td><td>—</td><td>1.39MB(aarch64) / 1.45MB(x86_64)</td></tr>
+<tr><td>鸿蒙组件 / AirPlay 组件（首用下载）</td><td>嵌入 DMG</td><td>≈4.3MB / ≈1.7MB 按需</td></tr>
+<tr><td>裸二进制（tauri build 含前端资源）</td><td>≈9.5MB+</td><td>5.81MB</td></tr>
+</table>
+
+<h2>六、文档与口径同步（本轮收尾）</h2>
+<ul>
+<li>README.md / README.en.md：手机投屏与远程设备条目改按需下载口径；dist-full 语义改"离线全量包（可选）"；clippy 命令改 workspace 双 crate。</li>
+<li>docs/BUILDING.md：feature 门控段重写为能力包懒加载三形态 + workspace 结构说明；ARCHITECTURE.md：形态图加引擎进程与组件仓库、代码地图加 engine/protocol/engine_pack、测试数字更新；SECURITY-MODEL.md：组件分发信任面（sha256/原子落盘/安装标记）+ 引擎进程边界（不开放网络监听端口）。</li>
+<li>TESTING.md/FAQ.md/docs/README.md：测试数字（273+29/12 忽略）与端到端测试跑法；RELEASING.md：发版前组件仓库产物与指纹同步要求；ROADMAP.md：方案A条目演进为能力包懒加载完成态；OPEN-SOURCE-CHECKLIST/CODE_STYLE：target 路径、引擎 crate 位置规范。</li>
+<li>软件介绍页（Intro.vue）FAQ 与功能卡片四处口径更新；docs/spec/需求设计文档.html（状态段/体积行/FR-82/测试行）、技术实现文档.html（状态段/v6 功能线/DMG 行）、docs/site/官网页面.html 与软件使用说明.html、docs/guides/保姆级使用说明.html 组件机制文案同步。</li>
+</ul>
+
+<h2>七、遗留（发版联调批次）</h2>
+<ul>
+<li>release.yml 引擎打包 job（windows/linux 引擎包产出 + 指纹回填；未回填平台下载前被 pending 哨兵拒绝，不发生错误安装）。</li>
+<li>全链路 UI 回归（真实 tauri dev + 共享会话 + 手机投屏）在发版前自测轮次完成。</li>
+<li>组件仓库地址设置页 UI（当前配置文件/环境变量可覆盖，内置默认已可用）。</li>
+</ul>
+
+<p class="small">CC Flash · 瘦身专项批 · 2026-12-22 · 改动留工作树未提交（等发版指令）</p>
+</body></html>

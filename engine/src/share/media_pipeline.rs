@@ -1,4 +1,4 @@
-use super::model::{MediaQuality, WorkerCapabilityState};
+use crate::protocol::model::{MediaQuality, WorkerCapabilityState};
 use super::platform::CapturedFrame;
 use std::time::{Duration, Instant};
 
@@ -47,19 +47,34 @@ pub(crate) struct MediaPipeline {
     last_keyframe_at: Option<Instant>,
     #[cfg(feature = "share-encode")]
     encoder_error: Option<String>,
+    /// 传输层丢帧后的补帧请求(深检 P2-43): 下一帧强制 IDR, 把慢消费者花屏窗口
+    /// 从"等周期性 IDR(≤2s)"缩到"下一帧"。
+    #[cfg(feature = "share-encode")]
+    force_keyframe_next: bool,
 }
 
 impl MediaPipeline {
     pub(crate) fn new(quality: MediaQuality) -> Self {
         #[cfg(feature = "share-encode")]
         {
+            // 创建失败不得静默吞掉(深检 P2-46): 记入 encoder_error 后, enrich_capabilities
+            // 的既有分支会把真实原因上报主进程, 而非误导性的"屏幕与窗口采集可用"。
+            let mut encoder_error = None;
+            let encoder = match H264Pipeline::new(EncodeOptions::from_quality(quality)) {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    encoder_error = Some(error);
+                    None
+                }
+            };
             Self {
                 quality,
-                encoder: H264Pipeline::new(EncodeOptions::from_quality(quality)).ok(),
+                encoder,
                 last_encode_at: None,
                 last_stats_at: None,
                 last_keyframe_at: None,
-                encoder_error: None,
+                encoder_error,
+                force_keyframe_next: false,
             }
         }
         #[cfg(not(feature = "share-encode"))]
@@ -125,12 +140,14 @@ impl MediaPipeline {
                 return Ok(PipelineOutput::empty());
             }
             self.last_encode_at = Some(now);
-            if self
-                .last_keyframe_at
-                .is_none_or(|last| now.saturating_duration_since(last) >= KEYFRAME_INTERVAL)
+            if self.force_keyframe_next
+                || self
+                    .last_keyframe_at
+                    .is_none_or(|last| now.saturating_duration_since(last) >= KEYFRAME_INTERVAL)
             {
                 encoder.force_keyframe()?;
                 self.last_keyframe_at = Some(now);
+                self.force_keyframe_next = false;
             }
             let timestamp_ms = frame.timestamp.as_millis().min(u64::MAX as u128) as u64;
             let packet = encoder.encode_rgba(frame.raw, frame.width, frame.height, timestamp_ms)?;
@@ -163,15 +180,30 @@ impl MediaPipeline {
         }
     }
 
+    /// 传输层报告媒体队列满丢帧(深检 P2-43): 置补帧标记, 下一帧强制 IDR。
+    #[cfg(feature = "share-encode")]
+    pub(crate) fn mark_stream_gap(&mut self) {
+        self.force_keyframe_next = true;
+    }
+
     pub(crate) fn reset_session(&mut self, quality: MediaQuality) {
         self.quality = quality;
         #[cfg(feature = "share-encode")]
         {
-            self.encoder = H264Pipeline::new(EncodeOptions::from_quality(quality)).ok();
+            // 与 new() 同口径(深检 P2-46): 重建失败也记入 encoder_error, reason 不误导
+            let mut encoder_error = None;
+            self.encoder = match H264Pipeline::new(EncodeOptions::from_quality(quality)) {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    encoder_error = Some(error);
+                    None
+                }
+            };
             self.last_encode_at = None;
             self.last_stats_at = None;
             self.last_keyframe_at = None;
-            self.encoder_error = None;
+            self.encoder_error = encoder_error;
+            self.force_keyframe_next = false;
         }
     }
 

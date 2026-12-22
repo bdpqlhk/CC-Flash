@@ -12,12 +12,15 @@ flowchart LR
   S -->|读写| P[(偏好/聊天/历史/令牌)]
   S <-->|UDP 多播/广播| N[同网段其他 CC Flash 节点]
   A --> T[托盘 / 悬浮码 / 原生目录框]
+  S <-->|stdio JSON 行协议<br/>+ 127.0.0.1 TCP 帧通道| E[ccflash-engine 子进程<br/>采集/编码/WebRTC/输入注入]
+  E -.->|首用自动下载<br/>内置组件仓库| D[(Gitee 组件仓库)]
 ```
 
 - **桌面壳**：Tauri 2 + WKWebView（macOS）/ WebView2（Windows）；侧栏、托盘、悬浮码、原生目录选择、开机自启。
 - **移动 App**：Tauri Android 壳；本机也运行文件服务与聊天，可被同网段设备发现。
 - **浏览器端**：直接访问本机 HTTP 服务；电脑浏览器为顶部栏 + 文件抽屉，手机浏览器为单列时间线。
 - **服务端**：Rust + axum（HTTP/1.1）+ WebSocket + UDP 发现；无云依赖。
+- **能力引擎（2026-12-22 能力包懒加载）**：桌面共享（屏幕采集 → H.264 编码 → WebRTC 推流 → 输入注入）与手机投屏的视频推流在独立子进程 `ccflash-engine`（独立 crate `engine/`，不链 Tauri/axum）；主程序经仓库根 `protocol/` 共享线协议驱动（stdio 控制行 + 127.0.0.1 TCP 帧）；引擎二进制首用自动从内置组件仓库下载（sha256 校验 + 原子落盘），主包保持精简（macOS DMG 约 3.1 MB）。进程隔离：引擎崩溃不影响主程序与会话状态机。
 
 ## 2. 代码地图
 
@@ -67,10 +70,23 @@ src-tauri/
   icons/               # 平台图标
   dmg-assets/          # macOS 自定义安装窗资源
   gen/android/         # Android 工程（Tauri 生成，签名读 CI 环境变量）
-scripts/               # 发版/构建/DMG/站点/许可证生成
+protocol/              # 主程序与引擎共享线协议(model/worker_protocol/video_protocol)
+                       #   两侧 #[path] 引用同一文件(单一事实来源, 只允许 serde/std)
+engine/                # ccflash-engine 引擎 crate(独立二进制, 能力包懒加载):
+                       #   src/share/  桌面共享重能力(采集/编码/编码VT/输入门/平台适配/
+                       #               媒体管线/WebRTC传输/worker host 主循环)
+                       #   src/media/  手机投屏 WebRTC 视频推流(本机+remote 扇出)
+                       #   src/video_host.rs  --video-host 进程外壳(视频桥)
+                       #   三种模式: --share-host / --video-host / --list-sources
+src-tauri/src/engine_pack.rs   # 引擎能力包管理(路径解析/首用下载/安装标记/dev 覆盖)
+src-tauri/src/share/worker.rs   # 桌面共享控制面+worker 客户端(spawn 引擎/事件桥)
+src-tauri/src/media/webrtc_video.rs # 手机投屏视频桥(同名 API 驱动引擎)
+scripts/               # 发版/构建/DMG/站点/许可证生成/engine-pack 打包
 docs/                   # 需求、技术、使用说明、设计、规划、历史
 .selftest/              # 三轮功能自测 + 八档 UX + 瘦身脚本
 ```
+
+> 仓库根 `Cargo.toml` 为 workspace（release profile 统一在根）；**`target/` 目录在仓库根**。
 
 ## 3. 数据与端口
 
@@ -96,6 +112,6 @@ docs/                   # 需求、技术、使用说明、设计、规划、历
 
 见 [BUILDING.md](BUILDING.md)、[TESTING.md](TESTING.md)、[RELEASING.md](RELEASING.md)。
 
-- Rust 自检 `cargo test --lib`：**精简组合 242 项（242 过 / 7 忽略）/ 全功能组合（`--features dist-full`）251 项（251 过 / 7 忽略）**——default 是精简发行形态，鸿蒙/AirPlay 门控模块的用例只在全功能组合出现（方案A，2026-12-16）；其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
-- 前端单测 `node --test src/*.test.js scripts/*.test.mjs`：**101 项（86 前端 + 15 scripts）**（时间线合并、票据缓存、直发身份、下载等）。
+- Rust 自检 `cargo test --lib`：**精简组合 273 项全过 / 12 忽略**（2026-12-22）+ 引擎 crate `cargo test -p ccflash-engine` **29 项全过**；另有 `#[ignore]` 端到端测试（引擎包下载安装全链路 / 手机投屏视频桥 / 组件仓库真实下载，网络依赖手动跑）。其中发现报文有 18 个纯函数对抗单测（解析/TOFU 拒绝级联）与 2 个昵称缓存单测。
+- 前端单测 `node --test src/*.test.js scripts/*.test.mjs`：**133 项（前端 + scripts，2026-12-22）**（时间线合并、票据缓存、直发身份、下载等）。
 - 脚本化自测：三轮 p1/p2/p3（桌面浏览器 / 手机+iPad 视口 / API 边界）、八档视口 UX、三遍瘦身，见 [TESTING.md](TESTING.md)。

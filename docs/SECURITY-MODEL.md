@@ -78,6 +78,7 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 - **会话链**：ticket（一次性，10 分钟）→ claim → resume cookie（5 分钟滑动 TTL）→ WS hello；控制租约 30s 需 `start_input` 心跳续期，输入注入只在租约有效期内生效。
 - **viewer 页面**：单内联脚本页面，CSP `script-src 'unsafe-inline'` 为单文件伺服所必需（已知取舍）；其余安全头与主站一致。
 - **局域网直连**：桌面共享与手机投屏的 WebRTC 均不配置公网中继（ICE 服务器列表为空），只使用同一局域网内直连。
-- **组件分发**：鸿蒙 hosscrcpy 与 AirPlay 接收器按 Cargo feature（`mirror-harmony`/`mirror-airplay`）编译期选嵌，精简包不包含对应组件且入口给出明确提示；Android USB/无线投屏（scrcpy server）不受门控影响，落盘 0600 + 原子发布。
+- **组件分发（2026-12-22 能力包懒加载）**：鸿蒙 hosscrcpy、AirPlay 接收器与桌面共享引擎（`ccflash-engine` 二进制）不再嵌入发行包，首次使用对应功能时经 `component_store` 从组件仓库下载：下载源为内置默认仓库（Gitee 公开仓库，`DEFAULT_COMPONENT_REPO`），可被环境变量 `CCFLASH_COMPONENT_REPO_URL` 或设置持久化覆盖；下载经系统 curl（`-fSL --retry`），**sha256 与构建期 spec 常量强校验，不匹配即删除残留**，临时文件原子 rename 发布；引擎二进制另加 `chmod 755` 与版本安装标记（`installed-<版本>`，版本升级自动重下）。无网络时对应功能给出明确提示，主程序其余功能不受影响。Android USB/无线投屏（scrcpy server）不受影响，落盘 0600 + 原子发布。`--features dist-full` 可选离线全量嵌入形态（私有分发）。
+- **引擎进程边界**：引擎二进制与主程序唯一交互面是共享线协议（`protocol/`，stdio JSON 行 + 127.0.0.1 回环 TCP 帧通道，动态端口由引擎监听后经事件告知）——不开放任何网络监听端口；引擎崩溃由主程序进程边界兜底（EOF → 会话状态机收敛），不会扩大权限面。
 - 每连接 = 一个讯飞计费会话；配额归服务端账号所有，前端无法绕过服务端直接访问讯飞。
 - 图片二维码识别（jsQR）完全在前端本地解码，图片不经过任何第三方。

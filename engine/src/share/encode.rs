@@ -15,7 +15,7 @@ use xcap::image::imageops::{resize, FilterType};
 #[cfg(not(target_os = "macos"))]
 use xcap::image::RgbaImage;
 
-use super::model::{
+use crate::protocol::model::{
     MediaQuality, SHARE_TARGET_BITRATE_BPS, SHARE_TARGET_FPS, SHARE_TARGET_HEIGHT,
     SHARE_TARGET_WIDTH,
 };
@@ -80,11 +80,11 @@ pub(crate) struct H264Pipeline {
 #[cfg(not(target_os = "macos"))]
 impl H264Pipeline {
     pub(crate) fn new(options: EncodeOptions) -> Result<Self, String> {
-        if options.max_width > 3840 || options.max_height > 2160 {
-            return Err("H.264 最大分辨率不能超过 3840x2160".into());
-        }
-        let max_width = even_dimension(options.max_width);
-        let max_height = even_dimension(options.max_height);
+        // 超上限(>4K)不再拒绝而是钳制: 帧侧 fit_even_dimensions 本就按纵横比下采样到
+        // max 之内, 拒绝只会把"原画档+高分辨率显示器"变成创建期被吞错的僵尸会话。
+        // (2026-12-22 深检 P2-45)
+        let max_width = even_dimension(options.max_width.min(3840));
+        let max_height = even_dimension(options.max_height.min(2160));
         if max_width < 2 || max_height < 2 {
             return Err("H.264 目标分辨率无效".into());
         }

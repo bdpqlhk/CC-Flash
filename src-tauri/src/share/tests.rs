@@ -8,6 +8,48 @@ use axum::http::{header, Request, StatusCode};
 use std::path::PathBuf;
 use tower::ServiceExt;
 
+/// 测试进程不跑 lib::run(), trust_hook 保持"未注入"默认拒绝 —— 控制链路测试
+/// 按生产真机语义注入放行(生产注入点见 lib.rs run(); OnceLock 幂等, 重复 set 无害)。
+fn inject_trust_hook() {
+    #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
+    crate::protocol::trust_hook::set(|| (true, String::new()));
+}
+
+/// 能力包懒加载端到端(#[ignore]: 需网络, 手动跑):
+///   cargo test -p wlan-flash-transfer-tauri --lib -- --ignored engine_pack_downloads
+/// desktop-engine/ 已上传内置默认仓库时直接跑; 未上传时可指本地模拟仓库:
+///   CCFLASH_ENGINE_REPO=http://127.0.0.1:<port> cargo test ... (同上, env 优先)
+/// 覆盖: 下载 → sha256 校验 → zstd 解压 → chmod → 安装标记 → 引擎 --list-sources 可执行。
+#[test]
+#[ignore]
+fn engine_pack_downloads_installs_and_runs() {
+    use std::process::Command as StdCommand;
+
+    // env 可选: 有则覆盖组件仓库(本地模拟源), 无则走内置默认仓库。
+    if let Ok(repo) = std::env::var("CCFLASH_ENGINE_REPO") {
+        std::env::set_var("CCFLASH_COMPONENT_REPO_URL", &repo);
+    } else {
+        std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");
+    }
+    let dir = std::env::temp_dir().join(format!("ccflash-engine-pack-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp data dir");
+    std::env::remove_var("CCFLASH_ENGINE_PATH");
+    crate::engine_pack::set_data_dir(dir.clone());
+
+    let engine = crate::engine_pack::ensure_engine_resolved().expect("ensure_engine 完整链路");
+    assert!(engine.is_file(), "引擎二进制应落盘: {engine:?}");
+    assert!(crate::engine_pack::engine_available(&dir), "安装标记应存在");
+
+    // 引擎可执行: --list-sources 一次性子命令
+    let output = StdCommand::new(&engine).arg("--list-sources").output().expect("run engine");
+    assert!(output.status.success(), "引擎 --list-sources 应成功");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("monitors"), "引擎应输出共享来源 JSON: {stdout}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn create_control_requestable() -> (ShareSupervisor, String, String) {
     let supervisor = ShareSupervisor::new();
     let created = supervisor
@@ -104,6 +146,7 @@ fn resume_only_authenticates_and_never_elevates_permission() {
 
 #[test]
 fn control_is_disabled_until_view_and_control_are_approved_twice() {
+    inject_trust_hook();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let waiting = auth.snapshot;
@@ -600,7 +643,7 @@ fn worker_protocol_rejects_wrong_version_oversize_and_legacy_media_control() {
         parse_worker_event(valid).expect("valid heartbeat"),
         WorkerEvent::Heartbeat { .. }
     ));
-    let large = vec![b'x'; 64 * 1024 + 1];
+    let large = vec![b'x'; 256 * 1024 + 1];
     assert_eq!(parse_worker_event(&large).unwrap_err(), "too-large");
     let command =
         br#"{"v":5,"type":"start-capture","sessionId":"sh_test","source":"screen","sourceLabel":"test"}"#;

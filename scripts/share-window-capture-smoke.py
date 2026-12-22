@@ -33,7 +33,7 @@ def wait_event(events: "queue.Queue[dict]", kinds: set[str], timeout: float) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default="src-tauri/target/debug/CC-Flash")
+    parser.add_argument("--binary", default="target/debug/CC-Flash")
     parser.add_argument("--label", default="")
     parser.add_argument("--target", default="")
     parser.add_argument("--timeout", type=float, default=10)

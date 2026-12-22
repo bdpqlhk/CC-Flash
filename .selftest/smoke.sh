@@ -3,19 +3,25 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-APP="${1:-src-tauri/target/aarch64-apple-darwin/release/bundle/macos/CC-Flash.app}"
+APP="${1:-target/aarch64-apple-darwin/release/bundle/macos/CC-Flash.app}"
 [ -d "$APP" ] || { echo "✘ 找不到 $APP"; exit 1; }
 APP="$(cd "$APP" && pwd)"
 EXEC_NAME=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")
 EXEC="$APP/Contents/MacOS/$EXEC_NAME"
 [ -x "$EXEC" ] || { echo "✘ 找不到可执行文件 $EXEC"; exit 1; }
 OUT=/tmp/ccflash-selftest; mkdir -p "$OUT"
-# 候选端口: 偏好端口 + 1688-1700 连续段; 被占端口跳过(不再中止),
+# 候选端口: 偏好端口及其向上回退段 + 1688-1700 连续段; 被占端口跳过(不再中止),
 # 归属证明由下方轮询的 pid==EXEC 精确比对保证。
+# 2026-12-22 深检: 应用被占回退是"偏好端口+1 向上探"(实测 1704→1705), 原扫描
+# 列表只带偏好端口+1688-1700 —— 偏好端口>1700 时(如现配置 1704)回退点落在
+# 扫描范围外, 应用活着而脚本看不见, 冒烟假阴性。
 preferred=$(cat "$HOME/.ccflash-port" 2>/dev/null || true)
 ports=(1688 1689 1690 1691 1692 1693 1694 1695 1696 1697 1698 1699 1700)
 if [[ "$preferred" =~ ^[0-9]+$ ]] && [ "$preferred" -ge 1 ] && [ "$preferred" -le 65535 ]; then
   ports=("$preferred" "${ports[@]}")
+  for ((p = preferred + 1; p <= preferred + 12 && p <= 65535; p++)); do
+    ports+=("$p")
+  done
 fi
 free_ports=()
 for port in "${ports[@]}"; do

@@ -48,7 +48,7 @@ function main(mode) {
   const v = versions(base, process.env.CCFLASH_BUILD_VERSION);
   if (mode === 'expected') return console.log(v.fixed);
   if (mode !== 'prepare') throw new Error('Expected prepare or expected');
-  const dir = resolve('src-tauri/target/windows-version');
+  const dir = resolve('target/windows-version');
   const template = installer(v);
   mkdirSync(dir, { recursive: true });
   writeFileSync(`${dir}/installer.nsi`, template);

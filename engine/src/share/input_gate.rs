@@ -112,10 +112,8 @@ impl InputGate {
             return InputAdmission::Duplicate;
         }
         self.last_seq = frame.seq;
-        if now.saturating_duration_since(frame.sent_at) > INPUT_MAX_AGE {
-            self.fail_closed(frame, "stale-input");
-            return InputAdmission::StaleTimestamp;
-        }
+        // 陈旧判定不在入队点做(深检 P2-49): 解析与提交同步相邻, now-sent_at 恒≈0,
+        // 此处判定永不触发; 真实滞留发生在队列内(指针合并/节流), 判定移至 drain 出队点。
         if frame.source_revision != self.source_revision {
             self.fail_closed(frame, "source-revision-changed");
             return InputAdmission::SourceChanged;
@@ -174,7 +172,20 @@ impl InputGate {
             return vec![release];
         }
         let count = max.min(self.queue.len());
-        self.queue.drain(..count).collect()
+        let batch: Vec<_> = self.queue.drain(..count).collect();
+        let now = Instant::now();
+        let mut out = Vec::with_capacity(batch.len());
+        for frame in batch {
+            // 陈旧判定在出队时刻才成立(深检 P2-49): 队列内因指针合并/节流滞留超过
+            // INPUT_MAX_AGE 的旧帧不再注入 —— 静默丢弃并计数, 不触发 fail_closed
+            // (陈旧的指针移动不该杀掉整个控制会话)。
+            if now.saturating_duration_since(frame.sent_at) > INPUT_MAX_AGE {
+                self.stats.dropped = self.stats.dropped.saturating_add(1);
+                continue;
+            }
+            out.push(frame);
+        }
+        out
     }
 
     pub(crate) fn deactivate(&mut self, reason: &str) {
@@ -485,19 +496,21 @@ mod tests {
     }
 
     #[test]
-    fn stale_input_fails_closed_with_release_all_first() {
+    fn stale_frames_are_dropped_at_drain_time() {
         let now = Instant::now();
         let mut gate = InputGate::new();
         gate.activate("controller-a", 7, "1920x1080:1");
         gate.submit(frame(1, InputEvent::Wheel { dx: 0, dy: 1 }, now), now);
-        let stale = frame(2, InputEvent::Wheel { dx: 0, dy: -1 }, now);
-        assert_eq!(
-            gate.submit(stale, now + INPUT_MAX_AGE + Duration::from_millis(1)),
-            InputAdmission::StaleTimestamp
-        );
-        let drained = gate.drain(INPUT_QUEUE_CAP);
-        assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].event, InputEvent::ReleaseAll);
-        assert!(!gate.is_active());
+        // 入队时刻不做陈旧判定(解析与提交同步相邻, 恒假 —— 深检 P2-49);
+        // 出队时刻按队列滞留时长过滤: 超过 INPUT_MAX_AGE 的帧被静默丢弃
+        let stale_sent_at = Instant::now().checked_sub(INPUT_MAX_AGE + Duration::from_millis(50));
+        if let Some(past) = stale_sent_at {
+            let stale = frame(2, InputEvent::Wheel { dx: 0, dy: -1 }, past);
+            assert_eq!(gate.submit(stale, now), InputAdmission::Queued);
+            let drained = gate.drain(INPUT_QUEUE_CAP);
+            assert_eq!(drained.len(), 1);
+            assert_eq!(drained[0].seq, 1);
+            assert!(gate.stats().dropped >= 1);
+        }
     }
 }

@@ -167,9 +167,12 @@ pub(crate) fn missing_specs(data_dir: &Path, specs: &[ComponentSpec]) -> Vec<Com
 }
 
 /// 下载仓库基础地址：独立的组件仓库配置（自包含持久化，0600 原子写）。
-/// 优先级：环境变量 CCFLASH_COMPONENT_REPO_URL → 持久化文件 component-repo.json。
-/// 例：https://gitee.com/<user>/<repo>/raw/<分支>（Gitee 仓库直链，国内直连可达；
-/// 注意 Gitee 新仓库默认分支为 master）。当前实际配置分支：master。
+/// 优先级：环境变量 CCFLASH_COMPONENT_REPO_URL → 持久化文件 component-repo.json
+/// → 内置默认(Gitee 组件仓库, 公开直连, 用户可在设置中覆盖)。
+/// 格式：https://gitee.com/<user>/<repo>/raw/<分支>（Gitee 仓库直链，国内直连可达；
+/// curl -fSL 跟随 302 重定向取 raw 内容）。
+pub(crate) const DEFAULT_COMPONENT_REPO: &str =
+    "https://gitee.com/yihangshixiong/ccflash-components/raw/master";
 const REPO_CONFIG_FILE: &str = "component-repo.json";
 
 fn repo_config_path(data_dir: &Path) -> PathBuf {
@@ -180,10 +183,17 @@ pub(crate) fn component_repo_url(data_dir: &Path) -> Option<String> {
     if let Some(url) = std::env::var_os("CCFLASH_COMPONENT_REPO_URL") {
         return Some(url.to_string_lossy().trim_end_matches('/').to_string());
     }
-    let raw = std::fs::read_to_string(repo_config_path(data_dir)).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let url = value.get("repoUrl")?.as_str()?.trim_end_matches('/').to_string();
-    (!url.is_empty()).then_some(url)
+    if let Ok(raw) = std::fs::read_to_string(repo_config_path(data_dir)) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(url) = value.get("repoUrl").and_then(|v| v.as_str()) {
+                let url = url.trim_end_matches('/').to_string();
+                if !url.is_empty() {
+                    return Some(url);
+                }
+            }
+        }
+    }
+    Some(DEFAULT_COMPONENT_REPO.to_string())
 }
 
 pub(crate) fn set_component_repo_url(data_dir: &Path, url: &str) -> Result<(), String> {
@@ -206,8 +216,7 @@ pub(crate) fn set_component_repo_url(data_dir: &Path, url: &str) -> Result<(), S
 }
 
 pub(crate) fn component_base_url(data_dir: &Path) -> Result<String, String> {
-    component_repo_url(data_dir)
-        .ok_or_else(|| "组件仓库地址未配置：请在设置中填写组件仓库地址（支持 Gitee 等国内直连源）".into())
+    component_repo_url(data_dir).ok_or_else(|| "组件仓库不可用".into())
 }
 
 /// 下载单个组件：系统 curl（macOS/Windows 10+ 自带，零包体增量）——
@@ -314,4 +323,54 @@ pub(crate) fn download_all(
 /// 组件文件内容读取（Embedded/ComponentFile 双源中的"已落盘"路径）。
 pub(crate) fn read_component(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("读取组件文件失败: {error}"))
+}
+
+#[cfg(test)]
+mod repo_url_tests {
+    use super::*;
+
+    /// 优先级链: 无 env 无配置文件 → 内置默认(公开 Gitee 仓库, 开箱即用)。
+    #[test]
+    fn missing_config_falls_back_to_builtin_repo() {
+        let dir = std::env::temp_dir().join(format!("ccflash-repo-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");
+        let url = component_repo_url(&dir).expect("内置默认应生效");
+        assert_eq!(url, DEFAULT_COMPONENT_REPO);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 持久化配置优先于内置默认(用户自定义源覆盖)。
+    #[test]
+    fn persisted_config_overrides_builtin() {
+        let dir = std::env::temp_dir().join(format!("ccflash-repo-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");
+        set_component_repo_url(&dir, "https://example.invalid/repo/raw/main/").expect("write config");
+        let url = component_repo_url(&dir).expect("配置应生效");
+        // set 只裁尾斜杠, 路径原样保留(下载按 {base}/{platform}/{file} 拼接)
+        assert_eq!(url, "https://example.invalid/repo/raw/main");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 内置默认仓库的真实下载链路(#[ignore]: 网络依赖, 手动跑):
+    ///   cargo test -p wlan-flash-transfer-tauri --lib -- --ignored builtin_repo_
+    /// 覆盖: 默认 URL → curl 跟随 302 → sha256 与 spec 对齐 → 原子落盘。
+    #[test]
+    #[ignore]
+    fn builtin_repo_downloads_harmony_pack() {
+        let dir = std::env::temp_dir().join(format!("ccflash-builtin-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");
+        let spec = HARMONY_PACK;
+        let no_progress = |_| {};
+        let no_cancel = || false;
+        download_component(&dir, &spec, &no_progress, &no_cancel)
+            .expect("内置默认仓库应可下载鸿蒙组件");
+        assert!(is_present(&dir, &spec), "组件应落盘且大小匹配");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

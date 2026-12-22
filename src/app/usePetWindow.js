@@ -692,8 +692,11 @@ export function usePetWindow({
   if (isQrPetWindow) {
     watch(qrFloatEnabled, (v) => {
       if (!petPrefsReady) return;
-      if (v) { petStartTimers(); startPolling(); refreshStatus(); connectWs(); }
-      else { petStopTimers(); stopPolling(); closeWs(false); }
+      // 经 hooks 委托的 P 封装触达 App.vue 启停(深检 P2-17: 原漏写后缀,
+      // refreshStatus/stopPolling 等在模块内未定义, 切换即抛 ReferenceError,
+      // 关闭分支 closeWs 永不执行 → 隐藏小窗 WS/轮询不停)
+      if (v) { petStartTimers(); startPolling(); refreshStatusP(); connectWsP(); }
+      else { petStopTimers(); stopPollingP(); closeWsP(false); }
     });
   }
 

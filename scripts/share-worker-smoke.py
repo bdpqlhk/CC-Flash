@@ -32,7 +32,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--binary",
-        default="src-tauri/target/debug/CC-Flash",
+        default="target/debug/CC-Flash",
         help="path to the built CC-Flash executable",
     )
     parser.add_argument(

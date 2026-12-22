@@ -3525,7 +3525,7 @@ async function restartServiceForLan() {
     lanActive.value = true;
     return true;
   } catch (e) {
-    showToast(friendlyInvokeError(e, "重启服务失败，请检查服务状态"), "error");
+    showToast(friendlyInvokeError(e) || "重启服务失败，请检查服务状态", "error");
     return false;
   }
 }
@@ -6299,7 +6299,7 @@ async function refreshStatus() {
 
   <!-- 摄像头扫码(手机浏览器): 全屏相机取景 + jsQR 实时解码 → 填入输入框 -->
   <div v-if="qrScanOpen" class="qr-scan-overlay" @click.self="stopQrScanner">
-    <video ref="qrScanVideo" class="qr-scan-video" autoplay playsinline muted></video>
+    <video class="qr-scan-video" autoplay playsinline muted></video>
     <div class="qr-scan-frame"></div>
     <p class="qr-scan-hint">对准二维码</p>
     <button class="qr-scan-close" aria-label="关闭扫码" @click.stop="stopQrScanner">

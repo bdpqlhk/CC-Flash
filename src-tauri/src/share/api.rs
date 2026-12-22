@@ -884,7 +884,7 @@ async fn handle_viewer_message(
                 true
             }
         },
-        #[cfg(feature = "share-webrtc")]
+        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
         "phone-mirror-start" => {
             // 手机投屏远程观看+操控：要求该 viewer 已获得控制批准（V6 控制码链路）
             if !supervisor().phone_control_allowed(session_id, viewer_id) {
@@ -914,7 +914,7 @@ async fn handle_viewer_message(
                 }
             }
         }
-        #[cfg(feature = "share-webrtc")]
+        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
         "phone-mirror-answer" => {
             if !supervisor().phone_control_allowed(session_id, viewer_id) {
                 send_error(socket, "phone-control-not-granted", "手机投屏远程操控未获批准", false)
@@ -943,7 +943,7 @@ async fn handle_viewer_message(
                 }
             }
         }
-        #[cfg(feature = "share-webrtc")]
+        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
         "phone-mirror-input" => {
             if !supervisor().phone_control_allowed(session_id, viewer_id) {
                 send_error(socket, "phone-control-not-granted", "手机投屏远程操控未获批准", false)
@@ -966,8 +966,20 @@ async fn handle_viewer_message(
                 }
             }
         }
-        #[cfg(feature = "share-webrtc")]
+        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
         "phone-mirror-stop" => {
+            // 与同组 start/answer/input 同口径：停远控通道需该 viewer 已获控制批准
+            // (2026-12-22 深检 P2-11: 唯此分支漏门控, 仅观看端可断他人远控画面)
+            if !supervisor().phone_control_allowed(session_id, viewer_id) {
+                send_error(
+                    socket,
+                    "phone-control-not-granted",
+                    "手机投屏远程操控未获批准：请先取得对宿主的控制权",
+                    false,
+                )
+                .await;
+                return true;
+            }
             crate::phone_mirror::manager::remote_stop(session_id);
             true
         }

@@ -87,21 +87,24 @@ fn write_text_atomic(path: &std::path::Path, value: &str) -> std::io::Result<()>
 
 mod config;
 pub(crate) mod logs;
+#[cfg(desktop)]
+mod engine_pack;
 mod media;
+// 线协议(与引擎进程共享的单一事实来源): 仓库根 protocol/ 目录, 两侧 #[path] 引用同一文件。
+#[path = "../../protocol/mod.rs"]
+pub(crate) mod protocol;
 mod phone_mirror;
 mod server;
 mod share;
 
-/// `--share-host` 子进程入口。stdout 只承载 v5 NDJSON 协议，日志走 stderr。
+/// 旧 `--share-host` 入口: 重能力已拆入引擎二进制(ccflash-engine, 能力包懒加载)。
+/// 主程序自身不再承载采集/编码/推流/输入注入; 出现该参数说明引擎路径解析失效,
+/// 明确报错避免把主程序 GUI 误当引擎 spawn。
 pub fn run_share_host_worker() -> Result<(), String> {
-    #[cfg(feature = "share-desktop")]
-    {
-        share::run_share_host_worker()
-    }
-    #[cfg(not(feature = "share-desktop"))]
-    {
-        Err("当前构建未启用 share-desktop".into())
-    }
+    Err(
+        "主程序不含共享引擎: 请安装 ccflash-engine 能力包(投屏/远控首次使用时自动引导下载)"
+            .into(),
+    )
 }
 
 /// Windows 下载落盘文件名消毒: 保留设备名/盘符/尾点空格/控制字符都会导致
@@ -623,6 +626,15 @@ fn device_name() -> String {
 /// 移动端入口: tauri 需要该宏生成 JNI 运行时符号(Android/iOS 胶水层调用)
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // trust 判定注入: 协议层(trust_hook)只留接缝, 真实判定在本进程的设备身份栈。
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    crate::protocol::trust_hook::set(|| {
+        let trust = share::trust::control_trust();
+        (trust.allowed, trust.reason.clone())
+    });
     let builder = tauri::Builder::default();
     // 单实例守卫(桌面专属, 且必须注册在所有插件之前): 关窗后应用仍在托盘运行,
     // 再从桌面/任务栏图标启动会拉出新进程 —— 每重开一次就多一个托盘图标。
@@ -687,6 +699,7 @@ pub fn run() {
         phone_mirror::commands::phone_mirror_start_cmd,
         phone_mirror::commands::phone_mirror_answer_cmd,
         phone_mirror::commands::phone_mirror_input_cmd,
+        phone_mirror::commands::phone_mirror_telemetry_cmd,
         phone_mirror::commands::phone_mirror_stop_cmd,
         phone_mirror::commands::phone_mirror_diagnostics_cmd,
         phone_mirror::commands::phone_mirror_session_cmd,

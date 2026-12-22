@@ -54,6 +54,18 @@ pub async fn share_create_cmd(
     }
     #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
+        use tauri::Manager;
+        match window.app_handle().path().app_data_dir() {
+            Ok(dir) => crate::engine_pack::set_data_dir(dir),
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "available": true,
+                    "code": "data-dir-unavailable",
+                    "error": format!("无法定位应用数据目录: {error}")
+                });
+            }
+        }
         match tauri::async_runtime::spawn_blocking(move || {
             create_share_session(source, permission, label, source_target, quality)
         })
@@ -77,19 +89,8 @@ pub async fn share_create_cmd(
 
 #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 fn native_display_size() -> (u32, u32) {
-    #[cfg(all(feature = "share-capture", not(target_os = "android")))]
-    {
-        if let Ok(monitors) = xcap::Monitor::all() {
-            if let Some(monitor) = monitors.first() {
-                if let (Ok(w), Ok(h)) = (monitor.width(), monitor.height()) {
-                    let (w, h) = (w & !1, h & !1);
-                    if w >= 2 && h >= 2 {
-                        return (w, h);
-                    }
-                }
-            }
-        }
-    }
+    // xcap 已随重栈移入引擎(能力包懒加载): 主包侧降级为哨兵值, 引擎首帧
+    // FirstFrame 事件携带实际 width/height, 编码链路按其自适应(既有能力)。
     (2560, 1440)
 }
 
@@ -193,54 +194,42 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = desktop_only() {
         return error;
     }
-    #[cfg(all(feature = "share-capture", not(target_os = "android")))]
+    #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
-        tauri::async_runtime::spawn_blocking(|| {
-            let monitors = xcap::Monitor::all()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|monitor| {
-                    let id = monitor.id().ok()?;
-                    Some(json!({
-                        "id": format!("display:{id}"),
-                        "label": source_text(
-                            &monitor
-                                .friendly_name()
-                                .or_else(|_| monitor.name())
-                                .unwrap_or_else(|_| format!("显示器 {id}"))
-                        ),
-                        "width": monitor.width().unwrap_or(0),
-                        "height": monitor.height().unwrap_or(0),
-                        "primary": monitor.is_primary().unwrap_or(false)
-                    }))
-                })
-                .collect::<Vec<_>>();
-            let windows = xcap::Window::all()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|window| {
-                    let id = window.id().ok()?;
-                    let title = source_text(&window.title().ok()?);
-                    if title.is_empty() || window.is_minimized().unwrap_or(false) {
-                        return None;
-                    }
-                    Some(json!({
-                        "id": format!("window:{id}"),
-                        "label": title,
-                        "appName": source_text(&window.app_name().unwrap_or_default()),
-                        "width": window.width().unwrap_or(0),
-                        "height": window.height().unwrap_or(0),
-                        "focused": window.is_focused().unwrap_or(false)
-                    }))
-                })
-                .take(80)
-                .collect::<Vec<_>>();
+        use tauri::Manager;
+        if let Ok(dir) = window.app_handle().path().app_data_dir() {
+            crate::engine_pack::set_data_dir(dir);
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            // 源枚举经引擎 --list-sources 子命令(能力包懒加载): 引擎不在位时
+            // 降级为静态主屏幕项, 用户点"开始共享"时会触发能力包下载。
+            let engine_sources = window
+                .app_handle()
+                .path()
+                .app_data_dir()
+                .ok()
+                .and_then(|dir| crate::engine_pack::list_sources(&dir));
+            if let Some(value) = engine_sources {
+                return json!({
+                    "ok": true,
+                    "available": true,
+                    "captureEnabled": true,
+                    "monitors": value.get("monitors").cloned().unwrap_or_default(),
+                    "windows": value.get("windows").cloned().unwrap_or_default()
+                });
+            }
             json!({
                 "ok": true,
                 "available": true,
-                "captureEnabled": true,
-                "monitors": monitors,
-                "windows": windows
+                "captureEnabled": false,
+                "monitors": [{
+                    "id": "display:0",
+                    "label": "主屏幕",
+                    "width": 0,
+                    "height": 0,
+                    "primary": true
+                }],
+                "windows": []
             })
         })
         .await
@@ -255,7 +244,7 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
             })
         })
     }
-    #[cfg(not(feature = "share-capture"))]
+    #[cfg(not(feature = "share-desktop"))]
     {
         json!({
             "ok": true,
@@ -263,20 +252,9 @@ pub async fn share_sources_cmd(window: tauri::WebviewWindow) -> Value {
             "captureEnabled": false,
             "monitors": [],
             "windows": [],
-            "reason": "当前构建未启用 share-capture，只能创建媒体不可用的控制面会话"
+            "reason": "当前构建未启用 share-desktop，只能创建媒体不可用的控制面会话"
         })
     }
-}
-
-#[cfg(all(feature = "share-capture", not(target_os = "android")))]
-fn source_text(value: &str) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(96)
-        .collect::<String>()
-        .trim()
-        .to_string()
 }
 
 #[tauri::command]

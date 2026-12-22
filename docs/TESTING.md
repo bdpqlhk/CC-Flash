@@ -6,9 +6,15 @@
 
 ```bash
 npm ci
-npm run check                         # cargo check
-cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings   # 零警告门禁（CI 同口径，2026-12-02 起本地 0 警告）
+npm run check                         # cargo check（workspace 两 crate）
+cargo clippy -p wlan-flash-transfer-tauri --lib --features dist-full -- -D warnings  # 主程序零警告门禁（CI 同口径）
+cargo clippy -p ccflash-engine --lib --bins -- -D warnings                           # 引擎 crate 零警告门禁
 npm test                              # Rust 单测，串行（见下方原因）
+cargo test -p ccflash-engine          # 引擎 crate 单测（29 项）
+# 能力包/引擎桥端到端（网络依赖，手动跑；详见测试内注释）：
+cargo test -p wlan-flash-transfer-tauri --lib -- --ignored engine_pack_downloads   # 引擎包下载→安装→执行全链路（内置默认 Gitee 仓库）
+cargo test -p wlan-flash-transfer-tauri --lib -- --ignored mirror_bridge_         # 手机投屏视频桥（需 CCFLASH_ENGINE_PATH）
+cargo test -p wlan-flash-transfer-tauri --lib -- --ignored builtin_repo_          # 组件仓库真实下载
 npm run build                         # 前端生产构建
 bash .selftest/run-selftest.sh         # 三轮 p1/p2/p3（需要 1688 服务）
 python3 .selftest/cc-selftest-p4-ux.py # 八档视口截图/溢出检查
@@ -19,7 +25,7 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 
 ## 2. 单测为什么串行
 
-`npm test` 固定 `--test-threads=1`（跑 default 精简组合，242 项全过 / 7 忽略；全功能 `--features dist-full` 为 251 项）（含讯飞真转写回归，无凭证环境自动跳过））并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
+`npm test` 固定 `--test-threads=1`（跑 default 精简组合，273 项全过 / 12 忽略，截至 2026-12-22；全功能 `--features dist-full` 数量随门控模块用例增长）（含讯飞真转写回归，无凭证环境自动跳过））并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
 
 ## 3. 三轮功能自测（浏览器/API）
 

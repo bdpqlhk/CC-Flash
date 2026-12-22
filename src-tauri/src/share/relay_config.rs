@@ -111,7 +111,9 @@ pub(crate) fn stun_urls() -> Vec<String> {
         })
 }
 
-pub(crate) 
+// 2026-12-22 深检 P2-23: 修复悬空的 `pub(crate) ` 残留标记(若本文件未来被
+// `mod relay_config;` 挂回编译树, 该残留会直接编译失败)。本文件当前为孤儿模块:
+// 全仓库无 mod 声明、无调用方, 是否删除或接线(宿主侧 STUN/TURN 配置面)待产品决策。
 pub(crate) fn turn_secret() -> Option<String> {
     env_value("CCFLASH_TURN_SECRET").or_else(|| persisted().and_then(|config| config.turn_secret))
 }

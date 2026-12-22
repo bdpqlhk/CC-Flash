@@ -146,8 +146,12 @@ jobs:
       # 只有带该参数才编译测试——发版闸门必须覆盖实际随包分发的全部组件。
       - name: Rust clippy（全功能组合, 零警告门禁）
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- -D warnings
+      - name: clippy (engine)
+        run: cargo clippy -p ccflash-engine --lib --bins -- -D warnings
       - name: Rust 单测（全功能组合, 串行）
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- --test-threads=1
+      - name: test (engine)
+        run: cargo test -p ccflash-engine --locked
       - name: 前端纯函数单测
         run: node --test src/*.test.js scripts/*.test.mjs && python3 scripts/test_release_history.py
       - name: 文档一致性校验(版本/下线特性/历史数字)
@@ -172,7 +176,7 @@ jobs:
           - os: windows-latest
             # mirror-* 仅 macOS 门控生效(airplay/harmony 模块 cfg(target_os = "macos"));
             # Windows 带上是为了与全功能组合保持一致占位, 非 Windows 实际不会编译进包
-            args: --features share-v6,phone-mirror,mirror-harmony,mirror-airplay --bundles nsis --config src-tauri/target/windows-version/config.json
+            args: --features phone-mirror,mirror-harmony,mirror-airplay --bundles nsis --config target/windows-version/config.json
             arch: x64-win
     runs-on: ${{ matrix.os }}
     env:
@@ -210,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           target=${{ matrix.target }}
-          bundle="src-tauri/target/$target/release/bundle"
+          bundle="target/$target/release/bundle"
           DMG="$bundle/dmg/CC-Flash_${CCFLASH_BUILD_VERSION}_${{ matrix.arch }}.dmg"
           bash scripts/ci-build-dmg.sh "$target" "$bundle/macos/CC-Flash.app" "$DMG"
           echo "DESKTOP_ARTIFACT=$DMG" >> "$GITHUB_ENV"
@@ -295,7 +299,7 @@ jobs:
           set -euo pipefail
           powershell -NoProfile -File scripts/check-windows-version.ps1
           base=$(node -p "require('./package.json').version")
-          dir=src-tauri/target/release/bundle/nsis
+          dir=target/release/bundle/nsis
           exe="$dir/CC-Flash_${base}_x64-setup.exe"
           artifact="$dir/CC-Flash_${CCFLASH_BUILD_VERSION}_x64-setup.exe"
           test -f "$exe"
@@ -487,7 +491,7 @@ jobs:
   #     - run: npm run tauri ios build -- --target aarch64-apple-ios
   #     - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
   #       with:
-  #         files: src-tauri/target/aarch64-apple-ios/release/bundle/ios/*.ipa
+  #         files: target/aarch64-apple-ios/release/bundle/ios/*.ipa
 
   # ---- 发布: desktop + android 全绿才把草稿 Release 公开 ----
   # 各构建 job 一律先传草稿 —— 否则 mac 腿最先完成即公开, 后续任一环节失败

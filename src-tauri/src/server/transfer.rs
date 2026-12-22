@@ -1162,9 +1162,18 @@ pub(crate) async fn upload_progress(
     };
     let part_len = tokio::fs::metadata(&part).await.map(|m| m.len()).ok();
     // meta 三行: 会话 id / 最终落盘名 / 分片账本(并行会话)
-    let meta = tokio::fs::read_to_string(&part_meta)
-        .await
-        .unwrap_or_default();
+    // 只读前 4KB —— 与 paths.rs session_meta_id 的 B2-18 纪律对齐: 共享目录被放入
+    // 超大 .ccpart.meta 时不得整份读入内存(2026-12-22 深检 P2-24)。
+    let meta = async {
+        use tokio::io::AsyncReadExt;
+        // take(self) 按值消费, file 无需 mut(深检 P2-24)
+        let file = tokio::fs::File::open(&part_meta).await.ok()?;
+        let mut buf = Vec::with_capacity(4096);
+        file.take(4096).read_to_end(&mut buf).await.ok()?;
+        String::from_utf8(buf).ok()
+    }
+    .await
+    .unwrap_or_default();
     let mut meta_lines = meta.lines();
     let meta_id = meta_lines.next().unwrap_or("").trim().to_string();
     let meta_final = meta_lines

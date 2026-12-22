@@ -1,0 +1,183 @@
+# =====================================================================
+# 引擎能力包全自动管线(2026-12-22 深检决策 D):
+#   引擎源码变更 → 三平台构建打包(win/mac×2) → sha256/体积指纹
+#   → 自动回填 src-tauri/src/engine_pack.rs 常量(幂等, 只动常量行)
+#   → 自动推送 .zst 到 Gitee 组件仓库 desktop-engine/(需 GITEE_TOKEN Secret)
+#
+# 时序约定: 发版前先让本工作流跑完(常量已回填进 main), 再打 tag ——
+# 应用二进制里钉的是常量, tag 树必须含回填提交, 否则下载侧 sha 不匹配拒装。
+#
+# 首次启用: 仓库 Settings → Secrets and variables → Actions 新增
+#   GITEE_TOKEN = Gitee 私人令牌(需 projects 权限, 用于推送 ccflash-components 仓库)
+# 未配置时本管线只产出 artifact 并回填常量, Gitee 上传步骤自动跳过并告警。
+# =====================================================================
+name: 引擎能力包(engine-pack)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - "protocol/**"
+      - "src-tauri/src/engine_pack.rs"
+      - "src-tauri/Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/engine-pack-backfill.py"
+      - ".github/workflows/engine-pack.yml"
+
+# 引擎源码连推时只保留最新一次; 回填提交用的是 GITHUB_TOKEN, 不会再触发本工作流
+concurrency:
+  group: engine-pack
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  GITEE_SLUG: yihangshixiong/ccflash-components
+
+jobs:
+  # ---- 各平台构建打包(含该平台 cfg 的 clippy 门禁, 编译不过不进包) ----
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: darwin-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            platform: darwin-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: engine-${{ matrix.platform }}
+      - name: 读版本号(包名与 engine_pack.rs 的 CARGO_PKG_VERSION 同源)
+        id: ver
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: zstd CLI(macOS)
+        if: runner.os == 'macOS'
+        run: command -v zstd >/dev/null 2>&1 || brew install zstd
+      - name: zstd CLI(Windows)
+        if: runner.os == 'Windows'
+        run: choco install zstd -y --no-progress
+      - name: clippy（本平台 cfg 门禁, 零警告）
+        run: cargo clippy -p ccflash-engine --lib --bins --target ${{ matrix.target }} -- -D warnings
+      - name: 构建引擎(release)
+        run: cargo build --release -p ccflash-engine --target ${{ matrix.target }}
+      - name: 打包与指纹
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ steps.ver.outputs.version }}"
+          platform="${{ matrix.platform }}"
+          ext=""; [[ "${{ matrix.os }}" == windows* ]] && ext=".exe"
+          bin="target/${{ matrix.target }}/release/ccflash-engine${ext}"
+          [ -f "$bin" ] || { echo "✘ 未找到 $bin"; exit 1; }
+          out="engine-pack-out"; mkdir -p "$out"
+          name="engine-${ver}-${platform}.zst"
+          zstd -19 -f -q "$bin" -o "$out/$name"
+          size=$(stat -f%z "$out/$name" 2>/dev/null || stat -c%s "$out/$name")
+          sha=$(sha256sum "$out/$name" | awk '{print $1}')
+          printf '{"platform":"%s","filename":"%s","size":%s,"sha256":"%s"}\n' \
+            "$platform" "$name" "$size" "$sha" > "$out/fingerprint-${platform}.json"
+          cat "$out/fingerprint-${platform}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-pack-${{ matrix.platform }}
+          path: engine-pack-out/
+          if-no-files-found: error
+
+  # ---- 指纹回填: 幂等(已一致即零提交), 只动 engine_pack.rs 常量行 ----
+  # 注: GITHUB_TOKEN 的 push 不触发其它工作流(避免回环); 回填提交后如需
+  # 主 CI 验证编译, 由下一次正常推送覆盖。
+  backfill:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-pack-*
+          path: artifacts
+          merge-multiple: true
+      - name: 回填常量
+        id: fill
+        run: |
+          set -euo pipefail
+          sets=()
+          for f in artifacts/fingerprint-*.json; do
+            sets+=(--set "$(python3 -c \
+              "import json,sys;d=json.load(open(sys.argv[1]));print(f\"{d['platform']}={d['size']},{d['sha256']}\")" "$f")")
+          done
+          python3 scripts/engine-pack-backfill.py \
+            --file src-tauri/src/engine_pack.rs \
+            --stamp "$(date +%F)" "${sets[@]}"
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "常量已一致, 无需提交"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 提交回填(直接进 main)
+        if: steps.fill.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src-tauri/src/engine_pack.rs
+          git commit -m "chore(engine-pack): 自动回填引擎包指纹(engine-pack.yml)"
+          git push
+
+  # ---- 推 Gitee 组件仓库(下载侧默认源); 未配 GITEE_TOKEN 时优雅跳过 ----
+  gitee:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-pack-*
+          path: artifacts
+          merge-multiple: true
+      - name: 推送引擎包到 Gitee
+        if: env.GITEE_TOKEN != ''
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 \
+            "https://yihangshixiong:${GITEE_TOKEN}@gitee.com/${GITEE_SLUG}.git" components
+          cd components
+          mkdir -p desktop-engine
+          cp "$GITHUB_WORKSPACE"/artifacts/engine-*.zst desktop-engine/
+          ls -l desktop-engine/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add desktop-engine
+          if git diff --cached --quiet; then
+            echo "Gitee 组件仓库已是最新"
+          else
+            git commit -m "engine-pack: 更新引擎能力包($(date +%F))"
+            git push origin master
+            echo "✔ 已推送: https://gitee.com/${GITEE_SLUG}/tree/master/desktop-engine"
+          fi
+      - name: 未配置 GITEE_TOKEN(跳过)
+        if: env.GITEE_TOKEN == ''
+        run: echo "::warning::未配置 GITEE_TOKEN Secret —— 本次只产出 artifact 并回填常量, 未推送 Gitee。仓库 Settings→Secrets and variables→Actions 添加 GITEE_TOKEN(Gitee 私人令牌, projects 权限)后下次运行自动生效"
