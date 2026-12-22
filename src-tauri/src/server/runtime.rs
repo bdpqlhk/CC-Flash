@@ -422,10 +422,9 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         announce_burst();
         send_discovery_probe();
         scan_if_silent(false);
-        #[cfg(all(
-            feature = "share-device-id",
-            not(any(target_os = "android", target_os = "ios"))
-        ))]
+        // 尾表达式不得门控(2026-12-22 android-check 实锤 E0308): share-device-id 关闭
+        // 的构建(安卓精简)若剔除 Ok(port), async 块退化为 (), block_on 期望 Result 失配。
+        // 服务器启动本身不依赖设备身份, 所有构建都返回 Ok(port)。
         Ok(port)
     })
 }

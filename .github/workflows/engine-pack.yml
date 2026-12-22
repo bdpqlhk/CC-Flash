@@ -75,7 +75,20 @@ jobs:
         run: command -v zstd >/dev/null 2>&1 || brew install zstd
       - name: zstd CLI(Windows)
         if: runner.os == 'Windows'
-        run: choco install zstd -y --no-progress
+        shell: bash
+        run: |
+          set -euo pipefail
+          # choco 源无 zstd 包(2026-12-22 实锤) → 直取 facebook/zstd 官方 release 的
+          # win64 预编译包, 解压后把目录挂进 PATH
+          dir="$RUNNER_TEMP/zstd-cli"
+          mkdir -p "$dir"
+          curl -sL --retry 3 -o "$dir/zstd.zip" \
+            "https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-v1.5.6-win64.zip"
+          unzip -o -q "$dir/zstd.zip" -d "$dir"
+          exe=$(find "$dir" -name "zstd.exe" | head -1)
+          [ -n "$exe" ] || { echo "✘ 解压后未找到 zstd.exe"; exit 1; }
+          echo "$(dirname "$exe")" >> "$GITHUB_PATH"
+          "$exe" --version
       - name: clippy（本平台 cfg 门禁, 零警告）
         run: cargo clippy -p ccflash-engine --lib --bins --target ${{ matrix.target }} -- -D warnings
       - name: 构建引擎(release)

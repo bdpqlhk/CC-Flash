@@ -58,8 +58,10 @@ fn prepare_phone_assets() {
     // 的 feature 门控在运行期返回明确错误兜底。
     let harmony_enabled = env::var_os("CARGO_FEATURE_MIRROR_HARMONY").is_some();
     let airplay_enabled = env::var_os("CARGO_FEATURE_MIRROR_AIRPLAY").is_some();
-    #[cfg(not(feature = "phone-mirror"))]
-    let _ = (harmony_enabled, airplay_enabled);
+    // 非 macOS(或 phone-mirror 关闭)时鸿蒙/AirPlay 选择块整体缺席, 三个变量只作
+    // 占位防 unused —— 覆盖 linux/windows host 与 mac+精简组合(2026-12-22 CI 实锤)
+    #[cfg(not(all(feature = "phone-mirror", target_os = "macos")))]
+    let _ = (harmony_enabled, airplay_enabled, &target_arch);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
     #[cfg(feature = "phone-mirror")]
@@ -125,7 +127,8 @@ fn compress_file(source: &std::path::Path, destination: &std::path::Path) {
     );
 }
 
-#[cfg(feature = "phone-mirror")]
+// 唯一调用点在 macOS 鸿蒙段内(2026-12-22 CI 实锤: linux+phone-mirror 组合死代码)
+#[cfg(all(feature = "phone-mirror", target_os = "macos"))]
 fn compress_gzip_file(source: &std::path::Path, destination: &std::path::Path) {
     use flate2::read::GzDecoder;
     use std::fs::File;

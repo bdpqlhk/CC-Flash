@@ -537,11 +537,13 @@ pub fn phone_mirror_session_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = main_window_only(&window) {
         return error;
     }
-    #[cfg(feature = "phone-mirror")]
+    // 与同目录 scan_cmd 同参: manager 只在 desktop 编入, 安卓精简走 unavailable 兜底
+    // (2026-12-22 android-check 实锤 E0433: 原 cfg(feature) 漏 desktop 维度)
+    #[cfg(all(feature = "phone-mirror", desktop))]
     {
         serde_json::to_value(crate::phone_mirror::manager::session_summaries())
             .unwrap_or_else(|_| Value::Array(Default::default()))
     }
-    #[cfg(not(feature = "phone-mirror"))]
+    #[cfg(not(all(feature = "phone-mirror", desktop)))]
     Value::Array(Default::default())
 }

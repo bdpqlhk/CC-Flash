@@ -19,7 +19,9 @@ pub(crate) mod commands;
 pub(crate) mod device_commands;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod device_identity;
-#[cfg(feature = "share-desktop")]
+// 命令面必须在任何构建下注册(mod.rs 头部约定): 本模块命令 share_open_controller_cmd
+// 函数体自带 #[cfg(desktop)] 分支与 desktop-only 兜底, 模块实现段也全部 desktop 门控,
+// 安卓精简构建可直接编译 —— 不再按 feature 剔除(2026-12-22 android-check 实锤 E0433)。
 pub(crate) mod controller_window;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod local_connect;
