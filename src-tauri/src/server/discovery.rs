@@ -377,6 +377,15 @@ pub(crate) fn restore_cached_devices() {
     let now = now_f64();
     let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
     for (ip, e) in m.iter() {
+        // 本机自身地址不恢复(2026-12-22 用户实锤: 注册表混入本机多接口/回环地址
+        // 与同机测试实例的历史 IP, 启动即恢复出一串同名"CC Flash 电脑"占位)。
+        // 注册表键可能带 IPv6 zone("fe80::1%lo0"), 先剥掉再判定。
+        let bare_ip = ip.split('%').next().unwrap_or(ip);
+        if let Ok(addr) = bare_ip.parse::<std::net::IpAddr>() {
+            if is_local_source(addr) {
+                continue;
+            }
+        }
         let id = format!("cache-{}", ip);
         let id2 = id.clone();
         peers.entry(id).or_insert_with(move || {
@@ -1332,6 +1341,13 @@ pub(crate) fn ingest_peer_packet_ex(
     let Some(ann) = parse_announce(v, src) else {
         return IngestResult::default();
     };
+    // 同机实例过滤(2026-12-22 用户实锤: 本机 smoke/selftest 测试实例各有独立
+    // discovery_id, 自过滤挡不住; 它们在全部网卡接口上发宣告, 被正式实例当成
+    // "新设备"登记进昵称注册表 → 启动恢复出一串同名"CC Flash 电脑"占位)。
+    // 来源 IP 是本机任一地址/回环 = 同一台机器, 整体忽略。
+    if is_local_source(src.ip()) {
+        return IngestResult::default();
+    }
     let mut map = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
     // 真实宣告优先于"上次设备"占位: 先移除同 IP 的 cache-<ip> 占位, 否则下方
     // 同 IP 异 id 的防驱逐规则会把它当成仿冒者, 重启后设备永远停在"离线占位"

@@ -42,6 +42,20 @@ fi
 [ -z "$VERSION" ] && { echo "用法: $0 <版本号 X.Y.Z 或 X.Y.Z.W> [提交信息]"; exit 1; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "✘ 版本号需为 X.Y.Z 或 X.Y.Z.W 格式: $VERSION"; exit 1; }
 command -v gh >/dev/null 2>&1 || { echo "✘ 缺少 gh CLI (https://cli.github.com)"; exit 1; }
+# D 角标出门守卫(2026-12-22 实锤: debug 打包流程执行了图标覆盖但还原未跑, D 图标
+# 经 git add -A 入库随 v1.3.3.1 发布出门) —— icons/ 内任一文件与 debug-icons D 版
+# 哈希一致即判定"处于 debug 覆盖态", 拒绝发版。
+if [ -d src-tauri/debug-icons ]; then
+  for f in src-tauri/debug-icons/*; do
+    name=$(basename "$f")
+    [ -f "src-tauri/icons/$name" ] || continue
+    if cmp -s "$f" "src-tauri/icons/$name"; then
+      echo "✘ src-tauri/icons/$name 与 debug-icons D 角标版相同 —— 图标处于 debug 覆盖态，拒绝发版" >&2
+      echo "  还原: git checkout <最近发布tag> -- src-tauri/icons/ 或手跑 debug 流程第③步" >&2
+      exit 1
+    fi
+  done
+fi
 # 远端已有同名 tag 时默认拒绝: 重发会覆盖已公开 Release 的资产指向,
 # 造成"Release 资产 ≠ tag 代码"。确认安全后用 FORCE_REPUBLISH=1 显式放行。
 remote_tag=$(git ls-remote --tags origin "refs/tags/v$TAG_VERSION" 2>/dev/null || true)

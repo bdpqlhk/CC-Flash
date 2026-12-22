@@ -918,7 +918,9 @@ fn udp_ingest_prefers_ipv4_over_link_local_v6() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    let v6: std::net::SocketAddr = "[fe80::1]:5000".parse().unwrap();
+    // 不用 fe80::1: 它是每台 macOS lo0 的真实地址, 会被同机过滤(discovery 同机
+    // 实例过滤, 2026-12-22)丢弃 —— 用合成 link-local 保持"IPv6 link-local 迁移"语义
+    let v6: std::net::SocketAddr = "[fe80::db8:1]:5000".parse().unwrap();
     let v4: std::net::SocketAddr = "192.168.60.21:5000".parse().unwrap();
     let mut p = udp_packet("dual-stack-device", 1688, "Phone");
     p["tok"] = serde_json::json!("abc123");
