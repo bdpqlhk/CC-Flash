@@ -321,8 +321,6 @@ jobs:
   # ---- Android: arm64-v8a 单包(必须用发布证书 Secrets 走 release 签名; 缺失则 job 失败) ----
   android:
     needs: [prepare, test, desktop]
-    # 安卓目标适配中(2026-12-21 用户决策): 本 job 暂停, share 栈安卓适配完成后恢复
-    if: false
     runs-on: ubuntu-latest  # runner 自带 Android SDK
     permissions:
       contents: write
