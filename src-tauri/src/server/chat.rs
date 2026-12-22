@@ -581,9 +581,9 @@ pub(crate) fn pref_dir_raw() -> Option<PathBuf> {
     // debug 构建(本地验证包)必须与正式包使用不同数据目录: 否则两者共用
     // discovery-id, 同时运行会让对端把同一 id 看到两个端口, 发送预检
     // (discoveredPeer 按 id 精确单条匹配)直接判"目标已更改", 且地址簿/收藏互相污染。
-    // 只在 mac/win 路径使用; android/ios 走上方 platform_default_dir 提前返回
-    // (2026-12-22 android-check 实锤: 安卓构建 unused variable)
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    // 三大桌面平台的目录段都用它; android/ios 走上方 platform_default_dir 提前返回
+    // (2026-12-22 CI 两轮实锤: 门控窄了 linux E0425, 宽了安卓 unused —— 精确口径)
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let dir_name = if cfg!(debug_assertions) {
         "com.ccflash.app.debug"
     } else {
