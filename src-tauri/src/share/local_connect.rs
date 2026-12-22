@@ -109,6 +109,26 @@ pub(crate) fn handle_connect_request(body: Value) -> Result<Value, (u16, Value)>
                 "pending": pending
             }));
         }
+        // 连接码直控一律不落人工审批(2026-12-22 用户规则 + 双实例复现实锤):
+        // 码授权请求的自动批准失败必须把真实原因透传给发起端 —— 原实现吞错后
+        // 一律回 pending, 发起端误显示"目标设备未开启连接码直接控制", 而真因
+        // 可能是引擎能力包未就绪等完全可自愈/可指引的问题。
+        if verified.code_authorized {
+            let code = auto
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("connect-code-approval-failed");
+            let status = match code {
+                "connect-pending-full" => 429,
+                "connect-runtime-stopped" => 503,
+                _ => 409,
+            };
+            let mut value = auto;
+            if value.get("ok").is_none() {
+                value["ok"] = Value::Bool(false);
+            }
+            return Err((status, value));
+        }
     }
     Ok(json!({
         "ok": true,

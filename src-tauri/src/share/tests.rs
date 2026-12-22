@@ -748,3 +748,72 @@ fn local_emergency_stop_ends_global_session_without_worker_ack() {
     assert_eq!(ended.state, ShareState::Ended);
     assert_eq!(ended.ended_reason.as_deref(), Some("host-ended"));
 }
+
+/// 双实例连接码直控复现(#[ignore], 手动跑; 2026-12-22 用户实锤"目标设备未开启
+/// 连接码直接控制"的吞错现场抓取):
+///   CCFLASH_REPRO_TARGET=http://<LAN_IP>:<目标端口> CCFLASH_REPRO_CODE=<目标连接码> \
+///   cargo test -p wlan-flash-transfer-tauri --lib connect_code_repro_manual -- --ignored --nocapture
+/// viewer 侧用临时合成身份(不触碰真实信任库); 目标端失败原因看其审计文件。
+#[tokio::test]
+#[ignore]
+async fn connect_code_repro_manual() {
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let target = std::env::var("CCFLASH_REPRO_TARGET").expect("env CCFLASH_REPRO_TARGET");
+    let code = std::env::var("CCFLASH_REPRO_CODE").expect("env CCFLASH_REPRO_CODE");
+    let client = reqwest::Client::new();
+
+    // viewer 合成身份: 临时目录 + 内存外文件密钥仓
+    let dir = std::env::temp_dir().join(format!("ccflash-repro-viewer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = Arc::new(super::device_identity::load_or_create(
+        &dir.join("viewer-identity.json"),
+        &super::device_identity::FileSecretStore {
+            path: dir.join("viewer-secret.bin"),
+        },
+    )
+    .expect("viewer identity"));
+    println!(
+        "viewer: id={} control_code(身份字段)={} access_code(授权码)={}",
+        identity.device_id(),
+        identity.control_code(),
+        identity.access_code()
+    );
+
+    // ① resolve: 目标按授权码认领
+    let r = client
+        .post(format!("{target}/api/share/v6/devices/resolve"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_string(&json!({ "controlCode": code })).unwrap())
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let text = r.text().await.unwrap_or_default();
+    let resolve_v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    println!("resolve [{status}] → {resolve_v}");
+    let host_id_str = resolve_v.pointer("/device/deviceId").and_then(serde_json::Value::as_str);
+    let Some(host_device_id) = host_id_str.map(|value| value.to_string()) else {
+        panic!("resolve 未返回 deviceId —— 目标不认这个码: {resolve_v}");
+    };
+
+    // ② connect/request: 码授权 + 自动批准(此处失败即 viewer 侧"未开启连接码直接控制")
+    let request = super::active_connect::create_code_request(&identity, &host_device_id, &code)
+        .expect("create_code_request");
+    let payload = serde_json::to_value(&request).unwrap();
+    let r = client
+        .post(format!("{target}/api/share/v6/connect/request"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_string(&payload).unwrap())
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let text = r.text().await.unwrap_or_default();
+    let connect_v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    println!("connect [{status}] → {connect_v}");
+    let state = connect_v.get("state").and_then(serde_json::Value::as_str);
+    println!("===> state={state:?}  (approved=链路通; pending=自动批准失败被吞)");
+    let _ = std::fs::remove_dir_all(&dir);
+}

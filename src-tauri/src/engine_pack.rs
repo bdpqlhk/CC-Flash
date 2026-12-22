@@ -28,6 +28,21 @@ pub(crate) fn set_data_dir(dir: PathBuf) {
 }
 
 fn resolved_data_dir() -> Result<&'static Path, String> {
+    if let Some(p) = DATA_DIR.get() {
+        return Ok(p.as_path());
+    }
+    // HTTP 触达路径(v6 连接码直控的自动批准 → 会话创建 → 引擎拉起)可能早于任何
+    // tauri 命令注入(2026-12-22 双实例复现实锤: 目标端 fresh 启动后首个连接码请求
+    // 即死在 DATA_DIR 未初始化, viewer 被吞成"未开启连接码直接控制")。
+    // 回退 = ui_pref_dir(): 与发布版 app_data_dir 同目录(cfg! debug 分叉仅影响
+    // debug 构建的调试目录, 发布版两者一致), 推导一次后缓存, 语义与注入等价。
+    static FALLBACK: OnceLock<PathBuf> = OnceLock::new();
+    let dir = FALLBACK.get_or_init(|| {
+        crate::server::chat::ui_pref_dir().unwrap_or_else(|| {
+            std::env::temp_dir().join("ccflash-engine-fallback")
+        })
+    });
+    let _ = DATA_DIR.set(dir.clone());
     DATA_DIR
         .get()
         .map(|p| p.as_path())

@@ -92,7 +92,7 @@ impl DeviceIdentity {
     }
 }
 
-trait SecretStore: Send + Sync {
+pub(crate) trait SecretStore: Send + Sync {
     fn load(&self) -> Result<Option<Vec<u8>>, DeviceIdentityError>;
     fn store(&self, secret: &[u8]) -> Result<(), DeviceIdentityError>;
 }
@@ -134,8 +134,8 @@ impl SecretStore for KeyringSecretStore {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-struct FileSecretStore {
-    path: PathBuf,
+pub(crate) struct FileSecretStore {
+    pub(crate) path: PathBuf,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -254,7 +254,7 @@ pub(crate) fn load_shared_identity() -> Result<Arc<DeviceIdentity>, DeviceIdenti
     Ok(identity)
 }
 
-fn load_or_create(
+pub(crate) fn load_or_create(
     path: &Path,
     secret_store: &dyn SecretStore,
 ) -> Result<DeviceIdentity, DeviceIdentityError> {
