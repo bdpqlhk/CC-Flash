@@ -23,7 +23,9 @@ on:
 # 旧 run 可能仍拿着旧提交; 若让它先跑完, 会先公开旧资产并让新 run 在 prepare 失败。
 concurrency:
   group: release-${{ github.ref_name }}
-  cancel-in-progress: true
+  # 发布构建耗时 25-30 分钟且不可中断(2026-12-21 实锤: cancel-in-progress 把
+  # 进行中的 macos 构建连坐取消, Release 缺资产); 同组新触发排队等待而非取消
+  cancel-in-progress: false
 
 # GITHUB_TOKEN 默认只读: 顶层只读, 需要写 Release 的 job 单独声明 contents:write
 permissions:
