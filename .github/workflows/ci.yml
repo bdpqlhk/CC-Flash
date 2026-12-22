@@ -129,9 +129,9 @@ jobs:
 
   # Android 门禁(f2217aa 暂移后于 2026-12-22 恢复, 兑现"适配完成后恢复"):
   # gen/android 的 Rust 侧类型/cfg/target 错误此前只能等发版日 release.yml 才暴露。
-  # 特性集与 release.yml android job 完全同参(--no-default-features 排除桌面共享栈,
-  # 精简特性集方案 f9ebf4d)——check 不做链接, 无需完整构建; Gradle/Kotlin 侧仍由
-  # 发版构建覆盖(release.yml android job, 已开 gradle 缓存)。
+  # 特性集与 release.yml android job 完全同参(默认特性集: tauri android CLI 不支持
+  # --no-default-features, 2026-12-22 发版实锤; cfg 收敛修复后默认集可直编安卓)——
+  # check 不做链接, 无需完整构建; Gradle/Kotlin 侧仍由发版构建覆盖。
   android-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -173,7 +173,7 @@ jobs:
           echo "AR_aarch64_linux_android=$TOOLCHAIN/llvm-ar" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLCHAIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
       - name: Rust Android 编译检查(精简特性集, 与发版 android job 同参)
-        run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib --no-default-features --features phone-mirror,embed-scrcpy-server
+        run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib --features embed-scrcpy-server
 
   # 依赖审计(2026-12-04): 依赖有 CVE 时 CI 立即失败(#20)
   audit:

@@ -417,7 +417,9 @@ jobs:
           # 断言不一致（2026-11-30 v1.3.0.3/v1.3.0.4 实测）。
           # 安卓移动壳构建: 排除桌面共享栈(default 的 share-desktop/share-v6 在安卓目标
           # 级联缺位), 只带投屏与传输所需(2026-12-21 用户决策)
-          npx tauri android build --apk --split-per-abi --target aarch64 --no-default-features --features phone-mirror,embed-scrcpy-server
+          # 2026-12-22 实锤: tauri android build 子命令不接受 --no-default-features(usage 无此参),
+          # 默认特性集在 cfg 收敛修复(9072885)后已可直编安卓; embed-scrcpy-server 保持显式。
+          npx tauri android build --apk --split-per-abi --target aarch64 --features embed-scrcpy-server
 
       # 只构建 arm64-v8a 一个 flavor; 文件名仍映射为标准 ABI 名, 方便用户确认机型
       - name: 重命名产物(arm64-v8a)
