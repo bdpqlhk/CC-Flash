@@ -344,7 +344,7 @@ const adaptiveBadge = computed(() => {
   if (adaptive.switching) return { tone: "switching", label: "切换中" };
   if (adaptive.state === "degraded") return { tone: "degraded", label: "已降档" };
   if (adaptive.state === "recovering") return { tone: "recovering", label: "回升中" };
-  if (adaptive.state === "unsupported") return { tone: "unsupported", label: "固定画质" };
+  if (adaptive.state === "unsupported") return null;   // 固定画质设备不展示徽章(用户实锤)
   return { tone: "steady", label: "自适应 · 稳定" };
 });
 const ADAPTIVE_STEP_LABELS = {
@@ -2484,6 +2484,7 @@ onUnmounted(() => {
                    @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp"
                    @pointercancel="pointerCancel" @lostpointercapture="pointerLost"
                    @pointerenter="videoCursorEnter" @pointerleave="videoCursorLeave"
+                   @mousedown="videoCursorEnter"
                    @contextmenu.prevent @dragstart.prevent @wheel="wheel"></video>
             <span v-for="r in ripples" :key="r.id" class="pm-ripple"
                   :style="{ left: r.x + 'px', top: r.y + 'px' }" aria-hidden="true"></span>
