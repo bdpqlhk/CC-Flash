@@ -376,6 +376,22 @@ pub(crate) fn restore_cached_devices() {
     }
     let now = now_f64();
     let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
+    // 同名同平台去重(2026-12-23 二次实锤: 注册表按 IP 累积, 同一台设备的
+    // 历史 IP(DHCP/链路本地轮换/多接口)与同机测试实例会留下 N 条同名条目,
+    // 恢复占位逐 IP 展开即"启动冒出一串同名设备") —— 按 (昵称,平台,端口)
+    // 只保留 seen_at 最新的一条; 真实设备自定义昵称后自然区分。
+    let mut dedup_keep: std::collections::HashMap<(String, String, u16), (f64, String)> =
+        std::collections::HashMap::new();
+    for (ip, e) in m.iter() {
+        let key = (e.nickname.clone(), e.platform.clone(), e.port);
+        let seen = e.seen_at;
+        match dedup_keep.get(&key) {
+            Some((best_at, best_ip)) if *best_at >= seen => {}
+            _ => {
+                dedup_keep.insert(key, (seen, ip.clone()));
+            }
+        }
+    }
     for (ip, e) in m.iter() {
         // 本机自身地址不恢复(2026-12-22 用户实锤: 注册表混入本机多接口/回环地址
         // 与同机测试实例的历史 IP, 启动即恢复出一串同名"CC Flash 电脑"占位)。
@@ -385,6 +401,12 @@ pub(crate) fn restore_cached_devices() {
             if is_local_source(addr) {
                 continue;
             }
+        }
+        let key = (e.nickname.clone(), e.platform.clone(), e.port);
+        match dedup_keep.get(&key) {
+            // 只恢复去重后的代表条目(其余同名同端口的陈旧 IP 跳过)
+            Some((_, best_ip)) if best_ip == ip => {}
+            _ => continue,
         }
         let id = format!("cache-{}", ip);
         let id2 = id.clone();
