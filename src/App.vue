@@ -4189,6 +4189,7 @@ let logTimer = null;
 let filesTimer = null;
 let statusTimer = null;
 let unlistenDl = null;   // 壳内下载完成事件的反注册
+let unlistenComponent = null;   // 组件下载进度的反注册
 let appToastUnlisten = null;   // 主窗 app-toast 事件反注册(壳内 HMR/重挂载防叠加)
 let setupDisposed = false;   // 卸载后落地的 .then(unlisten) 立即反注册, 防热重载监听累积
 /* 在 onMounted 内注册的清理函数: onUnmounted 只能在 setup 同步阶段注册,
@@ -4336,6 +4337,21 @@ onMounted(() => {
       const p = e.payload || {};
       p.success ? showToast("已下载到 " + (p.path || "下载目录")) : showToast("下载失败", "error");
     }).then((un) => { if (setupDisposed) un(); else unlistenDl = un; });
+    // 组件下载进度(引擎/adb/hdc/投屏组件 首用静默下载的可见性, 2026-12-23 A 档):
+    // 开始与完成各提示一次, 过程不刷屏; 完成即离线可用
+    let lastComponentPct = -1;
+    listen("component://progress", (e) => {
+      const p = e.payload || {};
+      if (!p.label || !p.total) return;
+      const pct = Math.min(100, Math.round((p.received / p.total) * 100));
+      if (pct >= 100) {
+        showToast(p.label + " 已就绪（一次性下载，之后离线可用）");
+        lastComponentPct = -1;
+      } else if (pct > lastComponentPct && pct - lastComponentPct >= 25) {
+        lastComponentPct = pct;
+        showToast("正在下载 " + p.label + "… " + pct + "%（一次性，之后离线可用）");
+      }
+    }).then((un) => { if (setupDisposed) un(); else unlistenComponent = un; });
   }
   // WS 半开连接看门狗: 超时收不到任何消息(含服务端心跳) → 强制关闭,
   // onclose 恢复轮询兜底并退避重连 —— 桌面端状态轮询走 invoke 永远成功, 无此看门狗会永久卡死
@@ -4547,6 +4563,7 @@ onUnmounted(() => {
   window.removeEventListener("scroll", closeContextMenu, true);
   window.removeEventListener("resize", closeContextMenu);
   if (unlistenDl) unlistenDl();
+  if (unlistenComponent) unlistenComponent();
   // pet 域监听/定时器清理已随 app/usePetWindow.js 的 onUnmounted 接管
   clearInterval(wsWatchdogTimer);
   document.body.style.overflow = "";

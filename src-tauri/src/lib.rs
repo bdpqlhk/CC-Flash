@@ -646,6 +646,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init());
+
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_notification::init())
@@ -713,6 +714,18 @@ pub fn run() {
     ));
     builder
         .setup(|app: &mut tauri::App| {
+        // 组件下载全局进度汇点注入(2026-12-23 可见性 A 档): 引擎/adb/hdc/投屏组件
+        // 四条下载面经 component_store 单点上报, 桥接为前端可见的下载提示事件
+        let progress_handle = app.handle().clone();
+        crate::phone_mirror::component_store::set_component_progress_sink(
+            std::sync::Arc::new(move |label: &str, received: u64, total: u64| {
+                use tauri::Emitter;
+                let _ = progress_handle.emit(
+                    "component://progress",
+                    serde_json::json!({ "label": label, "received": received, "total": total }),
+                );
+            }),
+        );
             // 移动端托盘/窗口能力被门控, app 不被直接使用;
             // 显式标注参数类型, 避免移动端编译时推断失败(E0282)
             #[cfg(not(desktop))]

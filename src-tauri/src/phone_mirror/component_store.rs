@@ -295,6 +295,22 @@ pub(crate) fn component_base_url(data_dir: &Path) -> Result<String, String> {
 /// 下载单个组件：系统 curl（macOS/Windows 10+ 自带，零包体增量）——
 /// -f 非 200 即失败、--retry 网络抖动重试、-C - 断点续传。
 /// 进度：轮询临时文件大小。sha256 校验通过后原子 rename。
+/// 组件下载全局进度汇点(2026-12-23 可见性 A 档): 引擎/adb/hdc/投屏组件四条
+/// 下载面全部经 download_component 单点, 在此注入一次即全量可见。
+/// label=人类可读用途, received/total=字节; 完成 = received>=total>0。
+pub(crate) type ComponentProgressSink = std::sync::Arc<dyn Fn(&str, u64, u64) + Send + Sync>;
+static PROGRESS_SINK: std::sync::OnceLock<ComponentProgressSink> = std::sync::OnceLock::new();
+
+pub(crate) fn set_component_progress_sink(sink: ComponentProgressSink) {
+    let _ = PROGRESS_SINK.set(sink);
+}
+
+pub(crate) fn notify_component_progress(label: &str, received: u64, total: u64) {
+    if let Some(sink) = PROGRESS_SINK.get() {
+        sink(label, received, total);
+    }
+}
+
 pub(crate) fn download_component(
     data_dir: &Path,
     spec: &ComponentSpec,
@@ -336,7 +352,11 @@ pub(crate) fn download_component(
             return Err("下载已取消".into());
         }
         if let Ok(meta) = std::fs::metadata(&temp) {
-            progress(meta.len().min(spec.size));
+            let received = meta.len().min(spec.size);
+            progress(received);
+            // 全局可见性汇点(2026-12-23 A 档): 引擎/adb/hdc 等无独立进度通道的
+            // 下载面经此上报, 前端桥接为用户可见提示
+            notify_component_progress(spec.label, received, spec.size);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -370,6 +390,7 @@ pub(crate) fn download_component(
         let _ = std::fs::remove_file(&temp);
         return Err("组件校验失败（sha256 不匹配），已删除残留下载".into());
     }
+    notify_component_progress(spec.label, spec.size, spec.size);
     std::fs::rename(&temp, component_path(data_dir, spec))
         .map_err(|error| format!("发布组件失败: {error}"))?;
     Ok(())

@@ -754,7 +754,20 @@ mod adb_component_tests {
         let dir = std::env::temp_dir().join(format!("ccflash-adb-comp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
+        // 进度汇点可见性断言(A 档): 下载开始与完成都应触发全局汇点
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticks_clone = std::sync::Arc::clone(&ticks);
+        crate::phone_mirror::component_store::set_component_progress_sink(
+            std::sync::Arc::new(move |_label, received, total| {
+                ticks_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(received <= total, "进度不得超过总量");
+                if received >= total {
+                    println!("组件下载完成通知已触发");
+                }
+            }),
+        );
         let path = AdbRuntime::ensure_adb_component(&dir).expect("ensure adb 组件");
+        assert!(ticks.load(std::sync::atomic::Ordering::Relaxed) >= 2, "进度汇点应至少触发(轮询+完成)");
         assert!(path.is_file(), "adb 应落盘: {path:?}");
         let out = std::process::Command::new(&path)
             .arg("version")
