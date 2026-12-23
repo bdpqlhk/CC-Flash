@@ -158,6 +158,17 @@ pub async fn share_trusted_devices_cmd(
             match TrustedDeviceStore::load_default() {
                 Ok(store) => {
                     let mut value = store.list_json(include_revoked.unwrap_or(false));
+                    // 本机自身不展示在"我连过的设备"列表(2026-12-23 用户实锤:
+                    // 双实例测试期间本机身份写入信任库 → 列表出现自己)
+                    if let Ok(identity) = super::device_identity::load_shared_identity() {
+                        let own_id = identity.device_id();
+                        if let Some(arr) = value.get_mut("devices").and_then(serde_json::Value::as_array_mut) {
+                            arr.retain(|device| {
+                                device.get("deviceId").and_then(serde_json::Value::as_str) != Some(own_id)
+                            });
+                            value["trustedDevices"] = serde_json::Value::from(arr.len());
+                        }
+                    }
                     if let Some(object) = value.as_object_mut() {
                         object.insert("ok".into(), Value::Bool(true));
                     }
