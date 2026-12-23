@@ -1085,10 +1085,6 @@ onUnmounted(() => {
                 </div>
                 <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
               </div>
-              <div class="ap-connect-stage" :class="{ visible: busy === 'code-connect' }" role="status" aria-live="polite">
-                <span>{{ connectStage }}</span>
-                <button class="ap-link" type="button" @click="cancelConnect">取消等待</button>
-              </div>
 
               <div class="ap-quality">
                 <span class="ap-quality-title">画质</span>
@@ -1105,9 +1101,12 @@ onUnmounted(() => {
                 </div>
                 <p class="ap-quality-desc" aria-live="polite">{{ qualityDesc }}</p>
               </div>
-              <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
-                {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
-              </button>
+              <div class="ap-code-actions">
+                <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
+                  {{ busy === "code-connect" ? "连接中…" : "连接" }}
+                </button>
+                <button v-if="busy === 'code-connect'" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">取消</button>
+              </div>
 
             </aside>
 
@@ -1230,12 +1229,11 @@ onUnmounted(() => {
                 </div>
                 <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
               </div>
-              <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
-                {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
-              </button>
-              <div class="ap-connect-stage" :class="{ visible: busy === 'code-connect' }" role="status" aria-live="polite">
-                <span>{{ connectStage }}</span>
-                <button class="ap-link" type="button" @click="cancelConnect">取消等待</button>
+              <div class="ap-code-actions">
+                <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
+                  {{ busy === "code-connect" ? "连接中…" : "连接" }}
+                </button>
+                <button v-if="busy === 'code-connect'" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">取消</button>
               </div>
               <div class="ap-network-note">连接码控制会校验设备签名并自动接通；连接成功后设备保存在列表中，之后一键控制。</div>
             </section>
@@ -1575,7 +1573,10 @@ onUnmounted(() => {
   caret-color: transparent; font-size: 16px;
 }
 .ap-code-hint { margin: 8px 0 0; color: var(--rw-muted); font-size: 11.5px; line-height: 1.5; }
-.ap-code-connect { width: 100%; min-height: 42px; margin-top: 12px; font-size: 13px; }
+.ap-code-actions { display: flex; gap: 8px; margin-top: 12px; }
+.ap-code-connect { flex: 1 1 0; min-height: 42px; font-size: 13px; }
+.ap-code-cancel { min-height: 42px; padding: 7px 16px; border-radius: 10px; border: 1.5px solid var(--rw-line-strong); background: var(--bg2); color: var(--rw-text); font-size: 13px; font-weight: 600; cursor: pointer; }
+.ap-code-cancel:hover { border-color: var(--rw-blue); color: var(--rw-blue); }
 /* 连接状态文案区: 常驻占位 + visibility 切换(不抖高度), 消除连续点击整页抖动 */
 .ap-connect-stage { min-height: 28px; margin-top: 8px; display: flex; align-items: center; gap: 10px; visibility: hidden; }
 .ap-connect-stage.visible { visibility: visible; }
