@@ -1033,6 +1033,7 @@ fn find_hdc() -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&paths).map(|path| path.join(exe("hdc"))));
     }
+    #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(PathBuf::from(&home).join("tools_2/hmos/hdc"));
         candidates.push(PathBuf::from(&home).join("Library/Huawei/Sdk/openharmony/toolchains/hdc"));
@@ -1046,6 +1047,17 @@ fn find_hdc() -> Option<PathBuf> {
                 }
             }
         }
+    }
+    // Windows: DevEco Studio 默认 SDK 路径 + OpenHarmony SDK 全局安装目录
+    #[cfg(target_os = "windows")]
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let home = PathBuf::from(home);
+        candidates.push(home.join("AppData/Local/OpenHarmony/Sdk/toolchains/hdc.exe"));
+        candidates.push(home.join("AppData/Local/Huawei/Sdk/openharmony/toolchains/hdc.exe"));
+        candidates.push(PathBuf::from("C:/Program Files/Huawei/DevEco Studio/sdk/openharmony/toolchains/hdc.exe"));
+    }
+    if let Some(sdk) = std::env::var_os("OHOS_SDK_HOME") {
+        candidates.push(PathBuf::from(sdk).join("toolchains").join(exe("hdc")));
     }
     candidates
         .into_iter()
@@ -1070,6 +1082,23 @@ fn find_java() -> Option<PathBuf> {
     }
     if let Some(paths) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&paths).map(|path| path.join(exe("java"))));
+    }
+    // Windows 候选: Oracle/Zulu/Adoptium 常见安装路径
+    #[cfg(target_os = "windows")]
+    for base in [
+        "C:\\Program Files\\Java",
+        "C:\\Program Files\\Eclipse Adoptium",
+        "C:\\Program Files\\Microsoft",
+        "C:\\Program Files\\Zulu",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(base) {
+            for entry in entries.flatten().take(32) {
+                let candidate = entry.path().join("bin").join(exe("java"));
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
     }
     if let Some(home) = std::env::var_os("HOME") {
         let objects = PathBuf::from(home)

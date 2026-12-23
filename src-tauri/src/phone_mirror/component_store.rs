@@ -205,11 +205,22 @@ pub(crate) fn adb_tool_spec() -> ComponentSpec {
     }
 }
 
+/// Windows hdc.exe(Phase 2 待供料: 指纹 pending 防呆, Windows 环境提取后回填)。
+pub(crate) const HDC_WINDOWS: ComponentSpec = ComponentSpec {
+    platform: "harmony",
+    file: "hdc-windows-x64.exe",
+    size: 0,
+    sha256: "pending",
+    label: "鸿蒙 HDC 工具(Windows)",
+};
+
 /// 当前宿主的 HDC 组件(鸿蒙投屏仅 macOS; arm64 已产包, 其余 pending)。
 pub(crate) fn hdc_tool_spec() -> ComponentSpec {
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     { HDC_MACOS_ARM64 }
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    { HDC_WINDOWS }
+    #[cfg(not(any(all(target_arch = "aarch64", target_os = "macos"), all(target_arch = "x86_64", target_os = "windows"))))]
     {
         ComponentSpec {
             platform: "harmony",
