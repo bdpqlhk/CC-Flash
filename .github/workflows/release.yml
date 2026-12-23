@@ -165,14 +165,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS 保持分架构双包: _aarch64.dmg(Apple Silicon) / _x64.dmg(Intel),
-          # 单包体积约为 universal 的一半。Windows 只发 NSIS exe(不再发 msi)。
+          # macOS 双架构合并单 runner 顺序构建(2026-12-23: 独立矩阵腿连续多次遭
+          # macos arm64 runner 容量约束饿死/取消——GitHub 官方注解 capacity
+          # constraints; 合并后被饿死的队列位物理消失, 代价 = mac 构建串行)。
+          # 分架构双包不变: _aarch64.dmg(Apple Silicon) / _x64.dmg(Intel)。
+          # Windows 只发 NSIS exe(不再发 msi)。
           - os: macos-latest
-            target: aarch64-apple-darwin
-            arch: aarch64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            arch: x64
+            targets: "aarch64-apple-darwin:aarch64 x86_64-apple-darwin:x64"
           - os: windows-latest
             # mirror-* 仅 macOS 门控生效(airplay/harmony 模块 cfg(target_os = "macos"));
             # Windows 带上是为了与全功能组合保持一致占位, 非 Windows 实际不会编译进包
@@ -193,14 +192,13 @@ jobs:
         with:
           toolchain: "1.99.1"   # 钉版: 浮动 stable 会在发版日因上游变化全线红(B3-14)
 
-      - name: 安装 macOS 目标三元组(macOS)
+      - name: 安装 macOS 目标三元组(macOS, 双架构)
         if: runner.os == 'macOS'
-        run: rustup target add ${{ matrix.target }}
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # 两腿 macos 目标不同(target 目录不同), 缓存键必须带上 arch 避免互相覆盖
-          key: ${{ matrix.os }}-${{ matrix.arch }}
+          key: ${{ matrix.os }}
 
       - name: 安装前端依赖
         run: npm ci
@@ -213,12 +211,15 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
-          target=${{ matrix.target }}
-          bundle="target/$target/release/bundle"
-          DMG="$bundle/dmg/CC-Flash_${CCFLASH_BUILD_VERSION}_${{ matrix.arch }}.dmg"
-          bash scripts/ci-build-dmg.sh "$target" "$bundle/macos/CC-Flash.app" "$DMG"
-          echo "DESKTOP_ARTIFACT=$DMG" >> "$GITHUB_ENV"
-          if [[ -n "$APPLE_CERTIFICATE" ]]; then echo "VERIFY_DMG_APP_SIGNATURE=1" >> "$GITHUB_ENV"; fi
+          list="$RUNNER_TEMP/dmg-list.txt"; : > "$list"
+          for entry in ${{ matrix.targets }}; do
+            target="${entry%%:*}"; arch="${entry#*:}"
+            bundle="target/$target/release/bundle"
+            DMG="$bundle/dmg/CC-Flash_${CCFLASH_BUILD_VERSION}_${arch}.dmg"
+            bash scripts/ci-build-dmg.sh "$target" "$bundle/macos/CC-Flash.app" "$DMG"
+            echo "$DMG" >> "$list"
+          done
+          if [[ -n "${APPLE_CERTIFICATE:-}" ]]; then echo "VERIFY_DMG_APP_SIGNATURE=1" >> "$GITHUB_ENV"; fi
 
       - name: 公证并校验最终 DMG
         if: runner.os == 'macOS'
@@ -228,26 +229,28 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          DMG="$DESKTOP_ARTIFACT"
           # 2026-12-21 用户决策: 公证/签名失败一律降级为告警继续发布(对齐 1.2.7 的可选签名形态),
-          # 不再阻断 Release; 无凭据时发布未签名/未公证 DMG。
-          if [[ -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
-            if ! xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" --wait --output-format json |
-              python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["status"] == "Accepted" else "DMG notarization not accepted")'
-            then
-              echo "::warning::公证未通过，本次发布未公证 DMG"
-            else
-              xcrun stapler staple "$DMG" || echo "::warning::装订失败，跳过"
-              xcrun stapler validate "$DMG" || echo "::warning::装订校验未通过，跳过"
+          # 不再阻断 Release; 无凭据时发布未签名/未公证 DMG。双架构逐个公证(合并单 runner)。
+          while IFS= read -r DMG; do
+            [ -n "$DMG" ] || continue
+            if [[ -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+              if ! xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" --wait --output-format json |
+                python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["status"] == "Accepted" else "DMG notarization not accepted")'
+              then
+                echo "::warning::公证未通过，本次发布未公证 DMG"
+              else
+                xcrun stapler staple "$DMG" || echo "::warning::装订失败，跳过"
+                xcrun stapler validate "$DMG" || echo "::warning::装订校验未通过，跳过"
+              fi
+            elif [[ "${VERIFY_DMG_APP_SIGNATURE:-0}" == 1 ]]; then
+              echo "::warning::缺少完整公证凭据，本次只签名、不公证"
             fi
-          elif [[ "${VERIFY_DMG_APP_SIGNATURE:-0}" == 1 ]]; then
-            echo "::warning::缺少完整公证凭据，本次只签名、不公证"
-          fi
-          if [[ "${VERIFY_DMG_APP_SIGNATURE:-0}" == 1 ]]; then
-            codesign --verify --strict "$DMG" || echo "::warning::签名校验未通过，继续发布"
-          fi
-          bash scripts/verify-dmg.sh "$DMG" || echo "::warning::DMG 结构校验未通过，继续发布"
+            if [[ "${VERIFY_DMG_APP_SIGNATURE:-0}" == 1 ]]; then
+              codesign --verify --strict "$DMG" || echo "::warning::签名校验未通过，继续发布"
+            fi
+            bash scripts/verify-dmg.sh "$DMG" || echo "::warning::DMG 结构校验未通过，继续发布"
+          done < "$RUNNER_TEMP/dmg-list.txt"
 
       - name: 准备 Windows 安装程序版本
         if: runner.os == 'Windows'
