@@ -58,7 +58,7 @@ fn ensure_adb_component(data_dir: &Path) -> Result<PathBuf, String> {
     component_store::download_component(data_dir, &spec, &|_| {}, &|| false)?;
     let dir = component_store::component_dir(data_dir, spec.platform);
     let target = if cfg!(target_os = "windows") {
-        let status = std::process::Command::new("tar")
+        let status = std::process::Command::new(if cfg!(target_os = "windows") { "C:\\Windows\\System32\\tar.exe" } else { "tar" })
             .arg("-xf")
             .arg(component_store::component_path(data_dir, &spec))
             .current_dir(&dir)

@@ -2207,8 +2207,10 @@ onMounted(async () => {
   let listenerError = "";
   if (isTauri) {
     try {
-      unlistenStatus = await listen("phone-mirror://status", (event) => statusFromEvent(event.payload))
-        .then((un) => { if (disposed) un(); else unlistenStatus = un; });
+      {
+        const un = await listen("phone-mirror://status", (event) => statusFromEvent(event.payload));
+        if (disposed) { un(); } else { unlistenStatus = un; }
+      }
     } catch (reason) {
       listenerError = reason?.message || String(reason);
     }
@@ -2231,10 +2233,18 @@ onUnmounted(() => {
   window.removeEventListener("keydown", handleKeydown);
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
   document.removeEventListener("fullscreenchange", handleFullscreenChange);
+  document.removeEventListener("pointerlockchange", handlePointerLockChange);
   unlistenFsResize?.();
   unlistenStatus?.();
   stopAndroidQr();
-  closePeer();   // 同步断开 RTCPeerConnection/轨道(遍3中2): 不等后端 stop 返回
+  closePeer();
+  // P1(2026-12-23 前端审计): 遍历 sessionPool 逐个停——卸载时只停当前会话
+  // 会把 park 进池的其他设备变成孤儿会话(后端持续推流占带宽)
+  for (const entry of sessionPool.values()) {
+    if (entry.sessionId) {
+      invoke("phone_mirror_stop_cmd", { serial: entry.session.serial }).catch(() => {});
+    }
+  }
   void stopMirror(false);
 });
 </script>
