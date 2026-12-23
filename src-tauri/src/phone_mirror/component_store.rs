@@ -148,6 +148,79 @@ pub(crate) const AIRPLAY_RECEIVER: ComponentSpec = ComponentSpec {
     label: "iPhone 无线投屏组件",
 };
 
+// ---- Android ADB / 鸿蒙 HDC 工具组件(2026-12-23 中改: 全新设备开箱即用) ----
+// platform-tools 官方包裁剪: mac 为 universal 拆分的单文件, windows 为
+// adb.exe + AdbWinApi/AdbWinUsbApi 三件套 zip(系统 tar 解压); hdc 鸿蒙仅
+// macOS 门控(arm64 已产包)。指纹由组件仓库文件实测回填, 本地一次成型。
+pub(crate) const ANDROID_ADB_MAC_AARCH64: ComponentSpec = ComponentSpec {
+    platform: "android-tools",
+    file: "adb-macos-aarch64",
+    size: 9_548_480,
+    sha256: "91da49e7dd9abe9c015cde03d61d5572891d7aaf3214460c59a1bd7bc6059d03",
+    label: "Android ADB 工具",
+};
+pub(crate) const ANDROID_ADB_MAC_X64: ComponentSpec = ComponentSpec {
+    platform: "android-tools",
+    file: "adb-macos-x86_64",
+    size: 10_146_976,
+    sha256: "c0f9cc2754e0669463a4e1830b84a8807d70b0b2a6ffc9225771ccecc9c52ad1",
+    label: "Android ADB 工具",
+};
+pub(crate) const ANDROID_ADB_WINDOWS: ComponentSpec = ComponentSpec {
+    platform: "android-tools",
+    file: "adb-windows.zip",
+    size: 4_203_337,
+    sha256: "a2c4538fac22b5a52a3cc9d89678efe2ef1bee8bae37865b36806f223c4b8bdf",
+    label: "Android ADB 工具(含 AdbWin 运行库)",
+};
+pub(crate) const HDC_MACOS_ARM64: ComponentSpec = ComponentSpec {
+    platform: "harmony",
+    file: "hdc-macos-arm64",
+    size: 4_701_856,
+    sha256: "567911714bbd0392e3de2c8b1b08f6be870ac223cfe80798bb45afb4d8f08087",
+    label: "鸿蒙 HDC 工具",
+};
+
+/// 当前宿主的 ADB 组件(不支持的平台 sha256=pending, 下载前即拒绝)。
+pub(crate) fn adb_tool_spec() -> ComponentSpec {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    { ANDROID_ADB_MAC_AARCH64 }
+    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+    { ANDROID_ADB_MAC_X64 }
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    { ANDROID_ADB_WINDOWS }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(target_arch = "x86_64", target_os = "macos"),
+        all(target_arch = "x86_64", target_os = "windows")
+    )))]
+    {
+        ComponentSpec {
+            platform: "android-tools",
+            file: "adb-unknown",
+            size: 0,
+            sha256: "pending",
+            label: "Android ADB 工具",
+        }
+    }
+}
+
+/// 当前宿主的 HDC 组件(鸿蒙投屏仅 macOS; arm64 已产包, 其余 pending)。
+pub(crate) fn hdc_tool_spec() -> ComponentSpec {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    { HDC_MACOS_ARM64 }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    {
+        ComponentSpec {
+            platform: "harmony",
+            file: "hdc-macos-arm64",
+            size: 0,
+            sha256: "pending",
+            label: "鸿蒙 HDC 工具",
+        }
+    }
+}
+
 /// 安卓投屏组件全集。
 pub(crate) fn android_specs() -> Vec<ComponentSpec> {
     vec![ANDROID_SCRCPY_SERVER]
@@ -328,6 +401,30 @@ pub(crate) fn read_component(path: &Path) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod repo_url_tests {
     use super::*;
+
+    /// 工具组件(adb/hdc)指纹合法性: size>0 且 sha256 为 64 位十六进制,
+    /// 不允许 pending 出现在已产包平台上(2026-12-23 中改: 全新设备开箱即用)。
+    #[test]
+    fn tool_specs_have_valid_fingerprints() {
+        for spec in [
+            ANDROID_ADB_MAC_AARCH64,
+            ANDROID_ADB_MAC_X64,
+            ANDROID_ADB_WINDOWS,
+            HDC_MACOS_ARM64,
+        ] {
+            assert!(spec.size > 0, "{} size=0", spec.file);
+            assert_eq!(spec.sha256.len(), 64, "{} sha256 长度", spec.file);
+            assert!(
+                spec.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{} sha256 非小写十六进制", spec.file
+            );
+        }
+        // 宿主选择器: mac(任一架构)拿 ADB 与 HDC; 不支持平台 sha256=pending
+        let adb = adb_tool_spec();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_ne!(adb.sha256, "pending", "当前宿主应有 ADB 组件");
+        let _ = adb;
+    }
 
     /// 优先级链: 无 env 无配置文件 → 内置默认(公开 Gitee 仓库, 开箱即用)。
     #[test]

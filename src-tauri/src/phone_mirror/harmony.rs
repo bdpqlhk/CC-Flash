@@ -181,9 +181,12 @@ impl HarmonyProvider {
             None => parse_hdc_port(None)?,
         };
         Ok(Self {
-            hdc: find_hdc().ok_or_else(|| {
-                "未找到鸿蒙 HDC。请安装 DevEco Studio 或配置 HDC 路径".to_string()
-            })?,
+            hdc: match find_hdc() {
+                Some(path) => path,
+                // 系统无 hdc → 组件仓库按需下载(2026-12-23 中改): 鸿蒙仅 macOS
+                // 门控, mac arm64 组件已产包; 其余平台明确报错不静默。
+                None => ensure_hdc_component(data_dir)?,
+            },
             hdc_port,
             java: find_java()
                 .ok_or_else(|| "未找到 Java 运行环境，请安装 Java 8 或更高版本".to_string())?,
@@ -1017,6 +1020,27 @@ fn file_sha256(path: &Path) -> Result<String, String> {
         write!(&mut hex, "{byte:02x}").expect("write to String cannot fail");
     }
     Ok(hex)
+}
+
+
+/// 系统无 hdc 时从组件仓库拉取(阻塞; 调用方在 blocking 语境)。mac arm64 已产包;
+/// 其余平台 pending → 带安装指引的明确报错。
+fn ensure_hdc_component(data_dir: &Path) -> Result<PathBuf, String> {
+    let spec = super::component_store::hdc_tool_spec();
+    if spec.sha256 == "pending" {
+        return Err(
+            "当前平台的鸿蒙 HDC 组件待发布。请安装 DevEco Studio 或配置 HDC 路径后重试".into(),
+        );
+    }
+    super::component_store::download_component(data_dir, &spec, &|_| {}, &|| false)?;
+    let path = super::component_store::component_dir(data_dir, spec.platform).join(spec.file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("设置 HDC 执行权限失败: {error}"))?;
+    }
+    Ok(path)
 }
 
 fn find_hdc() -> Option<PathBuf> {
