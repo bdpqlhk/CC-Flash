@@ -369,6 +369,28 @@ pub(crate) fn schedule_device_nickname_save() {
 /// 重启时恢复上次在线设备(标记为离线): 用户打开 App 立即看到"上次有哪些设备",
 /// 对端重新宣告后自动上线 —— 而不是从空白列表重新积累(离线占位按
 /// DEVICE_TTL_SECS=60s 保留)。
+/// 恢复占位的同名去重(纯函数): 按 (昵称,平台) 分组取 seen_at 最新的代表 IP。
+/// 返回 (ip → 组键) 映射, 只有代表条目入表; 键不含端口 —— 重启换端口正是
+/// 最常见的同名重复来源。纯函数便于单测(2026-12-23 深挖)。
+fn dedup_restore_entries(
+    m: &std::collections::HashMap<String, NickEntry>,
+) -> std::collections::HashMap<(String, String), String> {
+    let mut best: std::collections::HashMap<(String, String), (f64, String)> =
+        std::collections::HashMap::new();
+    for (ip, e) in m.iter() {
+        let key = (e.nickname.clone(), e.platform.clone());
+        match best.get(&key) {
+            Some((best_at, _)) if *best_at >= e.seen_at => {}
+            _ => {
+                best.insert(key, (e.seen_at, ip.clone()));
+            }
+        }
+    }
+    best.into_iter()
+        .map(|(key, (_, ip))| (key, ip))
+        .collect()
+}
+
 pub(crate) fn restore_cached_devices() {
     let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
     if m.is_empty() {
@@ -377,21 +399,12 @@ pub(crate) fn restore_cached_devices() {
     let now = now_f64();
     let mut peers = multicast_peers().lock().unwrap_or_else(|e| e.into_inner());
     // 同名同平台去重(2026-12-23 二次实锤: 注册表按 IP 累积, 同一台设备的
-    // 历史 IP(DHCP/链路本地轮换/多接口)与同机测试实例会留下 N 条同名条目,
-    // 恢复占位逐 IP 展开即"启动冒出一串同名设备") —— 按 (昵称,平台,端口)
-    // 只保留 seen_at 最新的一条; 真实设备自定义昵称后自然区分。
-    let mut dedup_keep: std::collections::HashMap<(String, String, u16), (f64, String)> =
-        std::collections::HashMap::new();
-    for (ip, e) in m.iter() {
-        let key = (e.nickname.clone(), e.platform.clone(), e.port);
-        let seen = e.seen_at;
-        match dedup_keep.get(&key) {
-            Some((best_at, best_ip)) if *best_at >= seen => {}
-            _ => {
-                dedup_keep.insert(key, (seen, ip.clone()));
-            }
-        }
-    }
+    // 历史 IP(DHCP/链路本地轮换/多接口/重启换端口)与同机测试实例会留下 N 条
+    // 同名条目, 恢复占位逐 IP 展开即"启动冒出一串同名设备") —— 按 (昵称,平台)
+    // 只保留 seen_at 最新的一条(键不含端口: 重启换端口正是最常见的重复来源;
+    // 恢复占位只是"上次设备"提示, 被去重隐藏的设备一旦真实宣告仍以实时条目
+    // 出现, 不丢设备)。纯函数提出以便单测。
+    let dedup = dedup_restore_entries(&m);
     for (ip, e) in m.iter() {
         // 本机自身地址不恢复(2026-12-22 用户实锤: 注册表混入本机多接口/回环地址
         // 与同机测试实例的历史 IP, 启动即恢复出一串同名"CC Flash 电脑"占位)。
@@ -402,10 +415,10 @@ pub(crate) fn restore_cached_devices() {
                 continue;
             }
         }
-        let key = (e.nickname.clone(), e.platform.clone(), e.port);
-        match dedup_keep.get(&key) {
-            // 只恢复去重后的代表条目(其余同名同端口的陈旧 IP 跳过)
-            Some((_, best_ip)) if best_ip == ip => {}
+        let key = (e.nickname.clone(), e.platform.clone());
+        match dedup.get(&key) {
+            // 只恢复去重后的代表条目(其余同名陈旧 IP 跳过)
+            Some(best_ip) if best_ip == ip => {}
             _ => continue,
         }
         let id = format!("cache-{}", ip);
@@ -4130,6 +4143,64 @@ mod nickname_cache_tests {
         assert!(
             json.starts_with("[\"新设备\",\"android\",1688,123.5"),
             "{json}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod restore_dedup_tests {
+    use super::*;
+
+    #[test]
+    fn restore_dedup_keeps_latest_per_name_and_platform() {
+        let mut m = std::collections::HashMap::new();
+        let mk = |ip: &str, port: u16, seen: f64| NickEntry {
+            nickname: "CC Flash 电脑".into(),
+            platform: "macos".into(),
+            port,
+            seen_at: seen,
+        };
+        // 同一台设备的三个历史 IP(链路本地轮换/换端口)
+        m.insert("169.254.1.2".into(), mk("169.254.1.2", 17740, 100.0));
+        m.insert("169.254.3.4".into(), mk("169.254.3.4", 17740, 300.0));
+        m.insert("10.0.0.9".into(), mk("10.0.0.9", 1688, 200.0));
+        // 平台不同不合并
+        m.insert(
+            "10.0.0.10".into(),
+            NickEntry {
+                nickname: "CC Flash 电脑".into(),
+                platform: "ios".into(),
+                port: 1688,
+                seen_at: 250.0,
+            },
+        );
+        // 昵称不同不合并
+        m.insert("10.0.0.11".into(), NickEntry {
+            nickname: "hank".into(),
+            platform: "macos".into(),
+            port: 1688,
+            seen_at: 150.0,
+        });
+        let dedup = dedup_restore_entries(&m);
+        assert_eq!(dedup.len(), 3, "同名同平台折叠为最新一条");
+        assert_eq!(
+            dedup
+                .get(&("CC Flash 电脑".to_string(), "macos".to_string()))
+                .map(String::as_str),
+            Some("169.254.3.4"),
+            "取 seen_at 最新代表"
+        );
+        assert_eq!(
+            dedup
+                .get(&("CC Flash 电脑".to_string(), "ios".to_string()))
+                .map(String::as_str),
+            Some("10.0.0.10")
+        );
+        assert_eq!(
+            dedup
+                .get(&("hank".to_string(), "macos".to_string()))
+                .map(String::as_str),
+            Some("10.0.0.11")
         );
     }
 }
