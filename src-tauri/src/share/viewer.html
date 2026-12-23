@@ -312,7 +312,7 @@
           <button id="phoneMirrorToggle" type="button">启动手机画面</button>
         </div>
         <div id="phoneMirrorStage" class="phone-stage" tabindex="0">
-          <video id="phoneVideo" autoplay playsinline></video>
+          <video id="phoneVideo" autoplay playsinline muted style="max-width:100%;max-height:75vh;touch-action:none"></video>
           <div id="phoneStageHint" class="phone-hint">启动后此处显示手机画面；点按/拖动/滚轮直接操控手机。</div>
         </div>
       </section>
@@ -561,10 +561,14 @@
       }
 
       function closeSocket() {
+        stopPhoneMirror(false);
+        $("phoneMirrorToggle").disabled = false;
         clearInterval(pingTimer);
         pingTimer = 0;
         if (socket) {
           socket.onclose = null;
+          socket.onmessage = null;
+          socket.onopen = null;
           socket.close(1000, "viewer-closed");
           socket = null;
         }
@@ -795,6 +799,9 @@
       }
 
       function render(next) {
+        const phoneAllowed = next.state === "input-active" && !!next.capabilities?.input;
+        $("phoneMirrorPanel").hidden = !phoneAllowed;
+        if (!phoneAllowed || next.epoch !== snapshot?.epoch) stopPhoneMirror(false);
         snapshot = next;
         sessionId = next.sessionId;
         if (next.uiTheme || next.uiMode) applyAppearance(next.uiTheme, next.uiMode);
@@ -910,11 +917,16 @@
             acceptWebRtcOffer(message);
           } else if (message.type === "phone-mirror-offer") {
             acceptPhoneMirrorOffer(message);
+          } else if (message.type === "phone-mirror-stopped") {
+            $("phoneMirrorToggle").disabled = false;
           } else if (message.type === "phone-mirror-answer-accepted") {
+            if (!phoneActive || !phonePeer) return;
+            phoneReady = true;
             setPhoneState("WebRTC 协商完成，等待画面…");
-          } else if (message.type === "error" && String(message.code || "").startsWith("phone-mirror-")) {
-            setPhoneState(message.message || "手机投屏请求失败", true);
+          } else if (message.type === "error" && String(message.code || "").startsWith("phone-")) {
             stopPhoneMirror(false);
+            $("phoneMirrorToggle").disabled = false;
+            setPhoneState(message.message || "手机投屏请求失败", true);
           } else if (message.type === "webrtc-answer-accepted") {
             $("mediaState").textContent = "正在验证媒体";
           } else if (message.type === "ping") {
@@ -924,6 +936,10 @@
             resumeDeadline = Date.now() + 120000;
             startResumeClock();
           } else if (message.type === "error") {
+            if (message.code === "rate-limited") {
+              stopPhoneMirror(false);
+              $("phoneMirrorToggle").disabled = false;
+            }
             const text = message.message || "会话请求失败";
             setNotice(snapshot ? "sessionNotice" : "landingNotice", text, true);
             if (["resume-invalid", "session-ended", "viewer-expired"].includes(message.code)) {
@@ -1138,7 +1154,6 @@
       } else {
         $("ticketHint").textContent = "点击开始控制后才会消费本次票据。";
       }
-    })();
       // ── 手机投屏（phone-mirror）面板 ─────────────────────────────
       // 通道：WS 文字帧（phone-mirror-start/answer/input/stop）
       // 交互：绝对坐标触摸 + 滚轮 + 键盘（宿主按平台注入：安卓 scrcpy / 鸿蒙 hosscrcpy）
@@ -1146,6 +1161,7 @@
       const phoneStage = $("phoneMirrorStage");
       let phonePeer = null;
       let phoneActive = false;
+      let phoneReady = false;
       const phoneKeyCodes = {
         Backspace: 67, Delete: 112, Enter: 66, Escape: 4, Tab: 61,
         ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
@@ -1163,10 +1179,9 @@
       }
 
       function sendPhoneInput(event) {
-        if (!socket || socket.readyState !== WebSocket.OPEN || !phoneActive) return false;
+        if (!phoneReady || !isInputActive() || !phoneVideo.videoWidth) return false;
         try {
-          socket.send(JSON.stringify({ type: "phone-mirror-input", event }));
-          return true;
+          return send({ type: "phone-mirror-input", event });
         } catch (_) { return false; }
       }
 
@@ -1207,10 +1222,17 @@
       }
 
       function stopPhoneMirror(notifyHost = true) {
+        if (!notifyHost && (!socket || socket.readyState !== WebSocket.OPEN)) {
+          $("phoneMirrorToggle").disabled = false;
+        }
         if (!phoneActive && !phonePeer) return;
         phoneActive = false;
+        phoneReady = false;
+        phonePending = null;
+        if (phoneRaf) cancelAnimationFrame(phoneRaf);
+        phoneRaf = 0;
         if (notifyHost && socket && socket.readyState === WebSocket.OPEN) {
-          try { socket.send(JSON.stringify({ type: "phone-mirror-stop" })); } catch (_) {}
+          try { $("phoneMirrorToggle").disabled = send({ type: "phone-mirror-stop" }); } catch (_) {}
         }
         if (phonePeer) {
           try { phonePeer.close(); } catch (_) {}
@@ -1223,33 +1245,39 @@
       }
 
       async function acceptPhoneMirrorOffer(message) {
+        if (!phoneActive || phonePeer) return;
+        let peer = null;
         try {
           setPhoneState("建立 WebRTC…");
-          phonePeer = new RTCPeerConnection({
+          peer = phonePeer = new RTCPeerConnection({
             iceServers: Array.isArray(message.ice) ? message.ice : [],
           });
           phonePeer.addTransceiver("video", { direction: "recvonly" });
           phonePeer.ontrack = (event) => {
+            if (phonePeer !== peer) return;
             phoneVideo.srcObject = event.streams[0] || new MediaStream([event.track]);
             phoneStage.classList.add("streaming");
             setPhoneState("手机画面已连接（点按/拖动/滚轮直接操控）");
             phoneVideo.play().catch(() => {});
           };
           phonePeer.onconnectionstatechange = () => {
-            if (phonePeer && ["failed", "disconnected", "closed"].includes(phonePeer.connectionState)) {
+            if (phonePeer === peer && ["failed", "disconnected", "closed"].includes(peer.connectionState)) {
+              stopPhoneMirror();
               setPhoneState("手机画面连接中断", true);
             }
           };
-          await phonePeer.setRemoteDescription({ type: "offer", sdp: message.sdp });
-          const answer = await phonePeer.createAnswer();
-          await phonePeer.setLocalDescription(answer);
-          if (!send({ type: "phone-mirror-answer", sdp: (phonePeer.localDescription || {}).sdp || "" })) {
+          await peer.setRemoteDescription({ type: "offer", sdp: message.sdp });
+          await peer.setLocalDescription(await peer.createAnswer());
+          await waitForIceGathering(peer);
+          if (phonePeer !== peer) return;
+          if (!send({ type: "phone-mirror-answer", sdp: peer.localDescription.sdp })) {
             throw new Error("控制连接不可用");
           }
           setPhoneState("已应答，等待媒体…");
         } catch (error) {
+          if (phonePeer !== peer) return;
+          stopPhoneMirror();
           setPhoneState(error?.message || "手机画面建立失败", true);
-          stopPhoneMirror(false);
         }
       }
 
@@ -1331,6 +1359,7 @@
         if (phoneActive) stopPhoneMirror(true);
         else startPhoneMirror();
       });
+    })();
 
   </script>
 </body>

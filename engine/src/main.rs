@@ -5,6 +5,22 @@
 //! (屏幕采集 → H.264 编码 → WebRTC 推流 + 输入注入)。
 
 fn main() {
+    let mut args = std::env::args_os();
+    let executable = args.next().unwrap_or_default();
+    let mut args = args.peekable();
+    let explicit = args.peek().is_some_and(|arg| arg == "--harmony-bridge");
+    if explicit || ccflash_engine::protocol::is_harmony_bridge(executable.as_ref()) {
+        if explicit {
+            args.next();
+        }
+        let quality = args.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0);
+        let directory = args.next().unwrap_or_default();
+        if let Err(error) = ccflash_engine::harmony_bridge::run(quality, &directory.to_string_lossy()) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // 手机投屏视频引擎: stdio 控制行 + 127.0.0.1 TCP 帧通道(主进程 mirror 桥消费)
     if std::env::args_os().any(|arg| arg == "--video-host") {
         if let Err(error) = ccflash_engine::video_host::run_video_host() {
@@ -33,6 +49,6 @@ fn main() {
         }
         return;
     }
-    eprintln!("ccflash-engine: 未知启动参数(支持 --share-host / --video-host / --list-sources)");
+    eprintln!("ccflash-engine: 未知启动参数(支持 --share-host / --video-host / --harmony-bridge / --list-sources)");
     std::process::exit(2);
 }

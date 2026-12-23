@@ -1424,6 +1424,10 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
                 name: requester.name.clone(),
                 platform: requester.platform.clone(),
             };
+            // 码授权 = 最高凭据: 已撤销设备允许通过码重新信任(2026-12-23 用户规则
+            // "一律都不要审批了") —— 先清撤销标记再写入, 否则 add_or_update 会
+            // 因 revoked_at_ms 拦截("不能静默重新加入")导致用户重连死循环。
+            store.clear_revocation_if_revoked(&peer.device_id);
             if let Err(error) =
                 store.add_or_update(peer, TrustLevel::Control, super::model::unix_ms())
             {

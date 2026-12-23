@@ -234,6 +234,19 @@ impl TrustedDeviceStore {
         Ok(&self.file.devices[index])
     }
 
+    /// 码授权重连时清除撤销标记(2026-12-23: 用户规则"一律不审批"——
+    /// 正确连接码即充分授权, 已撤销设备可通过码重新获得信任)。
+    pub(crate) fn clear_revocation_if_revoked(&mut self, device_id: &str) {
+        if let Some(device) = self
+            .file
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+        {
+            device.revoked_at_ms = None;
+        }
+    }
+
     pub(crate) fn revoke(
         &mut self,
         device_id: &str,

@@ -638,20 +638,19 @@ impl ShareSupervisor {
     /// 自动 start-input 进入 InputActive（viewer.html），只认 ControlGranted 会让
     /// 手机远控链路时序性不可用（遍1 深检 P1）。
     /// 与桌面输入（lease/worker）不同——手机注入走 phone_mirror 自己的通道。
-    pub(crate) fn phone_control_allowed(&self, session_id: &str, viewer_id: &str) -> bool {
+    pub(crate) fn phone_control_epoch(&self, session_id: &str, viewer_id: &str, seq: u64) -> Option<u64> {
         let inner = self.lock();
-        let Ok(session) = Self::session_ref(&inner, session_id) else {
-            return false;
-        };
-        if session.state != ShareState::ControlGranted
-            && session.state != ShareState::InputActive
+        let session = Self::session_ref(&inner, session_id).ok()?;
+        let viewer = session.viewer.as_ref()?;
+        let lease = session.lease.as_ref()?;
+        if !matches!(session.state, ShareState::ControlGranted | ShareState::InputActive)
+            || viewer.id != viewer_id || viewer.connection_seq != seq
+            || lease.controller_id != viewer_id || lease.epoch != session.epoch
+            || lease.expires_at <= Instant::now()
         {
-            return false;
+            return None;
         }
-        session
-            .lease
-            .as_ref()
-            .is_some_and(|lease| lease.controller_id == viewer_id)
+        Some(lease.epoch)
     }
 
     pub(crate) fn start_input(

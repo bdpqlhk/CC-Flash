@@ -13,6 +13,16 @@ pub(crate) mod model;
 pub(crate) mod video_protocol;
 pub(crate) mod worker_protocol;
 
+pub fn is_harmony_bridge(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    name == "harmony-bridge"
+        || name.strip_prefix("harmony-bridge-").is_some_and(|hash| {
+            hash.len() == 12 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 /// trust 判定 hook: 控制权限的信任判定只存在于主进程(share::trust 依赖设备身份栈,
 /// 引擎进程与无身份构建不含)。主 crate 启动时经 set() 注入真实判定;
 /// 未注入时一律拒绝(allowed=false) —— 快照逻辑(model.rs)经本 hook 取值。

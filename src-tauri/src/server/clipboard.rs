@@ -21,23 +21,11 @@ pub(crate) struct SharedClip {
     from: String,
 }
 
-pub(crate) fn shared_clip_file() -> Option<PathBuf> {
-    // 单测共享进程/真实用户目录: 测试不落盘
-    if cfg!(test) {
-        return None;
-    }
-    ui_pref_dir().map(|d| d.join("shared-clipboard.json"))
-}
+static CLIP_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn shared_clip() -> &'static Mutex<SharedClip> {
     static CLIP: OnceLock<Mutex<SharedClip>> = OnceLock::new();
-    CLIP.get_or_init(|| {
-        let saved = shared_clip_file()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<SharedClip>(&s).ok())
-            .unwrap_or_default();
-        Mutex::new(saved)
-    })
+    CLIP.get_or_init(|| Mutex::new(load_persistent(&CLIP_FILE, "shared-clipboard.json")))
 }
 
 /// 剪贴板落盘串行化(与聊天历史同思路): 锁内只序列化, 慢 IO 走阻塞线程;
@@ -55,7 +43,7 @@ pub(crate) fn clip_save_seq() -> u64 {
 }
 
 pub(crate) fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
-    let (Some(path), Some(json)) = (shared_clip_file(), json) else {
+    let (Some(path), Some(json)) = (CLIP_FILE.get(), json) else {
         return;
     };
     let task = move || {
@@ -66,7 +54,7 @@ pub(crate) fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if write_secret_atomic(&path, &json).is_ok() {
+        if write_secret_atomic(path, &json).is_ok() {
             CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
         } else {
             // 不推进序号: 下一次更高序号的快照仍会重试, 同时必须让用户看到失败。
@@ -83,24 +71,28 @@ pub(crate) fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
 /// 退出/停服前同步落盘: 300ms 合并窗口内的最后一次写入不能因为进程结束而丢。
 /// 调用方(停服/退出事件)不持有任何状态锁, 这里逐个快照后直接原子写。
 pub fn flush_persistents() {
-    if let Some(path) = chat_history_file() {
+    if let Some(path) = CHAT_HISTORY.get() {
         let snapshot = {
             let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
             chat_history_json(&q.iter().cloned().collect::<Vec<_>>())
                 .map(|json| (chat_save_seq(), json))
         };
         if let Some((seq, json)) = snapshot {
-            persist_chat_snapshot(&path, seq, &json);
+            persist_chat_snapshot(path, seq, &json);
         }
     }
-    if let Some(path) = chat_next_id_file() {
+    if let Some(path) = CHAT_ID_FILE.get() {
+        // 等待 chat_log 初始化完成，避免在加载高水位和发布 NEXT_CHAT_ID 之间写入 0。
+        let _ = chat_log();
         // 与 schedule_chat_next_id_save 的调度写共用 chat_save_lock:
         // 停服/退出的直写不能被 fsync 拖延中的调度线程用旧值覆盖
         let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
         let id = NEXT_CHAT_ID.load(Ordering::SeqCst);
-        let _ = write_secret_atomic(&path, id.to_string().as_bytes());
+        if write_secret_atomic(path, id.to_string().as_bytes()).is_err() {
+            push_log_err("聊天 id 高水位落盘失败".into());
+        }
     }
-    if let Some(path) = file_events_file() {
+    if let Some(path) = FILE_HISTORY.get() {
         // 快照与取序号必须在同一临界区: 分离时在途调度任务(200ms 合并窗口)可用
         // 更新的序号把本快照标记为已保存, 停服瞬间最后一条文件事件不落盘(终审 P3,
         // 与 chat 分支/调度侧同款修复对齐)
@@ -114,12 +106,16 @@ pub fn flush_persistents() {
             // 与 schedule_file_events_save 共用 file_save_lock + 序号推进:
             // 停服/退出的直写不能被在途调度任务用旧快照覆盖(200ms 合并窗口内)
             let _g = file_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-            if write_secret_atomic(&path, &json).is_ok() {
-                FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
+            if seq > FILE_SAVED_SEQ.load(Ordering::SeqCst) {
+                if write_secret_atomic(path, &json).is_ok() {
+                    FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
+                } else {
+                    push_log_err("文件历史落盘失败".into());
+                }
             }
         }
     }
-    if let Some(path) = shared_clip_file() {
+    if let Some(path) = CLIP_FILE.get() {
         // 快照与取号同临界区(fetch_add 专属序号): 用 load 会拿到在途调度任务的
         // 更大序号把本快照标成"已保存", 且直写旧快照会回滚新内容(终审第 6 遍 P3,
         // 第 4 遍只改了 file-events 分支, 本分支漏改 —— 与 chat/file-events 对齐)
@@ -132,8 +128,12 @@ pub fn flush_persistents() {
         if let Some((seq, json)) = snapshot {
             // 与 schedule_clip_save 共用 clip_save_lock + 序号推进
             let _g = clip_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-            if write_secret_atomic(&path, &json).is_ok() {
-                CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
+            if seq > CLIP_SAVED_SEQ.load(Ordering::SeqCst) {
+                if write_secret_atomic(path, &json).is_ok() {
+                    CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
+                } else {
+                    push_log_err("共享剪贴板落盘失败".into());
+                }
             }
         }
     }

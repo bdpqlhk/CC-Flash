@@ -590,6 +590,8 @@ fn pause_releases_control_and_resume_never_restores_it() {
 fn viewer_disconnect_releases_control_before_resume() {
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    let phone = |seq| supervisor.phone_control_epoch(&session_id, &auth.viewer_id, seq);
+    assert_eq!(phone(auth.connection_seq), None);
     let waiting = auth.snapshot;
     let view_only = supervisor
         .approve(
@@ -613,7 +615,15 @@ fn viewer_disconnect_releases_control_before_resume() {
         .start_input(&session_id, &auth.viewer_id, granted.epoch)
         .expect("input");
 
-    assert!(supervisor.viewer_disconnected(&session_id, &auth.viewer_id, auth.connection_seq));
+    assert_eq!(phone(auth.connection_seq), Some(granted.epoch));
+    assert_eq!(supervisor.phone_control_epoch(&session_id, "other", auth.connection_seq), None);
+    let current = supervisor.authenticate(&session_id, &resume).expect("reconnect");
+    assert_eq!(phone(auth.connection_seq), None);
+    assert_eq!(phone(current.connection_seq), Some(current.snapshot.epoch));
+    assert!(!supervisor.viewer_disconnected(&session_id, &auth.viewer_id, auth.connection_seq));
+    assert_eq!(phone(current.connection_seq), Some(current.snapshot.epoch));
+    assert!(supervisor.viewer_disconnected(&session_id, &auth.viewer_id, current.connection_seq));
+    assert_eq!(phone(current.connection_seq), None);
     let resumed = supervisor
         .authenticate(&session_id, &resume)
         .expect("resume");

@@ -747,6 +747,7 @@ pub async fn pet_upload_paths_cmd(
         return serde_json::json!({ "ok": false, "error": "没有可上传的文件" });
     }
     let share = share_dir();
+    let scope = file_scope(&share).await;
     let uploader: String = uploader
         .chars()
         .filter(|c| *c != '\0')
@@ -889,18 +890,7 @@ pub async fn pet_upload_paths_cmd(
                 continue 'files;
             }
         };
-        {
-            let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-            evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
-            up.insert(
-                final_name.clone(),
-                UpMeta {
-                    val: uploader.clone(),
-                    seq: next_meta_seq(),
-                },
-            );
-        }
-        record_file_event(final_name.clone(), size, uploader.clone(), None);
+        record_file_event(&scope, final_name.clone(), size, uploader.clone(), None);
         // 批量中第 N 个失败时, 前面已成功的文件也要让主窗/手机端立即看到;
         // 带 action=uploaded 与 HTTP 上传一致, 前端据此点亮"新文件"绿点(审查 X2-12)
         let _ = event_bus().send("{\"type\":\"files:changed\",\"action\":\"uploaded\"}".into());

@@ -1,8 +1,37 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// 等 Vite 写完 HTML、分块及 public 文件再取实际字节；不依赖入口文件名。
+const shellWorker = {
+  name: "ccflash-shell",
+  apply: "build",
+  writeBundle({ dir }, bundle) {
+    const read = (file) => readFileSync(join(dir, file));
+    const files = Object.keys(bundle).filter((p) => p.startsWith("assets/"));
+    files.push("index.html", "modern.js", "gate.js", "manifest.webmanifest");
+    for (const name of readdirSync(dir, { recursive: true })) {
+      const path = name.replaceAll("\\", "/");
+      if (/^[^/]+\.png$|^fonts\/.+\.woff2$|^platform-marks\/.+\.svg$/.test(path)) files.push(path);
+    }
+    const shell = {};
+    for (const file of files.sort()) {
+      const url = file === "index.html" ? "/" : `/${file}`;
+      shell[url] = "sha256-" + createHash("sha256").update(read(file)).digest("base64");
+    }
+    const template = read("sw.js").toString();
+    if (!template.includes("/* BUILD */ null")) throw new Error("Missing SW build marker");
+    const manifest = JSON.stringify(shell);
+    const version = createHash("sha256").update(template).update(manifest).digest("hex");
+    const worker = template.replace("/* BUILD */ null", () => JSON.stringify({ version, shell }));
+    writeFileSync(join(dir, "sw.js"), worker);
+  },
+};
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), shellWorker],
   clearScreen: false,
   // 全项目只用 <script setup> 组合式 API: 关掉 Options API 与 devtools 后
   // Vue 运行时可被 tree-shake 掉一整块(实测 bundle 再减十几 KB)。

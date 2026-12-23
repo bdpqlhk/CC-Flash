@@ -56,111 +56,83 @@ pub struct FileEvent {
 
 pub(crate) const FILE_EVENT_MAX: usize = 200;
 
-/// .bad-{stamp} 残留回收(遍B低5): pref 盘持续异常时每次启动都新增一个,
-/// 无界增长。改名保留前先清掉同名前缀的旧 bad 文件, 仅留最近 1 个。
-fn prune_stale_bad_files(path: &std::path::Path, prefix: &str) {
-    let dir = match path.parent() {
-        Some(dir) => dir,
-        None => return,
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut bads: Vec<(std::path::PathBuf, std::time::SystemTime)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with(prefix)
-                .then(|| {
-                    entry
-                        .metadata()
-                        .and_then(|meta| meta.modified())
-                        .map(|modified| (entry.path(), modified))
-                        .ok()
-                })
-                .flatten()
-        })
-        .collect();
-    if bads.len() < 2 {
-        return;
-    }
-    bads.sort_by_key(|(_, modified)| *modified);
-    for (stale, _) in bads[..bads.len() - 1].iter() {
-        let _ = std::fs::remove_file(stale);
-    }
+// 目录标识仅写本地历史，不进入 ChatList。旧记录无法确定归属，保留但不匹配。
+#[derive(Deserialize, Serialize)]
+pub(crate) struct StoredFileEvent {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(flatten)]
+    pub event: FileEvent,
 }
 
-pub(crate) fn file_events_file() -> Option<PathBuf> {
+pub(crate) async fn file_scope(share: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let root = tokio::fs::canonicalize(share).await;
+    let path = root.as_deref().unwrap_or(share);
+    format!("{:x}:", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+// 仅成功加载或确认首次创建后发布可写路径。异步任务和退出 flush 都不能
+// 重新推导路径：未初始化、目录不可用或加载失败时，原件留在原位供重启恢复。
+pub(crate) static FILE_HISTORY: OnceLock<PathBuf> = OnceLock::new();
+pub(crate) static CHAT_HISTORY: OnceLock<PathBuf> = OnceLock::new();
+pub(crate) static CHAT_ID_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn load_persistent<T: Default + serde::de::DeserializeOwned>(
+    writable: &OnceLock<PathBuf>,
+    name: &str,
+) -> T {
     if cfg!(test) {
-        return None;
+        return T::default();
     }
-    ui_pref_dir().map(|d| d.join("file-history.json"))
+    let Some(dir) = ui_pref_dir() else {
+        push_log_err(format!("{name} 配置目录不可用，本次仅保存在内存中"));
+        return T::default();
+    };
+    load_persistent_at(writable, dir.join(name))
 }
 
-pub(crate) fn file_events() -> &'static Mutex<VecDeque<FileEvent>> {
-    static F: OnceLock<Mutex<VecDeque<FileEvent>>> = OnceLock::new();
-    F.get_or_init(|| {
-        let Some(path) = file_events_file() else {
-            return Mutex::new(VecDeque::new());
-        };
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Mutex::new(VecDeque::new());
-        };
-        match serde_json::from_str::<VecDeque<FileEvent>>(&raw) {
-            Ok(q) => Mutex::new(q),
-            Err(e) => {
-                // 与聊天历史同策略: 损坏文件不能静默按空表继续, 否则下一次
-                // record_file_event 会覆盖原文件, 历史永久消失。
-                prune_stale_bad_files(&path, "file-history.json.bad-");
-                let stamp = now_f64().trunc() as u64;
-                let bad = path.with_file_name(format!("file-history.json.bad-{stamp}"));
-                let kept = std::fs::rename(&path, &bad).is_ok();
-                push_log_warn(if kept {
-                    format!(
-                        "文件历史解析失败({e})，原文件已保留为 {}",
-                        bad.file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("file-history.json.bad")
-                    )
-                } else {
-                    format!("文件历史解析失败({e})，原文件保留失败，请手动备份后再继续")
-                });
-                Mutex::new(VecDeque::new())
-            }
+pub(super) fn load_persistent_at<T: Default + serde::de::DeserializeOwned>(
+    writable: &OnceLock<PathBuf>,
+    path: PathBuf,
+) -> T {
+    let result = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "解析失败"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            _ => Err("读取失败"),
+        },
+        Err(_) => Err("读取失败"),
+    };
+    match result {
+        Ok(value) => {
+            let _ = writable.set(path);
+            value
         }
-    })
+        Err(reason) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            push_log_err(format!(
+                "{name} {reason}，原件未改动，本次仅保存在内存中；请备份并修复后重启应用"
+            ));
+            T::default()
+        }
+    }
 }
 
-/// 聊天记录持久化文件(与主题偏好同目录)。服务重启/应用重启后恢复最近 CHAT_MAX 条,
-/// 修复"关掉 CC Flash 再打开聊天全空"的问题。
-pub(crate) fn chat_history_file() -> Option<PathBuf> {
-    // 单测共享进程/真实用户目录: 测试时不读写持久化, 保持 chat_log 的全新基线
-    if cfg!(test) {
-        return None;
-    }
-    ui_pref_dir().map(|d| d.join("chat-history.json"))
+pub(crate) fn file_events() -> &'static Mutex<VecDeque<StoredFileEvent>> {
+    static F: OnceLock<Mutex<VecDeque<StoredFileEvent>>> = OnceLock::new();
+    F.get_or_init(|| Mutex::new(load_persistent(&FILE_HISTORY, "file-history.json")))
 }
 
 /// 聊天 id 高水位持久化: 删除当前最大 id 后重启, 只按历史 max 续号会复用
 /// 已删除消息的 id, 另一台仍缓存旧 id 的离线设备再发 DELETE 会误删新消息。
-pub(crate) fn chat_next_id_file() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    ui_pref_dir().map(|d| d.join("chat-next-id"))
-}
-
 pub(crate) fn load_chat_next_id() -> u64 {
-    chat_next_id_file()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+    load_persistent(&CHAT_ID_FILE, "chat-next-id")
 }
 
 pub(crate) fn schedule_chat_next_id_save(id: u64) {
     static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(path) = chat_next_id_file() else {
+    let Some(path) = CHAT_ID_FILE.get() else {
         return;
     };
     if PENDING.swap(true, Ordering::SeqCst) {
@@ -176,7 +148,7 @@ pub(crate) fn schedule_chat_next_id_save(id: u64) {
                 let cur = NEXT_CHAT_ID.load(Ordering::SeqCst).max(id);
                 (
                     cur,
-                    write_secret_atomic(&path, cur.to_string().as_bytes()).is_ok(),
+                    write_secret_atomic(path, cur.to_string().as_bytes()).is_ok(),
                 )
             };
             if !ok {
@@ -197,34 +169,7 @@ pub(crate) fn schedule_chat_next_id_save(id: u64) {
 }
 
 pub(crate) fn load_chat_history() -> VecDeque<ChatMsg> {
-    let Some(path) = chat_history_file() else {
-        return VecDeque::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return VecDeque::new();
-    };
-    let mut q: VecDeque<ChatMsg> = match serde_json::from_str(&raw) {
-        Ok(q) => q,
-        Err(e) => {
-            // 损坏时不能直接按空历史继续: 下一条消息会用新队列覆盖原文件, 旧记录
-            // 永久消失。把原文件改名保留(用户/开发者还可人工恢复), 再以空历史启动。
-            prune_stale_bad_files(&path, "chat-history.json.bad-");
-            let stamp = now_f64().trunc() as u64;
-            let bad = path.with_file_name(format!("chat-history.json.bad-{stamp}"));
-            let kept = std::fs::rename(&path, &bad).is_ok();
-            push_log_warn(if kept {
-                format!(
-                    "聊天历史解析失败({e})，原文件已保留为 {}",
-                    bad.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("chat-history.json.bad")
-                )
-            } else {
-                format!("聊天历史解析失败({e})，原文件保留失败，请手动备份后再继续")
-            });
-            VecDeque::new()
-        }
-    };
+    let mut q: VecDeque<ChatMsg> = load_persistent(&CHAT_HISTORY, "chat-history.json");
     let mut total = chat_history_chars(&q);
     while q.len() > CHAT_MAX || total > CHAT_TOTAL_MAX_CHARS {
         let Some(old) = q.pop_front() else { break };
@@ -288,14 +233,14 @@ pub(crate) fn persist_chat_snapshot(path: &Path, seq: u64, json: &[u8]) {
 }
 
 pub(crate) fn schedule_chat_save(seq: u64, json: Option<Vec<u8>>) {
-    let (Some(path), Some(json)) = (chat_history_file(), json) else {
+    let (Some(path), Some(json)) = (CHAT_HISTORY.get(), json) else {
         return;
     };
     let task = move || {
         // 300ms 合并窗口: 连续发送/粘贴时只落最新快照(序号检查会跳过旧任务),
         // 避免 20 万字消息配合大历史时每条都整段重写 + fsync。
         std::thread::sleep(std::time::Duration::from_millis(300));
-        persist_chat_snapshot(&path, seq, &json);
+        persist_chat_snapshot(path, seq, &json);
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         drop(handle.spawn_blocking(task));
@@ -315,7 +260,7 @@ pub(crate) fn file_save_lock() -> &'static Mutex<()> {
 }
 
 pub(crate) fn schedule_file_events_save() {
-    let Some(path) = file_events_file() else {
+    let Some(path) = FILE_HISTORY.get() else {
         return;
     };
     // 快照与取号必须同一临界区: 否则旧快照可能拿到更大序号最后落盘。
@@ -338,7 +283,7 @@ pub(crate) fn schedule_file_events_save() {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if write_secret_atomic(&path, &json).is_ok() {
+        if write_secret_atomic(path, &json).is_ok() {
             FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
         } else {
             push_log_err(
@@ -355,21 +300,44 @@ pub(crate) fn schedule_file_events_save() {
 
 /// 上传完成后记账为一条"文件消息"，并广播 chat:new 让所有端刷新时间线。
 pub(crate) fn record_file_event(
+    scope: &str,
     name: String,
     size: u64,
     uploader: String,
     sender_id: Option<String>,
 ) {
+    let key = format!("{scope}{name}");
+    for (cache, value) in [
+        (uploaders(), Some(uploader.as_str())),
+        (uploader_senders(), sender_id.as_deref()),
+    ] {
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(val) = value.filter(|v| !v.is_empty()) {
+            evict_oldest_meta(&mut map, UPLOADERS_CAP - 1_000);
+            map.insert(
+                key.clone(),
+                UpMeta {
+                    val: val.to_owned(),
+                    seq: next_meta_seq(),
+                },
+            );
+        } else {
+            map.remove(&key);
+        }
+    }
     {
         let mut q = file_events().lock().unwrap_or_else(|e| e.into_inner());
         // 同名重传只保留最新一条: 否则同一路径会在时间线里出现多张卡片
-        q.retain(|e| e.name != name);
-        q.push_back(FileEvent {
-            name,
-            size,
-            uploader,
-            sender_id,
-            timestamp: now_f64(),
+        q.retain(|e| e.scope != scope || e.event.name != name);
+        q.push_back(StoredFileEvent {
+            scope: scope.to_owned(),
+            event: FileEvent {
+                name,
+                size,
+                uploader,
+                sender_id,
+                timestamp: now_f64(),
+            },
         });
         while q.len() > FILE_EVENT_MAX {
             q.pop_front();
@@ -705,6 +673,7 @@ pub(crate) struct ChatList<'a> {
 }
 
 pub(crate) async fn chat_get(
+    State(share): State<PathBuf>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
 ) -> Response {
     let peer = super::discovery::normalize_peer(addr.ip());
@@ -725,6 +694,7 @@ pub(crate) async fn chat_get(
     }
     // 锁内只做快照克隆, 序列化(约 200 条 × 数千字)放到锁外: async worker
     // 持 std Mutex 整段 to_vec 会占住运行时线程, 与聊天写入互相拖累
+    let scope = file_scope(&share).await;
     let (msgs, files) = {
         let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
         let msgs: Vec<ChatMsg> = q.iter().cloned().collect();
@@ -732,7 +702,8 @@ pub(crate) async fn chat_get(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .cloned()
+            .filter(|e| e.scope == scope)
+            .map(|e| e.event.clone())
             .collect::<Vec<_>>();
         (msgs, files)
     };

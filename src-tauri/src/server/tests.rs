@@ -1673,6 +1673,96 @@ impl Drop for PublicationFixture {
 }
 
 #[test]
+fn persistent_load_only_authorizes_missing_or_valid_files() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = PublicationFixture::new("load-guard");
+    let path = fixture.0.join("chat-next-id");
+    let first = OnceLock::new();
+    assert_eq!(chat::load_persistent_at::<u64>(&first, path.clone()), 0);
+    write_secret_atomic(first.get().unwrap(), b"47").unwrap();
+    let restored = OnceLock::new();
+    assert_eq!(chat::load_persistent_at::<u64>(&restored, path.clone()), 47);
+    assert_eq!(restored.get(), Some(&path));
+
+    fn blocked<T: Default + serde::de::DeserializeOwned>(path: &Path) {
+        let writable = OnceLock::new();
+        let _: T = chat::load_persistent_at(&writable, path.to_owned());
+        assert!(writable.get().is_none());
+    }
+    std::fs::write(&path, b"{broken").unwrap();
+    blocked::<u64>(&path);
+    blocked::<SharedClip>(&path);
+    blocked::<VecDeque<ChatMsg>>(&path);
+    blocked::<VecDeque<StoredFileEvent>>(&path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
+    blocked::<SharedClip>(&fixture.0); // 真实 I/O 错误，不依赖权限或用户身份
+    std::fs::write(&path, b"51").unwrap();
+    assert_eq!(chat::load_persistent_at::<u64>(&OnceLock::new(), path), 51);
+}
+
+#[test]
+fn file_history_isolated_across_upload_list_chat_and_delete() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = PublicationFixture::new("scope-a");
+    let b = PublicationFixture::new("scope-b");
+    async fn json(response: Response) -> serde_json::Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let peer = || axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap());
+        let legacy: StoredFileEvent =
+            serde_json::from_str(r#"{"name":"same.txt","timestamp":1,"size":4}"#).unwrap();
+        assert!(legacy.scope.is_empty());
+        file_events().lock().unwrap().push_back(legacy);
+        for (dir, nick) in [(&a.0, "alice"), (&b.0, "bob")] {
+            let mut headers = HeaderMap::new();
+            headers.insert("X-Filename", "same.txt".parse().unwrap());
+            headers.insert("X-File-Size", "4".parse().unwrap());
+            headers.insert("X-Nickname", nick.parse().unwrap());
+            headers.insert("X-Sender-Id", nick.parse().unwrap());
+            let resp = super::upload(State(dir.clone()), peer(), headers, Body::from("data")).await;
+            assert_eq!(json(resp).await["final"], "same.txt");
+        }
+        {
+            let mut hist = file_events().lock().unwrap();
+            let bytes = serde_json::to_vec(&*hist).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("publication-test"));
+            *hist = serde_json::from_slice(&bytes).unwrap();
+        }
+        for (dir, nick) in [(&a.0, "alice"), (&b.0, "bob")] {
+            let state = State(dir.clone());
+            let chat = json(chat_get(state.clone(), peer()).await).await;
+            let cards = chat["files"].as_array().unwrap();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0]["uploader"], nick);
+            assert!(cards[0].get("scope").is_none());
+            assert!(!chat["files"].to_string().contains("publication-test"));
+            let key = format!("{}same.txt", file_scope(dir).await);
+            for cold in [false, true] {
+                if cold {
+                    uploaders().lock().unwrap().remove(&key);
+                    uploader_senders().lock().unwrap().remove(&key);
+                }
+                let list = json(files(state.clone(), peer()).await).await;
+                assert_eq!(list["files"][0]["uploader"], nick);
+                assert_eq!(list["files"][0]["sender_id"], nick);
+            }
+            let resp = delete_file(state.clone(), peer(), AxPath("same.txt".into())).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let chat = json(chat_get(state, peer()).await).await;
+            assert_eq!(chat["files"], serde_json::json!([]));
+        }
+        let mut hist = file_events().lock().unwrap();
+        let i = hist.iter().position(|e| e.scope.is_empty()).unwrap();
+        hist.remove(i);
+    });
+}
+
+#[test]
 fn publication_import_is_atomic_and_leaves_no_temp() {
     // link_import_file 成功路径广播 files:changed: 持 SERIAL 防止插队并发
     // 测试的事件队列(同 publication_explicit_delete_leaves_ok_sibling, 终审 P2)

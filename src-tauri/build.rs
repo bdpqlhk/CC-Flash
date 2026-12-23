@@ -32,7 +32,7 @@ fn print_asset_report() {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "phone-mirror"))]
     compile_iphone_capture();
     prepare_phone_assets();
     #[cfg(windows)]
@@ -153,7 +153,7 @@ fn compress_gzip_file(source: &std::path::Path, destination: &std::path::Path) {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "phone-mirror"))]
 fn compile_iphone_capture() {
     use std::env;
     use std::path::PathBuf;
@@ -213,54 +213,7 @@ fn compile_iphone_capture() {
         sign.success(),
         "codesign failed for the iPhone capture helper"
     );
-    compress_helper(&output);
-    // 鸿蒙视频桥随 mirror-harmony 门控编译: 精简包跳过 swiftc(省构建期)与嵌入
-    if env::var_os("CARGO_FEATURE_MIRROR_HARMONY").is_none() {
-        return;
-    }
-    let bridge_source = manifest.join("resources/harmony-video-bridge.swift");
-    let bridge_output =
-        PathBuf::from(env::var("OUT_DIR").expect("out dir")).join("harmony-video-bridge");
-    println!("cargo:rerun-if-changed={}", bridge_source.display());
-    let bridge_status = Command::new("xcrun")
-        .args([
-            "swiftc",
-            "-O",
-            "-whole-module-optimization",
-            "-target",
-            &target,
-            bridge_source.to_str().expect("swift source path"),
-            "-o",
-            bridge_output.to_str().expect("swift output path"),
-        ])
-        .status()
-        .expect("failed to launch swiftc for Harmony video bridge");
-    assert!(
-        bridge_status.success(),
-        "swiftc failed to build the Harmony video bridge"
-    );
-    let bridge_sign = Command::new("codesign")
-        .args([
-            "--force",
-            "--sign",
-            "-",
-            "--identifier",
-            "com.ccflash.harmony-video-bridge",
-            bridge_output.to_str().expect("swift output path"),
-        ])
-        .status()
-        .expect("failed to ad-hoc sign Harmony video bridge");
-    assert!(
-        bridge_sign.success(),
-        "codesign failed for the Harmony video bridge"
-    );
-    compress_helper(&bridge_output);
-}
-
-#[cfg(target_os = "macos")]
-fn compress_helper(source: &std::path::Path) {
-    let compressed = source.with_extension("zst");
-    compress_file(source, &compressed);
+    compress_file(&output, &output.with_extension("zst"));
 }
 
 #[cfg(windows)]

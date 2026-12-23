@@ -39,6 +39,7 @@ const ADAPTIVE_QUEUE_WAIT_MIN_US: u64 = 150_000;
 const ADAPTIVE_SEND_TIME_LIMIT_US: u64 = 150_000;
 
 struct ActiveSession {
+    remote: RemoteSlot,
     platform: String,
     session_id: String,
     serial: String,
@@ -348,6 +349,7 @@ pub(crate) fn start(
         stop: Arc::clone(&stop),
     };
     let mut active = ActiveSession {
+        remote: RemoteSlot::Idle,
         platform: platform.to_string(),
         session_id: session_id.clone(),
         serial: serial.to_string(),
@@ -469,54 +471,124 @@ pub(crate) fn answer(session_id: &str, sdp: &str) -> Result<(), String> {
     active.video.set_answer(sdp.to_string())
 }
 
-/// 局域网 viewer（桌面共享控制端）：对手机会话发起远程观看通道并取 offer。
-/// 引擎内在同一帧流上扇出第二 PeerConnection; 幂等（重复请求直接等既有 offer）。
-pub(crate) fn remote_offer(session_id: &str) -> Result<String, String> {
-    let transport = {
-        let state = manager()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let active = find_session(&state, session_id)
-            .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-        active.video.clone()
-    };
-    // 重复调用时引擎返回 remote-already-init —— 忽略并直接等既有 offer。
-    let _ = transport.start_remote_viewer(session_id);
-    transport.wait_remote_offer(Duration::from_secs(8))
+// 引擎的 RemoteOffer 只有手机 ID，没有轮次。取消后先丢弃迟到的 offer，
+// 不能读取 VideoTransport 中上一次协商遗留的缓存。
+enum RemoteSlot {
+    Idle,
+    Waiting(tokio::sync::oneshot::Sender<String>),
+    Offered,
+    Streaming,
+    Draining,
 }
 
-/// 远程 viewer：接受 answer，完成 WebRTC 协商。
-pub(crate) fn remote_answer(session_id: &str, sdp: &str) -> Result<(), String> {
-    if sdp.is_empty() || sdp.len() > 128 * 1024 || !sdp.starts_with("v=0") {
-        return Err("远程 WebRTC answer 无效".into());
+impl RemoteSlot {
+    fn answer(&mut self, send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        if !matches!(self, Self::Offered) {
+            return Err("手机投屏未等待应答".into());
+        }
+        send()?;
+        *self = Self::Streaming;
+        Ok(())
     }
-    let state = manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let active = find_session(&state, session_id)
-        .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
-    active.video.set_remote_answer(session_id, sdp.to_string())
+
+    fn accepts_input(&self) -> bool {
+        matches!(self, Self::Streaming)
+    }
+
+    fn offer(&mut self, sdp: String) {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Waiting(tx) => {
+                *self = Self::Offered;
+                let _ = tx.send(sdp);
+            }
+            Self::Draining => {}
+            other => *self = other,
+        }
+    }
+
+    fn release(&mut self) {
+        *self = match self {
+            Self::Waiting(_) | Self::Draining => Self::Draining,
+            _ => Self::Idle,
+        };
+    }
 }
 
-/// 远程 viewer：输入透传（与本地输入同一 InputHandle 分派：安卓 scrcpy / 鸿蒙 hosscrcpy）。
-pub(crate) fn remote_input(session_id: &str, event: InputEvent) -> Result<(), String> {
-    input(session_id, event)
+fn unique_phone<T>(sessions: &mut [T]) -> Result<&mut T, String> {
+    match sessions {
+        [] => Err("请先在宿主启动手机投屏".into()),
+        [only] => Ok(only),
+        _ => Err("存在多台投屏手机，无法确定目标，请仅保留一台".into()),
+    }
 }
 
-/// 远程 viewer：JSON 形式输入（share viewer 页 WS 调用）。
-pub(crate) fn remote_input_json(session_id: &str, value: &serde_json::Value) -> Result<(), String> {
-    let event: InputEvent = serde_json::from_value(value.clone())
-        .map_err(|error| format!("远程输入事件格式无效：{error}"))?;
-    remote_input(session_id, event)
+// 不可克隆，唯一持有者是发起请求的 WS。释放前不允许其他连接占用。
+pub(crate) struct RemotePhone {
+    id: String,
+    stop: Arc<AtomicBool>,
 }
 
-/// 远程 viewer：停用远程通道（引擎侧回收第二 PeerConnection, 本地画面不受影响）。
-pub(crate) fn remote_stop(session_id: &str) {
-    let state = manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(active) = find_session(&state, session_id) {
-        let _ = active.video.stop_remote_viewer(session_id);
+impl RemotePhone {
+    pub(crate) fn start() -> Result<(Self, tokio::sync::oneshot::Receiver<String>), String> {
+        let mut state = lock_recover(manager());
+        let active = unique_phone(&mut state.sessions)?;
+        if active.stop.load(Ordering::Acquire) || !matches!(active.remote, RemoteSlot::Idle) {
+            return Err("手机投屏正在停止或远程通道仍被占用".into());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        active.video.start_remote_viewer(&active.session_id)?;
+        active.remote = RemoteSlot::Waiting(tx);
+        Ok((Self {
+            id: active.session_id.clone(),
+            stop: Arc::clone(&active.stop),
+        }, rx))
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn bound<'a>(&self, state: &'a mut PhoneMirrorManager) -> Option<&'a mut ActiveSession> {
+        state.sessions.iter_mut().find(|s| {
+            s.session_id == self.id && Arc::ptr_eq(&self.stop, &s.stop)
+        })
+    }
+
+    pub(crate) fn answer(&self, sdp: &str) -> Result<(), String> {
+        if sdp.len() > 128 * 1024 || !sdp.starts_with("v=0") {
+            return Err("远程 WebRTC answer 无效".into());
+        }
+        let mut state = lock_recover(manager());
+        let active = self.bound(&mut state)
+            .filter(|_| !self.stopped())
+            .ok_or("手机投屏已结束")?;
+        active.remote.answer(|| active.video.set_remote_answer(&self.id, sdp.to_string()))
+    }
+
+    pub(crate) fn input(&self, value: &serde_json::Value) -> Result<(), String> {
+        let event: InputEvent = serde_json::from_value(value.clone())
+            .map_err(|error| format!("远程输入事件格式无效：{error}"))?;
+        event.validate()?;
+        let mut state = lock_recover(manager());
+        let active = self.bound(&mut state)
+            .filter(|s| !self.stopped() && s.remote.accepts_input())
+            .ok_or("手机投屏尚未连接或已结束")?;
+        dispatch_input(active, event)
+    }
+}
+
+impl Drop for RemotePhone {
+    fn drop(&mut self) {
+        let mut state = lock_recover(manager());
+        if let Some(active) = self.bound(&mut state) {
+            let _ = active.video.stop_remote_viewer(&self.id);
+            if matches!(active.remote, RemoteSlot::Streaming) {
+                if let Some(input) = lock_recover(&active.input).as_ref() {
+                    input.reset();
+                }
+            }
+            active.remote.release();
+        }
     }
 }
 
@@ -527,6 +599,10 @@ pub(crate) fn input(session_id: &str, event: InputEvent) -> Result<(), String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let active = find_session(&state, session_id)
         .ok_or_else(|| "手机投屏会话不存在或已经结束".to_string())?;
+    dispatch_input(active, event)
+}
+
+fn dispatch_input(active: &ActiveSession, event: InputEvent) -> Result<(), String> {
     let input = lock_recover(&active.input);
     let Some(input) = input.as_ref() else {
         return Err(active
@@ -738,8 +814,18 @@ fn spawn_media_watchdog(
                             "视频连接已断开，手机采集已自动停止".to_string()
                         }
                         VideoEvent::Error { message } => message,
-                        VideoEvent::Connected | VideoEvent::Offer { .. }
-                        | VideoEvent::RemoteOffer { .. } => continue,
+                        VideoEvent::RemoteOffer { session_id: id, sdp } => {
+                            if id == session_id {
+                                let mut state = lock_recover(manager());
+                                if let Some(active) = state.sessions.iter_mut()
+                                    .find(|s| Arc::ptr_eq(&s.stop, &stop))
+                                {
+                                    active.remote.offer(sdp);
+                                }
+                            }
+                            continue;
+                        }
+                        VideoEvent::Connected | VideoEvent::Offer { .. } => continue,
                     };
                     stop_with_reason(&events, &session_id, &serial, &status, message);
                     return;
@@ -1064,6 +1150,47 @@ mod tests {
     use super::super::model::{ADAPTIVE_BAD_SAMPLE_LIMIT, ADAPTIVE_GOOD_SAMPLE_LIMIT};
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn remote_phone_requires_unique_target() {
+        assert!(unique_phone::<String>(&mut []).is_err());
+        assert_eq!(*unique_phone(&mut ["phone-a"]).unwrap(), "phone-a");
+        assert!(unique_phone(&mut ["phone-a", "phone-b"]).unwrap_err().contains("多台"));
+    }
+
+    #[test]
+    fn remote_phone_input_requires_successful_answer_and_stops_on_release() {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let mut slot = RemoteSlot::Waiting(tx);
+        assert!(slot.answer(|| panic!("premature answer")).is_err());
+        slot.offer("offer".into());
+        assert!(slot.answer(|| Err("send failed".into())).is_err());
+        assert!(!slot.accepts_input());
+        slot.answer(|| Ok(())).unwrap();
+        assert!(slot.accepts_input());
+        assert!(slot.answer(|| panic!("duplicate answer")).is_err());
+        slot.release();
+        assert!(!slot.accepts_input());
+        assert!(matches!(slot, RemoteSlot::Idle));
+    }
+
+    #[test]
+    fn remote_phone_discards_cancelled_offer_before_restart() {
+        let (tx, mut cancelled) = tokio::sync::oneshot::channel();
+        let mut slot = RemoteSlot::Waiting(tx);
+        slot.release();
+        assert!(matches!(slot, RemoteSlot::Draining));
+        assert!(cancelled.try_recv().is_err());
+        slot.offer("late".into());
+        assert!(matches!(slot, RemoteSlot::Idle));
+        let (tx, mut next) = tokio::sync::oneshot::channel();
+        slot = RemoteSlot::Waiting(tx);
+        slot.offer("fresh".into());
+        assert_eq!(next.try_recv().unwrap(), "fresh");
+        assert!(matches!(slot, RemoteSlot::Offered));
+        slot.release();
+        assert!(matches!(slot, RemoteSlot::Idle));
+    }
 
     struct TestSink(Mutex<Vec<Value>>);
 

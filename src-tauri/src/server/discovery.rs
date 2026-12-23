@@ -2958,7 +2958,7 @@ pub(crate) async fn discovery_probe(
     Json(serde_json::json!({ "ok": true, "port": discovery_active_port() })).into_response()
 }
 
-/// 文件 → 上传者昵称(相对路径为键)。内存态: 服务重启后丢失, 列表回落为通用头像。
+/// 文件 → 上传者昵称(目录摘要 + 相对路径为键)。重启后由文件事件历史补齐。
 /// 用途: 其他设备在时间线里看到的文件卡片能显示上传者头像, 与聊天消息一致。
 /// seq 为全局单调插入序号: 容量触顶时按"最旧插入"淘汰, 不再整体 clear()
 /// (审查 P3-4: 批量上传 1 万文件的合法用户会瞬间丢掉全部归属映射)。
@@ -2990,7 +2990,7 @@ pub(crate) fn uploaders() -> &'static Mutex<HashMap<String, UpMeta>> {
     UP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 文件相对路径 → 上传者稳定 id(内存态; 重启后由文件事件历史补齐)
+/// 目录摘要 + 文件相对路径 → 上传者稳定 id(内存态; 重启后由文件事件历史补齐)
 pub(crate) fn uploader_senders() -> &'static Mutex<HashMap<String, UpMeta>> {
     static S: OnceLock<Mutex<HashMap<String, UpMeta>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))

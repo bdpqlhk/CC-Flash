@@ -123,6 +123,7 @@ pub(crate) async fn files(
     // 同步递归遍历放进阻塞线程: 大目录时别把 tokio worker 卡住(饿死 WS 心跳等其他任务)。
     // 根目录不可读(外接盘拔出/网络盘断开/权限变化)同样在闭包内检测并返回 Err ——
     // 在 async 体内直接 read_dir 会卡死 tokio worker(第三轮终局 P2)
+    let scope = file_scope(&share).await;
     let collected = tokio::task::spawn_blocking(move || -> Result<_, ()> {
         // 许可必须在遍历任务内部持有: handler 被断连取消时许可不会提前归还,
         // 否则可以靠"请求后立刻断开"绕过全局 2 个遍历限制。
@@ -143,11 +144,14 @@ pub(crate) async fn files(
                 out.iter().map(|f| f.name.as_str()).collect();
             let truncated = collect_truncated;
             if !truncated {
-                up.retain(|k, _| names.contains(k.as_str()));
+                up.retain(|k, _| match k.strip_prefix(scope.as_str()) {
+                    Some(name) => names.contains(name),
+                    None => true,
+                });
             }
             evict_oldest_meta(&mut up, 9_000);
             for f in &mut out {
-                if let Some(e) = up.get(&f.name) {
+                if let Some(e) = up.get(&format!("{scope}{}", f.name)) {
                     f.uploader = Some(e.val.clone());
                 }
             }
@@ -155,7 +159,7 @@ pub(crate) async fn files(
         {
             let senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
             for f in &mut out {
-                if let Some(e) = senders.get(&f.name) {
+                if let Some(e) = senders.get(&format!("{scope}{}", f.name)) {
                     f.sender_id = Some(e.val.clone());
                 }
             }
@@ -168,7 +172,8 @@ pub(crate) async fn files(
                     std::collections::HashMap::new();
                 let mut sid_map: std::collections::HashMap<&str, &str> =
                     std::collections::HashMap::new();
-                for ev in hist.iter() {
+                for row in hist.iter().filter(|e| e.scope == scope) {
+                    let ev = &row.event;
                     if !ev.uploader.is_empty() {
                         map.insert(ev.name.as_str(), ev.uploader.as_str());
                     }
@@ -960,6 +965,7 @@ pub(crate) async fn upload(
         );
     }
     let dest_name = name.clone();
+    let scope = file_scope(&share).await;
     let dir_key = share
         .join(&dest_name)
         .parent()
@@ -1020,31 +1026,9 @@ pub(crate) async fn upload(
             }
         ));
     }
-    if !uploader.is_empty() {
-        let mut up = uploaders().lock().unwrap_or_else(|e| e.into_inner());
-        evict_oldest_meta(&mut up, UPLOADERS_CAP - 1_000);
-        up.insert(
-            final_name.clone(),
-            UpMeta {
-                val: uploader.clone(),
-                seq: next_meta_seq(),
-            },
-        );
-    }
-    if let Some(sid) = sender_id.as_deref().filter(|s| !s.is_empty()) {
-        let mut senders = uploader_senders().lock().unwrap_or_else(|e| e.into_inner());
-        evict_oldest_meta(&mut senders, UPLOADERS_CAP - 1_000);
-        senders.insert(
-            final_name.clone(),
-            UpMeta {
-                val: sid.to_string(),
-                seq: next_meta_seq(),
-            },
-        );
-    }
     // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
     // 时间线仍能看到发送过的文件; 内部会广播 chat:new 让所有端刷新。
-    record_file_event(final_name.clone(), written, uploader.clone(), sender_id);
+    record_file_event(&scope, final_name.clone(), written, uploader, sender_id);
     if let Some(uid) = upload_id.as_deref() {
         record_upload_result(uid, &final_name, written);
     }
@@ -1421,6 +1405,7 @@ pub(crate) async fn delete_file(
     })
     .await
     .unwrap_or(fallback);
+    let scope = file_scope(&share).await;
     let op_guard = file_dir_lock(&del_dir).lock().await;
     if is_stage_name(
         &resolved_name
@@ -1497,29 +1482,18 @@ pub(crate) async fn delete_file(
                     peer
                 ));
             }
-            uploaders()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&name);
-            uploader_senders()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&name);
-            if resolved_name != name {
-                uploaders()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&resolved_name);
-                uploader_senders()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&resolved_name);
+            for cache in [uploaders(), uploader_senders()] {
+                let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+                map.remove(&format!("{scope}{name}"));
+                map.remove(&format!("{scope}{resolved_name}"));
             }
             // 文件删除后其时间线卡片一并消失: 清掉持久化的文件事件并通知各端重拉
             {
                 let mut ev = file_events().lock().unwrap_or_else(|e| e.into_inner());
                 let before = ev.len();
-                ev.retain(|e| e.name != name && e.name != resolved_name);
+                ev.retain(|e| {
+                    e.scope != scope || (e.event.name != name && e.event.name != resolved_name)
+                });
                 if ev.len() != before {
                     drop(ev);
                     schedule_file_events_save();

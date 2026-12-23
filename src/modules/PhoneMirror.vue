@@ -32,51 +32,45 @@ const sessionDevice = ref(null);
 // 后端每台设备各自持续推流; 前端只把"当前预览"的一轨绑到 <video>, 切换设备仅换绑不停止,
 // 只有停止按钮才结束对应会话。激活的会话从池中摘出(park/activate 对称)。
 const sessionPool = new Map();
+let activeEntry = null;
 function findPoolByDevice(key) {
   for (const entry of sessionPool.values()) {
     if (deviceKey(entry.device) === key) return entry;
   }
   return null;
 }
-function findPoolBySession(sessionId) {
-  return sessionPool.get(sessionId) || null;
+async function bindStream(entry) {
+  await nextTick();
+  if (disposed || activeEntry !== entry || !entry.stream || !video.value) return;
+  video.value.srcObject = entry.stream;
+  captureStreamReady.value = true;
+  void video.value.play().catch(() => {});
 }
 function parkActiveIntoPool() {
-  const current = session.value;
-  if (!current?.sessionId) return;
-  sessionPool.set(current.sessionId, {
-    sessionId: current.sessionId,
-    session: current,
-    device: sessionDevice.value || { serial: current.serial, name: current.deviceName },
-    peer,
-    stream: video.value?.srcObject || null,
-    dotModel: { ...dotModel.value },
-    status: runtimeStatus.value ? { ...runtimeStatus.value } : null,
-  });
-  if (video.value) video.value.srcObject = null; // 脱绑预览, 该轨在池内继续流动
-  peer = null;
+  if (activeEntry && session.value) {
+    Object.assign(activeEntry, {
+      session: session.value, device: sessionDevice.value,
+      dotModel: dotModel.value, status: runtimeStatus.value,
+      pin: airplayPin.value, receiving: airplayReceiving.value, receiver: airplayReceiverName.value,
+    });
+    sessionPool.set(activeEntry.id, activeEntry);
+  }
+  clearLocalMirrorSession();
 }
 function activatePoolEntry(entry) {
+  sessionPool.delete(entry.id);
+  activeEntry = entry;
   peer = entry.peer;
-  dotModel.value = { ...entry.dotModel };
+  dotModel.value = entry.dotModel;
   session.value = entry.session;
+  quality.value = entry.session.quality || quality.value;
   sessionDevice.value = entry.device;
-  runtimeStatus.value = entry.status ? { ...entry.status } : null;
+  runtimeStatus.value = entry.status;
+  airplayPin.value = entry.pin;
+  airplayReceiving.value = entry.receiving;
+  airplayReceiverName.value = entry.receiver;
   error.value = "";
-  lastPointerPoint = null;
-  void nextTick().then(() => {
-    if (video.value && entry.stream) {
-      video.value.srcObject = entry.stream;
-      captureStreamReady.value = true;
-      void video.value.play().catch(() => {});
-    }
-  });
-  sessionPool.delete(entry.sessionId); // 激活即摘出: 停止语义只作用于当前预览
-}
-function removeFromPool(sessionId) {
-  const entry = sessionPool.get(sessionId);
-  sessionPool.delete(sessionId);
-  return entry || null;
+  void bindStream(entry);
 }
 const runtimeStatus = ref(null);
 const showMirrorPreview = ref(false);
@@ -217,7 +211,6 @@ let unlistenStatus = null;
 let disposed = false;
 let scanEpoch = 0;
 let previewScene = "";
-let previewStream = null;
 let stoppingSessionId = "";
 let androidQrEpoch = 0;
 let androidQrTimer = null;
@@ -245,7 +238,6 @@ let heldKeys = new Map();
 let startTimer = null;
 let telemetryTimer = null;
 let telemetryInFlight = false;
-let pendingControlEvent = null;
 let dialogTrigger = null;
 
 const RECORDING_MAX_SECONDS = 30 * 60;
@@ -261,7 +253,7 @@ const selectedDevice = computed(() =>
   || devices.value[0]
   || null,
 );
-const selectedDeviceKey = computed(() => deviceKey(selectedDevice.value));
+const selectedDeviceKey = computed(() => deviceKey(sessionDevice.value || selectedDevice.value));
 const activeDevice = computed(() => sessionDevice.value || selectedDevice.value);
 const pairingServices = computed(() =>
   (inventory.value.wirelessServices || []).filter((item) => item.kind === "pairing"),
@@ -299,9 +291,6 @@ const controlSupported = computed(() =>
 );
 // 相对位移指针(ESP32): 圆点=光标, 事件走位移增量直通而非绝对坐标
 const relativePointer = computed(() => controlCapabilities.value?.relative === true);
-watch(streaming, (live) => {
-  if (live) dotModel.value = { x: 0.5, y: 0.5 }; // 新会话: iOS 指针接入时通常在屏幕中心
-});
 const controlDetail = computed(() =>
   controlCapabilities.value.detail || "当前设备未提供电脑操控通道",
 );
@@ -538,7 +527,7 @@ async function scan() {
     loading.value = false;
     if (scene === "streaming") {
       showMirrorPreview.value = true;
-      await startPreviewSession();
+      await startMirror();
     }
     return true;
   }
@@ -552,7 +541,7 @@ async function scan() {
     if (!devices.value.some((device) => deviceKey(device) === selectedKey.value)) {
       selectedKey.value = deviceKey(devices.value[0]);
     }
-    if (!devices.value.length) showMirrorPreview.value = false;
+    if (!devices.value.length && !activeEntry) showMirrorPreview.value = false;
     return true;
   } catch (reason) {
     if (epoch === scanEpoch && !disposed) error.value = reason?.message || String(reason);
@@ -567,7 +556,7 @@ async function retryInterruptedMirror() {
   const device = activeDevice.value;
   if (device?.transport === "airplay") return startAirplayReceiver();
   // iPhone 中断重试 = 直接重拉会话（此前走 scan() 只刷后台列表，页面无变化，像"没反应"）
-  if (device?.platform === "ios") return startMirror();
+  if (device?.platform === "ios") return startMirror(device);
   if (device?.platform !== "harmony") return scan();
   const key = deviceKey(device);
   if (!(await scan())) return;
@@ -580,49 +569,28 @@ async function retryInterruptedMirror() {
   await startMirror(current);
 }
 
-async function selectDevice(device) {
+function selectDevice(device) {
   const key = deviceKey(device);
-  if (busy.value || key === selectedKey.value) return;
+  if (!key || busy.value || disposed) return;
   selectedKey.value = key;
   error.value = "";
-  // 多会话: 已有会话的设备直接换绑预览(不停止, 2026-12-21 方案A);
-  // 无会话设备 → 挂起当前会话进池, 展示就绪态等用户点开始
+  if (activeEntry && key === deviceKey(sessionDevice.value)) return;
+  parkActiveIntoPool();
   const existing = findPoolByDevice(key);
-  if (existing) {
-    sessionDevice.value = null;
-    runtimeStatus.value = null;
-    activatePoolEntry(existing);
-    return;
-  }
-  if (session.value) parkActiveIntoPool();
-  sessionDevice.value = null;
-  runtimeStatus.value = null;
+  if (existing) activatePoolEntry(existing);
 }
 
 function openDevicePreview(device) {
   if (!device?.serial || busy.value) return;
-  selectedKey.value = deviceKey(device);
-  error.value = "";
-  // 多会话: 该设备已有活会话 → 打开预览并激活(瞬时换绑, 不重启)
-  const existing = findPoolByDevice(deviceKey(device));
-  if (existing) {
-    sessionDevice.value = null;
-    runtimeStatus.value = null;
-    showMirrorPreview.value = true;
-    activatePoolEntry(existing);
-    return;
-  }
-  if (session.value) parkActiveIntoPool();
-  sessionDevice.value = null;
-  runtimeStatus.value = null;
   showMirrorPreview.value = true;
+  selectDevice(device);
 }
 
-async function backToConnections() {
+function backToConnections() {
+  if (busy.value) return;
   // 多会话: 返回连接方式页不停会话(全部保持推流, 2026-12-21 方案A), 挂起当前预览
-  if (session.value) parkActiveIntoPool();
+  parkActiveIntoPool();
   showMirrorPreview.value = false;
-  sessionDevice.value = null;
 }
 
 async function waitIceComplete(connection, timeoutMs = 2500) {
@@ -641,26 +609,49 @@ async function waitIceComplete(connection, timeoutMs = 2500) {
   });
 }
 
-function closePeer() {
+function clearLocalMirrorSession() {
   phoneTextOpen.value = false;
   phoneTextValue.value = "";
   airplayPin.value = "";
   airplayReceiving.value = false;
   airplayReceiverName.value = "";
-  releaseInput(false);
+  releaseInput();
   void stopRecording();
-  if (peer) {
-    peer.ontrack = null;
-    peer.onconnectionstatechange = null;
-    peer.close();
-    peer = null;
-  }
+  activeEntry = null;
+  peer = null;
+  session.value = null;
+  sessionDevice.value = null;
+  runtimeStatus.value = null;
   if (video.value) video.value.srcObject = null;
   captureStreamReady.value = false;
-  if (previewStream) {
-    previewStream.getTracks().forEach((track) => track.stop());
-    previewStream = null;
+}
+
+function stopBackend(sessionId) {
+  if (sessionId) void invoke("phone_mirror_stop_cmd", { sessionId }).catch(() => {});
+}
+
+function disposeEntry(entry) {
+  if (!entry || entry.closed) return;
+  entry.closed = true;
+  if (entry === activeEntry) clearLocalMirrorSession();
+  else sessionPool.delete(entry.id);
+  if (entry.peer) {
+    entry.peer.ontrack = entry.peer.onconnectionstatechange = null;
+    entry.peer.close();
   }
+  if (entry.preview) entry.stream?.getTracks().forEach(track => track.stop());
+  else if (entry.id !== stoppingSessionId) stopBackend(entry.id);
+}
+
+function failEntry(entry, message) {
+  if (entry.closed || entry.id === stoppingSessionId) return;
+  const foreground = entry === activeEntry;
+  const device = sessionDevice.value;
+  disposeEntry(entry);
+  if (!foreground) return;
+  sessionDevice.value = device;
+  runtimeStatus.value = { state: "failed", error: message };
+  error.value = message;
 }
 
 function stopStartTimer() {
@@ -677,37 +668,23 @@ function beginStartTimer() {
   }, 250);
 }
 
-function clearLocalMirrorSession() {
-  closePeer();
-  session.value = null;
-  sessionDevice.value = null;
-  runtimeStatus.value = null;
-}
-
 async function startMirror(deviceOverride = null) {
   const device = deviceOverride || selectedDevice.value;
-  if (!device || device.status !== "ready" || busy.value) return;
+  if (disposed || !device || device.status !== "ready" || busy.value) return;
+  selectDevice(device);
+  if (activeEntry) return;
+  const entry = { device, preview: previewMode.value, pendingControlEvents: new Map() };
+  activeEntry = entry;
   sessionDevice.value = device;
-  if (previewMode.value) {
-    busy.value = "start";
-    await startPreviewSession();
-    busy.value = "";
-    return;
-  }
   busy.value = "start";
   beginStartTimer();
-  error.value = "";
-  runtimeStatus.value = null;
-  const parkedId = session.value?.sessionId || null;
   try {
-    // 多会话: 挂起当前预览会话进池(不停止), 为新设备让出 <video>
-    if (session.value) parkActiveIntoPool();
     dotModel.value = { x: 0.5, y: 0.5 };
+    if (entry.preview) return await startPreviewSession(entry);
     const createdPeer = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
-    peer = createdPeer;
-    const sessionRef = { id: null };
+    entry.peer = peer = createdPeer;
     createdPeer.ontrack = (event) => {
-      if (disposed) return;
+      if (disposed || entry.closed) return;
       // 低延迟: 压掉接收端 jitter buffer 默认缓冲(20-60ms), 本机/局域网链路稳定无需大缓冲
       // Safari/WKWebView 16.4+ 支持, 旧内核无此属性(try 忽略零风险)
       try {
@@ -715,31 +692,13 @@ async function startMirror(deviceOverride = null) {
           event.receiver.jitterBufferTarget = 0;
         }
       } catch (e) { /* 不支持则保持默认 */ }
-      const stream = event.streams[0] || new MediaStream([event.track]);
-      // 会话ID未知期间默认绑定预览(启动期 busy 锁住切换); 上会话返回后已登记池
-      if (video.value) {
-        video.value.srcObject = stream;
-        captureStreamReady.value = true;
-        void video.value.play().catch(() => {});
-      }
-      sessionRef.stream = stream;
+      entry.stream = event.streams[0] || new MediaStream([event.track]);
+      if (entry === activeEntry) void bindStream(entry);
     };
     createdPeer.onconnectionstatechange = () => {
-      if (disposed || createdPeer.connectionState === "closed") return;
-      const entry = sessionRef.id ? findPoolBySession(sessionRef.id) : null;
+      if (disposed || entry.closed) return;
       if (["failed", "disconnected"].includes(createdPeer.connectionState)) {
-        if (entry) {
-          removeFromPool(sessionRef.id);
-          try { entry.peer.close(); } catch (e) { /* 已关闭忽略 */ }
-          if (sessionRef.id === session.value?.sessionId) {
-            error.value = "视频连接已断开，请重新开始投屏";
-            runtimeStatus.value = { ...(runtimeStatus.value || {}), state: "failed" };
-            closePeer();
-            session.value = null;
-          }
-        } else if (!sessionRef.id) {
-          error.value = "视频连接已断开，请重新开始投屏";
-        }
+        failEntry(entry, "视频连接已断开，请重新开始投屏");
       }
     };
     let timeoutId = null;
@@ -757,9 +716,7 @@ async function startMirror(deviceOverride = null) {
     });
     void startRequest
       .then((result) => {
-        if (startTimedOut && result?.session?.sessionId) {
-          void invoke("phone_mirror_stop_cmd", { sessionId: result.session.sessionId }).catch(() => {});
-        }
+        if (startTimedOut) stopBackend(result?.session?.sessionId);
       })
       .catch(() => {});
     let rawResult;
@@ -768,72 +725,51 @@ async function startMirror(deviceOverride = null) {
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
     }
+    if (entry !== activeEntry) return stopBackend(rawResult?.session?.sessionId);
+    entry.id = rawResult?.session?.sessionId;
     const result = normalizeResult(rawResult, "无法开始手机投屏");
+    if (!entry.id) throw new Error("投屏会话 ID 缺失");
     session.value = result.session;
-    sessionRef.id = session.value?.sessionId || null;
-    if (pendingControlEvent?.sessionId === session.value?.sessionId) {
-      session.value = { ...session.value, control: pendingControlEvent.control };
-      pendingControlEvent = null;
-    }
     const scannedName = device.name?.trim();
     const sessionName = result.session?.deviceName?.trim();
     sessionDevice.value = {
       ...device,
       name: scannedName || sessionName || "手机",
     };
-    // 登记进会话池(含激活态): 状态事件路由/停止语义都按池管理
-    sessionPool.set(session.value.sessionId, {
-      sessionId: session.value.sessionId,
-      session: session.value,
-      device: sessionDevice.value,
-      peer: createdPeer,
-      stream: video.value?.srcObject || sessionRef.stream || null,
-      dotModel: { ...dotModel.value },
-      status: runtimeStatus.value ? { ...runtimeStatus.value } : null,
-    });
     airplayPin.value = result.session?.airplayPin || "";
-    await nextTick();
-    await peer.setRemoteDescription({ type: "offer", sdp: result.offer });
-    const answer = await peer.createAnswer();
-    await peer.setLocalDescription(answer);
-    await waitIceComplete(peer);
+    const pending = entry.pendingControlEvents.get(entry.id);
+    if (pending) statusFromEvent(pending);
+    if (entry !== activeEntry) return;
+    await createdPeer.setRemoteDescription({ type: "offer", sdp: result.offer });
+    if (entry !== activeEntry) return;
+    const answer = await createdPeer.createAnswer();
+    if (entry !== activeEntry) return;
+    await createdPeer.setLocalDescription(answer);
+    if (entry !== activeEntry) return;
+    await waitIceComplete(createdPeer);
+    if (entry !== activeEntry) return;
     normalizeResult(
       await invoke("phone_mirror_answer_cmd", {
-        sessionId: session.value.sessionId,
-        sdp: peer.localDescription?.sdp || "",
+        sessionId: entry.id,
+        sdp: createdPeer.localDescription?.sdp || "",
       }),
       "无法完成视频协商",
     );
   } catch (reason) {
+    if (activeEntry !== entry) return;
+    disposeEntry(entry);
     error.value = reason?.message || String(reason);
-    if (!previewMode.value) {
-      // 只停本次失败的会话(已知其 id 才停; null 在新语义=停全部, 绝不能传)
-      if (sessionRef.id) {
-        void invoke("phone_mirror_stop_cmd", { sessionId: sessionRef.id }).catch(() => {});
-        removeFromPool(sessionRef.id);
-      }
-      closePeer();
-      // 恢复挂起的上一个会话, 保证切换/停止语义不被启动失败破坏
-      if (parkedId) {
-        const parked = sessionPool.get(parkedId);
-        if (parked) activatePoolEntry(parked);
-        else clearLocalMirrorSession();
-      } else {
-        clearLocalMirrorSession();
-      }
-    } else {
-      clearLocalMirrorSession();
-    }
   } finally {
+    entry.pendingControlEvents.clear();
     stopStartTimer();
     busy.value = "";
   }
 }
 
-async function startPreviewSession() {
-  await nextTick();
+async function startPreviewSession(entry) {
+  entry.id = `preview:${deviceKey(entry.device)}`;
   session.value = {
-    sessionId: "preview-session",
+    sessionId: entry.id,
     serial: activeDevice.value?.serial || "preview-pixel-8",
     deviceName: activeDevice.value?.name || "Pixel 8",
     quality: quality.value,
@@ -859,7 +795,7 @@ async function startPreviewSession() {
         },
   };
   runtimeStatus.value = {
-    sessionId: "preview-session",
+    sessionId: entry.id,
     state: "streaming",
     width: 1080,
     height: 2400,
@@ -919,51 +855,29 @@ async function startPreviewSession() {
   ctx.roundRect(58, 596, 330, 16, 8);
   ctx.roundRect(58, 630, 220, 16, 8);
   ctx.fill();
-  if (previewStream) { previewStream.getTracks().forEach((track) => track.stop()); previewStream = null; }
-  previewStream = canvas.captureStream(30);
-  await nextTick();
-  if (video.value) {
-    video.value.srcObject = previewStream;
-    captureStreamReady.value = true;
-    void video.value.play().catch(() => {});
-  }
+  entry.stream = canvas.captureStream(30);
+  await bindStream(entry);
 }
 
 async function stopMirror(showMessage = true) {
-  const current = session.value;
-  if (previewMode.value) {
-    closePeer();
-    session.value = null;
-    runtimeStatus.value = null;
+  const entry = activeEntry;
+  if (!entry) return true;
+  if (stoppingSessionId) return false;
+  if (!entry.id || entry.preview) {
+    disposeEntry(entry);
     return true;
   }
-  if (recording.value) await stopRecording();
-  // 多会话语义: 无激活会话时绝不下发 sessionId=null(新后端语义=停全部会话)
-  if (!current?.sessionId) return true;
   const ownsBusy = !busy.value;
   if (ownsBusy) busy.value = "stop";
-  stoppingSessionId = current.sessionId;
+  stoppingSessionId = entry.id;
   try {
-    await invoke("phone_mirror_stop_cmd", { sessionId: current.sessionId });
-    removeFromPool(current.sessionId);
-    closePeer();
-    if (!current || session.value?.sessionId === current.sessionId) {
-      session.value = null;
-      sessionDevice.value = null;
-      runtimeStatus.value = null;
-    }
+    if (recording.value) await stopRecording();
+    const result = await invoke("phone_mirror_stop_cmd", { sessionId: entry.id });
+    if (result?.ok === false) throw new Error(result.error || "停止投屏失败");
+    disposeEntry(entry);
     return true;
   } catch (reason) {
-    closePeer();
-    const message = reason?.message || String(reason);
-    if (showMessage) error.value = message;
-    if (current && session.value?.sessionId === current.sessionId) {
-      runtimeStatus.value = {
-        ...(runtimeStatus.value || {}),
-        state: "failed",
-        error: message,
-      };
-    }
+    if (showMessage && activeEntry === entry) error.value = reason?.message || String(reason);
     return false;
   } finally {
     stoppingSessionId = "";
@@ -982,12 +896,7 @@ async function changeQuality(value) {
   }
   const device = activeDevice.value;
   const stopped = await stopMirror(false);
-  if (!stopped) return;
-  if (device) {
-    if (device.transport !== "airplay") selectedKey.value = deviceKey(device);
-    await nextTick();
-    await startMirror(device);
-  }
+  if (stopped && !disposed && device) await startMirror(device);
 }
 
 // 壳内(WKWebView)不支持 blob 链接的 download 属性——会以 UUID 裸名落盘且无扩展名;
@@ -1738,7 +1647,7 @@ function openAirplay(mode = "start") {
 }
 
 async function startAirplayReceiver() {
-  if (airplayStarting.value || !providerAvailable("airplay")) return;
+  if (disposed || busy.value || airplayStarting.value || !providerAvailable("airplay")) return;
   if (session.value && sessionDevice.value?.transport === "airplay") {
     airplayOpen.value = false;
     showMirrorPreview.value = true;
@@ -1757,28 +1666,17 @@ async function startAirplayReceiver() {
     status: "ready",
     detail: null,
   };
-  if (previewMode.value) {
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    airplayStarting.value = false;
-    airplayError.value = "";
-    airplayReceiverName.value = "CC Flash - 预览 Mac";
-    airplayOpen.value = false;
-    sessionDevice.value = device;
-    showMirrorPreview.value = true;
-    await startPreviewSession();
-    return;
-  }
   try {
-    sessionDevice.value = device;
     showMirrorPreview.value = true;
     await startMirror(device);
+    if (disposed) return;
     if (!session.value) {
       airplayOpen.value = true;
       airplayError.value = error.value || "AirPlay 无线接收启动失败";
       showMirrorPreview.value = false;
       return;
     }
-    airplayReceiverName.value = session.value.deviceName || "CC Flash";
+    airplayReceiverName.value = previewMode.value ? "CC Flash - 预览 Mac" : session.value.deviceName || "CC Flash";
     airplayOpen.value = false;
   } catch (reason) {
     airplayOpen.value = true;
@@ -2087,18 +1985,23 @@ function statusFromEvent(payload) {
   const hasControl = payload.control && typeof payload.control === "object";
   if (payload.sessionId !== session.value?.sessionId) {
     // 后台会话: 池内快照跟随更新; 失败的会话自动关闭并移出池(不影响当前预览)
-    const entry = findPoolBySession(payload.sessionId);
+    const entry = sessionPool.get(payload.sessionId);
     if (entry) {
       if (payload.state === "failed") {
-        removeFromPool(payload.sessionId);
-        try { entry.peer?.close(); } catch (e) { /* 已关闭忽略 */ }
+        disposeEntry(entry);
         return;
       }
-      entry.session = { ...entry.session, ...payload };
+      if (hasControl) entry.session = { ...entry.session, control: payload.control };
+      if ("airplayPin" in payload) entry.pin = payload.airplayPin || "";
+      entry.receiving = payload.state === "streaming";
       entry.status = payload;
-    }
-    if (hasControl) {
-      pendingControlEvent = { sessionId: payload.sessionId, control: payload.control };
+    } else if (activeEntry && !activeEntry.id) {
+      // 启动响应前可能先收到状态；只重放本次启动最终确认的 ID。
+      const events = activeEntry.pendingControlEvents;
+      const previous = events.get(payload.sessionId);
+      if (previous?.state !== "failed") {
+        events.set(payload.sessionId, { ...previous, ...payload, control: payload.control || previous?.control });
+      }
     }
     return;
   }
@@ -2106,7 +2009,6 @@ function statusFromEvent(payload) {
   runtimeStatus.value = payload;
   if (hasControl) {
     session.value = { ...session.value, control: payload.control };
-    pendingControlEvent = null;
   }
   if (Object.prototype.hasOwnProperty.call(payload, "airplayPin")) {
     airplayPin.value = payload.airplayPin || "";
@@ -2116,15 +2018,17 @@ function statusFromEvent(payload) {
     if (payload.state === "starting" || payload.state === "capturing") airplayReceiving.value = false;
   }
   if (payload.state === "failed") {
-    closePeer();
-    session.value = null;
-    error.value = payload.error || "手机投屏采集已失败";
+    failEntry(activeEntry, payload.error || "手机投屏采集已失败");
   }
 }
 
+function disposeSessions() {
+  disposeEntry(activeEntry);
+  for (const entry of sessionPool.values()) disposeEntry(entry);
+}
+
 function handlePageHide() {
-  releaseInput();
-  if (!previewMode.value) void stopMirror(false);
+  disposeSessions();
 }
 
 function handleWindowBlur() {
@@ -2233,19 +2137,10 @@ onUnmounted(() => {
   window.removeEventListener("keydown", handleKeydown);
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
   document.removeEventListener("fullscreenchange", handleFullscreenChange);
-  document.removeEventListener("pointerlockchange", handlePointerLockChange);
   unlistenFsResize?.();
   unlistenStatus?.();
   stopAndroidQr();
-  closePeer();
-  // P1(2026-12-23 前端审计): 遍历 sessionPool 逐个停——卸载时只停当前会话
-  // 会把 park 进池的其他设备变成孤儿会话(后端持续推流占带宽)
-  for (const entry of sessionPool.values()) {
-    if (entry.sessionId) {
-      invoke("phone_mirror_stop_cmd", { serial: entry.session.serial }).catch(() => {});
-    }
-  }
-  void stopMirror(false);
+  disposeSessions();
 });
 </script>
 

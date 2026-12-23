@@ -605,6 +605,14 @@ async fn share_ws(
         })
 }
 
+#[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+struct PhoneLink {
+    target: crate::phone_mirror::manager::RemotePhone,
+    epoch: u64,
+    offer: Option<tokio::sync::oneshot::Receiver<String>>,
+    deadline: Option<Instant>,
+}
+
 async fn handle_viewer_socket(
     mut socket: WebSocket,
     resume_token: Option<String>,
@@ -653,8 +661,40 @@ async fn handle_viewer_socket(
     let mut ping = tokio::time::interval(VIEWER_IDLE_PING);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut message_budget = MessageBudget::new(120, Duration::from_secs(1));
+    #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+    let mut phone: Option<PhoneLink> = None;
+    let mut phone_tick = tokio::time::interval(Duration::from_millis(100));
+    phone_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+        let watching_phone = phone.is_some();
+        #[cfg(not(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android"))))]
+        let watching_phone = false;
         tokio::select! {
+            _ = phone_tick.tick(), if watching_phone => {
+                #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+                if let Some(link) = phone.as_mut() {
+                    let epoch = supervisor().phone_control_epoch(&hello.session_id, &auth.viewer_id, auth.connection_seq);
+                    if epoch != Some(link.epoch) || link.target.stopped()
+                        || link.deadline.is_some_and(|d| Instant::now() >= d)
+                    {
+                        phone = None;
+                        send_error(&mut socket, "phone-mirror-ended", "手机投屏已结束、授权失效或协商超时", false).await;
+                    } else if let Some(rx) = &mut link.offer {
+                        if let Ok(sdp) = rx.try_recv() {
+                            link.offer = None;
+                            link.deadline = Some(Instant::now() + Duration::from_secs(10));
+                            let payload = serde_json::json!({
+                                "v": SHARE_PROTOCOL_VERSION, "type": "phone-mirror-offer",
+                                "sdp": sdp, "ice": [],
+                            });
+                            if socket.send(Message::Text(payload.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             message = socket.recv() => {
                 match message {
                     Some(Ok(Message::Text(text))) => {
@@ -663,6 +703,10 @@ async fn handle_viewer_socket(
                             continue;
                         }
                         if !message_budget.allow(Instant::now()) {
+                            #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+                            if phone.take().is_some() {
+                                send_error(&mut socket, "phone-mirror-ended", "消息过于频繁，手机投屏已停止", false).await;
+                            }
                             send_error(
                                 &mut socket,
                                 "rate-limited",
@@ -677,6 +721,8 @@ async fn handle_viewer_socket(
                             &auth.viewer_id,
                             &hello.session_id,
                             text.as_str(),
+                            #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+                            (auth.connection_seq, &mut phone),
                         ).await {
                             break;
                         }
@@ -740,6 +786,8 @@ async fn handle_viewer_socket(
             }
         }
     }
+    #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+    drop(phone);
     supervisor().viewer_disconnected(&hello.session_id, &auth.viewer_id, auth.connection_seq);
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
@@ -837,6 +885,8 @@ async fn handle_viewer_message(
     viewer_id: &str,
     session_id: &str,
     text: &str,
+    #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
+    (connection_seq, phone): (u64, &mut Option<PhoneLink>),
 ) -> bool {
     let message: ViewerMessage = match serde_json::from_str(text) {
         Ok(message) => message,
@@ -885,9 +935,11 @@ async fn handle_viewer_message(
             }
         },
         #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
-        "phone-mirror-start" => {
-            // 手机投屏远程观看+操控：要求该 viewer 已获得控制批准（V6 控制码链路）
-            if !supervisor().phone_control_allowed(session_id, viewer_id) {
+        "phone-mirror-start" | "phone-mirror-answer" | "phone-mirror-input" | "phone-mirror-stop" => {
+            let Some(epoch) = supervisor().phone_control_epoch(session_id, viewer_id, connection_seq)
+                .filter(|epoch| phone.as_ref().is_none_or(|link| link.epoch == *epoch))
+            else {
+                *phone = None;
                 send_error(
                     socket,
                     "phone-control-not-granted",
@@ -896,41 +948,48 @@ async fn handle_viewer_message(
                 )
                 .await;
                 return true;
+            };
+            if message.kind == "phone-mirror-stop" {
+                *phone = None;
+                let payload = serde_json::json!({
+                    "v": SHARE_PROTOCOL_VERSION, "type": "phone-mirror-stopped"
+                });
+                return socket.send(Message::Text(payload.to_string())).await.is_ok();
             }
-            match crate::phone_mirror::manager::remote_offer(session_id) {
-                Ok(offer) => {
-                    let ice: Vec<serde_json::Value> = Vec::new();
-                    let payload = serde_json::json!({
-                        "v": SHARE_PROTOCOL_VERSION,
-                        "type": "phone-mirror-offer",
-                        "sdp": offer,
-                        "ice": ice,
-                    });
-                    socket.send(Message::Text(payload.to_string())).await.is_ok()
-                }
-                Err(error) => {
-                    send_error(socket, "phone-mirror-offer-failed", &error, false).await;
-                    true
-                }
-            }
-        }
-        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
-        "phone-mirror-answer" => {
-            if !supervisor().phone_control_allowed(session_id, viewer_id) {
-                send_error(socket, "phone-control-not-granted", "手机投屏远程操控未获批准", false)
-                    .await;
-                return true;
-            }
-            let value = match serde_json::from_str::<serde_json::Value>(text) {
-                Ok(value) => value,
-                Err(_) => {
-                    send_error(socket, "phone-mirror-answer-invalid", "answer 格式无效", false).await;
+            if message.kind == "phone-mirror-start" {
+                if phone.is_some() {
                     return true;
                 }
+                match crate::phone_mirror::manager::RemotePhone::start() {
+                    Ok((target, offer)) => *phone = Some(PhoneLink {
+                        target, epoch, offer: Some(offer),
+                        deadline: Some(Instant::now() + Duration::from_secs(8)),
+                    }),
+                    Err(error) => send_error(socket, "phone-mirror-offer-failed", &error, false).await,
+                }
+                return true;
+            }
+            let Some(link) = phone.as_mut() else {
+                send_error(socket, "phone-mirror-inactive", "请先启动手机画面", false).await;
+                return true;
             };
-            let sdp = value.get("sdp").and_then(Value::as_str).unwrap_or_default();
-            match crate::phone_mirror::manager::remote_answer(session_id, sdp) {
+            if link.offer.is_some() || link.deadline.is_some_and(|d| Instant::now() >= d) {
+                *phone = None;
+                send_error(socket, "phone-mirror-inactive", "手机投屏尚未就绪或已超时", false).await;
+                return true;
+            }
+            let value = serde_json::from_str::<Value>(text).unwrap_or_default();
+            if message.kind == "phone-mirror-input" {
+                if let Err(error) = link.target.input(&value["event"]) {
+                    *phone = None;
+                    send_error(socket, "phone-mirror-input-failed", &error, false).await;
+                }
+                return true;
+            }
+            let sdp = value["sdp"].as_str().unwrap_or_default();
+            match link.target.answer(sdp) {
                 Ok(()) => {
+                    link.deadline = None;
                     let payload = serde_json::json!({
                         "v": SHARE_PROTOCOL_VERSION,
                         "type": "phone-mirror-answer-accepted"
@@ -938,50 +997,11 @@ async fn handle_viewer_message(
                     socket.send(Message::Text(payload.to_string())).await.is_ok()
                 }
                 Err(error) => {
+                    *phone = None;
                     send_error(socket, "phone-mirror-answer-failed", &error, false).await;
                     true
                 }
             }
-        }
-        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
-        "phone-mirror-input" => {
-            if !supervisor().phone_control_allowed(session_id, viewer_id) {
-                send_error(socket, "phone-control-not-granted", "手机投屏远程操控未获批准", false)
-                    .await;
-                return true;
-            }
-            let value = match serde_json::from_str::<serde_json::Value>(text) {
-                Ok(value) => value,
-                Err(_) => {
-                    send_error(socket, "phone-mirror-input-invalid", "输入事件格式无效", false).await;
-                    return true;
-                }
-            };
-            let event = value.get("event").cloned().unwrap_or(value);
-            match crate::phone_mirror::manager::remote_input_json(session_id, &event) {
-                Ok(()) => true,
-                Err(error) => {
-                    send_error(socket, "phone-mirror-input-failed", &error, false).await;
-                    true
-                }
-            }
-        }
-        #[cfg(all(feature = "share-desktop", feature = "phone-mirror", not(target_os = "android")))]
-        "phone-mirror-stop" => {
-            // 与同组 start/answer/input 同口径：停远控通道需该 viewer 已获控制批准
-            // (2026-12-22 深检 P2-11: 唯此分支漏门控, 仅观看端可断他人远控画面)
-            if !supervisor().phone_control_allowed(session_id, viewer_id) {
-                send_error(
-                    socket,
-                    "phone-control-not-granted",
-                    "手机投屏远程操控未获批准：请先取得对宿主的控制权",
-                    false,
-                )
-                .await;
-                return true;
-            }
-            crate::phone_mirror::manager::remote_stop(session_id);
-            true
         }
         "start-input" => match supervisor().start_input(session_id, viewer_id, message.epoch) {
             Ok(snapshot) => send_state(socket, &snapshot).await.is_ok(),

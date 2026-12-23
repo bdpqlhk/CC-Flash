@@ -152,9 +152,11 @@ test("phone mirror reports decoder telemetry and renders adaptive quality status
     mirror,
     /<span v-if="streaming && adaptiveBadge" class="pm-adaptive" :class="'is-' \+ adaptiveBadge\.tone" :title="adaptiveTitle">\{\{ adaptiveBadge\.label \}\}<\/span>/,
   );
-  for (const label of ["自适应 · 稳定", "已降档", "回升中", "切换中", "固定画质"]) {
+  for (const label of ["自适应 · 稳定", "已降档", "回升中", "切换中"]) {
     assert.ok(mirror.includes(`"${label}"`), `missing adaptive badge label: ${label}`);
   }
+  // 固定画质设备不展示徽章(2026-12-23 用户决策: unsupported → null)
+  assert.ok(!mirror.includes(`"固定画质"`), "固定画质 badge 应已移除");
   assert.match(mirror, /if \(adaptive\.switching\) return \{ tone: "switching", label: "切换中" \};/);
   assert.match(mirror, /当前档位：/);
   assert.match(mirror, /目标帧率：/);
