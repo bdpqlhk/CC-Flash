@@ -1083,7 +1083,7 @@ onUnmounted(() => {
                 </div>
                 <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
               </div>
-              <div v-if="busy === 'code-connect'" class="ap-connect-stage" role="status" aria-live="polite">
+              <div class="ap-connect-stage" :class="{ visible: busy === 'code-connect' }" role="status" aria-live="polite">
                 <span>{{ connectStage }}</span>
                 <button class="ap-link" type="button" @click="cancelConnect">取消等待</button>
               </div>
@@ -1231,7 +1231,7 @@ onUnmounted(() => {
               <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
                 {{ busy === "code-connect" ? "连接中…" : "连接控制" }}
               </button>
-              <div v-if="busy === 'code-connect'" class="ap-connect-stage" role="status" aria-live="polite">
+              <div class="ap-connect-stage" :class="{ visible: busy === 'code-connect' }" role="status" aria-live="polite">
                 <span>{{ connectStage }}</span>
                 <button class="ap-link" type="button" @click="cancelConnect">取消等待</button>
               </div>
@@ -1574,6 +1574,11 @@ onUnmounted(() => {
 }
 .ap-code-hint { margin: 8px 0 0; color: var(--rw-muted); font-size: 11.5px; line-height: 1.5; }
 .ap-code-connect { width: 100%; min-height: 42px; margin-top: 12px; font-size: 13px; }
+/* 连接状态文案区: 常驻占位 + visibility 切换(不抖高度), 消除连续点击整页抖动 */
+.ap-connect-stage { min-height: 28px; margin-top: 8px; display: flex; align-items: center; gap: 10px; visibility: hidden; }
+.ap-connect-stage.visible { visibility: visible; }
+.ap-connect-stage span { color: var(--rw-muted); font-size: 12px; }
+.ap-connect-stage .ap-link { color: var(--accent-text); font-size: 12px; cursor: pointer; }
 .ap-device-list { display: grid; align-content: start; }
 .ap-device-row { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rw-line); }
 .ap-device-row:last-child { border-bottom: 0; }
