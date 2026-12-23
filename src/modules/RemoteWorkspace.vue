@@ -1741,7 +1741,7 @@ onUnmounted(() => {
   border-color: var(--card-border);
 }
 .ap-code-box {
-  border-color: var(--card-border);
+  border-color: var(--text3);
   background: var(--bg2);
   color: var(--text);
 }
