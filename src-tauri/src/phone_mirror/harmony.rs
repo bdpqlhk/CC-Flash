@@ -34,32 +34,6 @@ const UNPACK200_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unpack200
 #[cfg(feature = "mirror-harmony")]
 const HARMONY_BRIDGE_JAR_ZST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/harmony-bridge.jar.zst"));
-#[cfg(feature = "mirror-harmony")]
-static VIDEO_BRIDGE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
-    decode_zstd(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/harmony-video-bridge.zst"
-    )))
-    .expect("鸿蒙视频桥内嵌资源损坏")
-});
-
-/// 视频桥双源：dist-full 内嵌；按需构建读组件目录。
-fn video_bridge_bytes(data_dir: &Path) -> Result<Vec<u8>, ComponentResourceError> {
-    let _ = &data_dir; // mirror-harmony 走内嵌，不需要目录；非内嵌形态由下方使用
-    #[cfg(feature = "mirror-harmony")]
-    {
-        // 互斥 cfg 块作为函数尾表达式(与下方组件分支二选一, clippy: return 多余)
-        Ok(VIDEO_BRIDGE.as_slice().to_vec())
-    }
-    #[cfg(not(feature = "mirror-harmony"))]
-    let _ = &data_dir;
-    #[cfg(not(feature = "mirror-harmony"))]
-    component_bytes(
-        data_dir,
-        &super::component_store::HARMONY_VIDEO_BRIDGE,
-        None,
-    )
-}
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const HARMONY_STOP_MODE: StopMode = StopMode::Graceful(Duration::from_secs(5));
 static HOSCRCPY_MATERIALIZE_LOCK: Mutex<()> = Mutex::new(());
@@ -303,12 +277,20 @@ impl HarmonyProvider {
             .map_err(|error| error.to_string())?;
         let bridge = materialize_harmony_bridge(&self.data_dir, &dir)
             .map_err(|error| error.to_string())?;
-        let video = write_resource(
-            &dir,
-            "harmony-video-bridge",
-            &video_bridge_bytes(&self.data_dir).map_err(|error| error.to_string())?,
-            true,
-        )?;
+        // 视频桥 Rust 化(2026-12-23): 引擎二进制以 harmony-bridge 文件名放入会话目录,
+        // Java 编排器按原约定拉起(argv[0] 基名分发进 --harmony-bridge 模式);
+        // Swift 二进制与 swiftc 构建链退役。CCFLASH_HARMONY_BRIDGE=swift 可回退 A/B。
+        let engine = crate::engine_pack::ensure_engine_resolved()
+            .map_err(|error| format!("鸿蒙引擎能力包未就绪: {error}"))?;
+        let video = dir.join("harmony-bridge");
+        std::fs::copy(&engine, &video)
+            .map_err(|error| format!("复制引擎为鸿蒙视频桥失败: {error}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&video, std::fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("设置鸿蒙视频桥执行权限失败: {error}"))?;
+        }
         Ok((hosscrcpy, bridge, video))
     }
 }

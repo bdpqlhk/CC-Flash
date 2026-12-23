@@ -766,6 +766,7 @@ dependencies = [
  "enigo",
  "futures-util",
  "getrandom 0.2.17",
+ "image",
  "libc",
  "openh264",
  "rightkit-power",
@@ -2581,6 +2582,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

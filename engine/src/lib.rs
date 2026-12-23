@@ -7,3 +7,5 @@ pub mod protocol;
 pub mod media;
 pub mod share;
 pub mod video_host;
+/// 鸿蒙视频桥(纯 Rust 转码, 替代 harmony-video-bridge Swift 二进制)。
+pub mod harmony_bridge;

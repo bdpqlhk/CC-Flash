@@ -38,6 +38,13 @@ serde_json = "1"
 getrandom = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "io-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# openh264 双用: 非 macOS 软编(encode.rs) + harmony 桥 Rust 化的软解(decoder)
+# (2026-12-23: 原挂 not(macos) 门控, 桥需要 mac 上的解码器 → 无条件依赖,
+#  mac 构建多付 ~1MB, 替代 Swift 桥的组成部分, 净体积仍下降)
+openh264 = "0.6"
+# JPEG 解码/编码(harmony 桥首帧引导与观察快照); 版本对齐 xcap 内部 re-export,
+# 避免 ImageBuffer 跨版本类型不兼容。
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 xcap = { version = "0.10", default-features = false }
@@ -48,12 +55,6 @@ rtc = "0.21.3"
 async-trait = "0.1"
 bytes = "1"
 
-
-# Windows/Linux 用 openh264 软编; macOS 用 VideoToolbox 硬件编码(encode_vt.rs)。
-# 与 engine/src/share/encode.rs 的 cfg(not(target_os = "macos")) 使用点一一对应;
-# 2026-12-22 深检 P2-40: 能力包拆分时依赖未跟走, 非 macOS 目标 E0433 无法编译。
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-openh264 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

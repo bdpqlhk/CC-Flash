@@ -5,9 +5,10 @@
 #![allow(dead_code)] // 部分 pub 项供主 crate 协议侧演化; 引擎内部按 cfg 组合存在死代码
 
 pub mod capture;
-mod encode;
+// harmony 桥(纯 Rust 转码)与 media_pipeline 同为 crate 内消费者 → pub(crate)
+pub(crate) mod encode;
 #[cfg(target_os = "macos")]
-mod encode_vt;
+pub(crate) mod encode_vt;
 mod input_gate;
 mod media_pipeline;
 #[cfg(all(feature = "share-input", target_os = "windows"))]
