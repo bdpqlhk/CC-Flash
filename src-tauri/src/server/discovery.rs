@@ -378,7 +378,7 @@ fn dedup_restore_entries(
     let mut best: std::collections::HashMap<(String, String), (f64, String)> =
         std::collections::HashMap::new();
     for (ip, e) in m.iter() {
-        let key = (e.nickname.clone(), e.platform.clone());
+        let key = (normalize_nick_key(&e.nickname), e.platform.clone());
         match best.get(&key) {
             Some((best_at, _)) if *best_at >= e.seen_at => {}
             _ => {
@@ -389,6 +389,13 @@ fn dedup_restore_entries(
     best.into_iter()
         .map(|(key, (_, ip))| (key, ip))
         .collect()
+}
+
+/// 昵称归一键(深挖 2026-12-23): 同一台设备的昵称会因输入法/空格/大小写漂移出
+/// 多种写法("Xiaomi 17 Pro Max-Q"/"Xiaomi17ProMax"/"Xiaomi 17Pro Max"), 归一后
+/// 合并为一条; 真实宣告仍以实时条目出现, 不丢设备。
+fn normalize_nick_key(nick: &str) -> String {
+    nick.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
 }
 
 pub(crate) fn restore_cached_devices() {
@@ -431,8 +438,10 @@ pub(crate) fn restore_cached_devices() {
                 nickname: e.nickname.clone(),
                 platform: e.platform.clone(),
                 busy: false,
-                // 重启恢复的上次设备: 从启动时刻起算 1 分钟显示窗口, 之后随 TTL 移除
-                last_seen: now,
+                // 重启恢复的上次设备: 显示窗口 60 秒, 但在线态必须为离线 ——
+                // 占位本质是"上次设备", 盖当前时间会让它伪装在线 12 秒误导用户
+                // (2026-12-23 二次实锤: 启动截图一排绿点"在线")。宽限+1 秒即离线态。
+                last_seen: now - (PEER_ONLINE_GRACE_SECS + 1.0),
                 token: String::new(),
                 reachable: None,
                 reach_checked_at: 0.0,
@@ -4174,6 +4183,16 @@ mod restore_dedup_tests {
                 seen_at: 250.0,
             },
         );
+        // 昵称空格/大小写漂移合并(归一化): seen 400 最新 → 代表切到它
+        m.insert(
+            "10.0.0.12".into(),
+            NickEntry {
+                nickname: "cc flash 电脑".into(),
+                platform: "macos".into(),
+                port: 1688,
+                seen_at: 400.0,
+            },
+        );
         // 昵称不同不合并
         m.insert("10.0.0.11".into(), NickEntry {
             nickname: "hank".into(),
@@ -4182,17 +4201,18 @@ mod restore_dedup_tests {
             seen_at: 150.0,
         });
         let dedup = dedup_restore_entries(&m);
-        assert_eq!(dedup.len(), 3, "同名同平台折叠为最新一条");
+        assert_eq!(dedup.len(), 3, "同名同平台(归一化后)折叠为最新一条");
+        // 返回映射的键即归一键(查询也用归一形式)
         assert_eq!(
             dedup
-                .get(&("CC Flash 电脑".to_string(), "macos".to_string()))
+                .get(&("ccflash电脑".to_string(), "macos".to_string()))
                 .map(String::as_str),
-            Some("169.254.3.4"),
-            "取 seen_at 最新代表"
+            Some("10.0.0.12"),
+            "归一化后取 seen_at 最新代表"
         );
         assert_eq!(
             dedup
-                .get(&("CC Flash 电脑".to_string(), "ios".to_string()))
+                .get(&("ccflash电脑".to_string(), "ios".to_string()))
                 .map(String::as_str),
             Some("10.0.0.10")
         );
