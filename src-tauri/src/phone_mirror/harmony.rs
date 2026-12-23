@@ -282,9 +282,18 @@ impl HarmonyProvider {
         // Swift 二进制与 swiftc 构建链退役。CCFLASH_HARMONY_BRIDGE=swift 可回退 A/B。
         let engine = crate::engine_pack::ensure_engine_resolved()
             .map_err(|error| format!("鸿蒙引擎能力包未就绪: {error}"))?;
-        let video = dir.join("harmony-bridge");
-        std::fs::copy(&engine, &video)
-            .map_err(|error| format!("复制引擎为鸿蒙视频桥失败: {error}"))?;
+        // sha256 哈希命名防并发覆盖(2026-12-23 深挖 P2: 固定名在并发会话/双实例
+        // 下 open-for-write 会 ETXTBSY/sharing violation; 与同文件 886 行 jar
+        // 的内容哈希命名模式对齐)
+        let engine_data = std::fs::read(&engine)
+            .map_err(|error| format!("读取引擎二进制失败: {error}"))?;
+        let digest = format!("{:x}", sha2::Sha256::digest(&engine_data));
+        let short_hash = &digest[..12];
+        let video = dir.join(format!("harmony-bridge-{short_hash}"));
+        if !video.exists() {
+            std::fs::copy(&engine, &video)
+                .map_err(|error| format!("复制引擎为鸿蒙视频桥失败: {error}"))?;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

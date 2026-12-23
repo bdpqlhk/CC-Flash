@@ -1270,7 +1270,14 @@ pub(crate) fn parse_announce(
     }
     let clean = |s: &str| {
         s.chars()
-            .filter(|c| !c.is_control() && !('\u{202A}'..='\u{202E}').contains(c))
+            .filter(|c| {
+                !c.is_control()
+                    && !matches!(
+                        c,
+                        '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                    )
+            })
             .take(24)
             .collect::<String>()
     };

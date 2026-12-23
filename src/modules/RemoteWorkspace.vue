@@ -941,6 +941,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  connectGeneration += 1;
+  if (connectStageTimer) { clearInterval(connectStageTimer); connectStageTimer = 0; }
   clearInterval(pollTimer);
   clearInterval(mirrorSessionTimer);
   if (codeCopiedTimer) { clearTimeout(codeCopiedTimer); codeCopiedTimer = 0; }
@@ -1125,7 +1127,7 @@ onUnmounted(() => {
                   <button class="ap-btn small primary" type="button" :disabled="!!busy" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
                     {{ busy === "code-connect" ? "连接中…" : "连接" }}
                   </button>
-                  <button class="ap-btn small" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.deviceId}` ? "移除中…" : "移除" }}</button>
+                  <button class="ap-btn small" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.device.deviceId}` ? "移除中…" : "移除" }}</button>
                 </div>
               </div>
               <div v-else class="ap-connect-empty">
@@ -1186,7 +1188,7 @@ onUnmounted(() => {
                     <button class="ap-btn small primary" type="button" :disabled="!!busy" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
                       {{ busy === "trusted-connect" ? "连接中…" : "连接" }}
                     </button>
-                    <button class="ap-btn small danger" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.deviceId}` ? "移除中…" : "移除" }}</button>
+                    <button class="ap-btn small danger" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.device.deviceId}` ? "移除中…" : "移除" }}</button>
                   </div>
                 </div>
               </template>

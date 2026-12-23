@@ -29,8 +29,16 @@ impl AdbRuntime {
             let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
         }
         home = home.canonicalize().unwrap_or(home);
+        // 组件目录前置检查(2026-12-23 深挖: 无此检查则每次扫描重复下载 4-9MB)
+        let component_dir = data_dir.join("phone-mirror").join("components").join("android-tools");
+        let component_adb = if cfg!(target_os = "windows") {
+            component_dir.join("adb.exe")
+        } else {
+            component_dir.join("adb")
+        };
         let path = match find_adb_binary() {
             Some(path) => path,
+            None if component_adb.is_file() => component_adb,
             // 系统无 adb → 组件仓库按需下载(2026-12-23 中改): platform-tools
             // 纳入组件体系, 全新设备开箱即用。阻塞下载, 调用方在 blocking 语境。
             None => Self::ensure_adb_component(data_dir)?,
@@ -172,6 +180,10 @@ pub(crate) fn path(&self) -> &Path {
     }
 
     pub(crate) fn pair(&self, address: &str, code: &str) -> Result<(), String> {
+        // 入口校验(2026-12-23 深挖 P3: 与 model.rs validate_pair_code 口径对齐)
+        if !code.chars().all(|c| c.is_ascii_digit()) || code.len() != 6 {
+            return Err("配对码必须是 6 位数字".into());
+        }
         validate_private_address(address)?;
         let output = self
             .run(&["pair", address, code], PAIR_TIMEOUT)
@@ -413,6 +425,10 @@ pub(crate) fn parse_devices(text: &str) -> Vec<MirrorDevice> {
         let Some(serial) = columns.next() else {
             continue;
         };
+        // 对齐 harmony 口径: 拒绝以'-'开头(参数解析歧义)与超长(256) serial
+        if serial.starts_with('-') || serial.len() > 256 {
+            continue;
+        }
         let Some(state) = columns.next() else {
             continue;
         };

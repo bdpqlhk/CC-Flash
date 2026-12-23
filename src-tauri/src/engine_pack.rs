@@ -36,13 +36,9 @@ fn resolved_data_dir() -> Result<&'static Path, String> {
     // 即死在 DATA_DIR 未初始化, viewer 被吞成"未开启连接码直接控制")。
     // 回退 = ui_pref_dir(): 与发布版 app_data_dir 同目录(cfg! debug 分叉仅影响
     // debug 构建的调试目录, 发布版两者一致), 推导一次后缓存, 语义与注入等价。
-    static FALLBACK: OnceLock<PathBuf> = OnceLock::new();
-    let dir = FALLBACK.get_or_init(|| {
-        crate::server::chat::ui_pref_dir().unwrap_or_else(|| {
-            std::env::temp_dir().join("ccflash-engine-fallback")
-        })
-    });
-    let _ = DATA_DIR.set(dir.clone());
+    let dir = crate::server::chat::ui_pref_dir()
+        .ok_or_else(|| "共享能力包目录未初始化(服务未就绪): 无法定位应用数据目录".to_string())?;
+    let _ = DATA_DIR.set(dir);
     DATA_DIR
         .get()
         .map(|p| p.as_path())
@@ -52,6 +48,9 @@ fn resolved_data_dir() -> Result<&'static Path, String> {
 /// 组件平台目录名(component_store 布局)。
 const ENGINE_PLATFORM: &str = "desktop-engine";
 /// 解压后的引擎二进制固定文件名。
+#[cfg(target_os = "windows")]
+const ENGINE_BINARY: &str = "ccflash-engine.exe";
+#[cfg(not(target_os = "windows"))]
 const ENGINE_BINARY: &str = "ccflash-engine";
 
 // --- 平台目标标识与包指纹(scripts/engine-pack.sh 产出后回填; 资源变更必须同步) ---

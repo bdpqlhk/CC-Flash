@@ -30,7 +30,10 @@ esac
 mkdir -p "$OUT_DIR"
 echo "==> 构建 ccflash-engine ($TRIPLE)"
 cargo build --release -p ccflash-engine --target "$TRIPLE"
-BIN="$ROOT/target/$TRIPLE/release/ccflash-engine"
+case "$TRIPLE" in
+  *windows*) BIN="$ROOT/target/$TRIPLE/release/ccflash-engine.exe" ;;
+  *)         BIN="$ROOT/target/$TRIPLE/release/ccflash-engine" ;;
+esac
 [[ -f "$BIN" ]] || { echo "✘ 未找到 $BIN"; exit 1; }
 
 BIN_BASENAME="ccflash-engine"
