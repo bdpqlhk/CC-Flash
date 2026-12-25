@@ -685,8 +685,15 @@ pub fn phone_mirror_diagnostics_cmd(
         });
         diagnostics["adbComponentPath"] = json!(super::adb::AdbRuntime::component_adb_binary(&dir)
             .map(|path| path.display().to_string()));
-        diagnostics["hdcComponentPath"] = json!(super::harmony::component_hdc_binary(&dir)
-            .map(|path| path.display().to_string()));
+        #[cfg(target_os = "macos")]
+        {
+            diagnostics["hdcComponentPath"] = json!(super::harmony::component_hdc_binary(&dir)
+                .map(|path| path.display().to_string()));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            diagnostics["hdcComponentPath"] = json!(null);
+        }
         diagnostics
     }
     #[cfg(not(all(feature = "phone-mirror", desktop)))]
@@ -760,6 +767,7 @@ mod date_tests {
     }
 }
 
+#[cfg(all(feature = "phone-mirror", desktop))]
 fn component_group_status(
     dir: &std::path::Path,
     id: &'static str,
@@ -798,57 +806,58 @@ fn component_group_status(
 /// 组件区状态清单装配(功能触发确认框与组件区共用同一数据源)。
 #[cfg(all(feature = "phone-mirror", desktop))]
 fn component_groups(dir: &std::path::Path) -> Vec<Value> {
-    vec![
-            component_group_status(
-                dir,
-                "engine",
-                "共享能力包",
-                "桌面共享与手机投屏画面的引擎进程（首用必装）",
-                vec![crate::engine_pack::engine_spec()],
-                crate::engine_pack::engine_available(dir)
-                    && crate::engine_pack::engine_executable(dir).is_some(),
-            ),
-            component_group_status(
-                dir,
-                "adb",
-                "Android ADB 工具",
-                "安卓设备扫描、无线调试、USB/无线投屏依赖",
-                vec![super::component_store::adb_tool_spec()],
-                super::adb::AdbRuntime::component_adb_binary(dir).is_some(),
-            ),
-            component_group_status(
-                dir,
-                "hdc",
-                "鸿蒙 HDC 工具",
-                "鸿蒙设备连接与投屏依赖",
-                vec![super::component_store::hdc_tool_spec()],
-                super::harmony::component_hdc_binary(dir).is_some(),
-            ),
-            component_group_status(
-                dir,
-                "harmony",
-                "鸿蒙投屏组件",
-                "鸿蒙设备画面采集与解码（hosscrcpy + 视频桥 + unpack200）",
-                super::component_store::harmony_specs(),
-                super::component_store::missing_specs(
-                    dir,
-                    &super::component_store::harmony_specs(),
-                )
+    let mut groups = vec![
+        component_group_status(
+            dir,
+            "engine",
+            "共享能力包",
+            "桌面共享与手机投屏画面的引擎进程（首用必装）",
+            vec![crate::engine_pack::engine_spec()],
+            crate::engine_pack::engine_available(dir)
+                && crate::engine_pack::engine_executable(dir).is_some(),
+        ),
+        component_group_status(
+            dir,
+            "adb",
+            "Android ADB 工具",
+            "安卓设备扫描、无线调试、USB/无线投屏依赖",
+            vec![super::component_store::adb_tool_spec()],
+            super::adb::AdbRuntime::component_adb_binary(dir).is_some(),
+        ),
+    ];
+    // 鸿蒙链路仅 macOS(harmony 模块 macos 门控): 非 mac 平台不展示该组
+    #[cfg(target_os = "macos")]
+    {
+        groups.push(component_group_status(
+            dir,
+            "hdc",
+            "鸿蒙 HDC 工具",
+            "鸿蒙设备连接与投屏依赖",
+            vec![super::component_store::hdc_tool_spec()],
+            super::harmony::component_hdc_binary(dir).is_some(),
+        ));
+        groups.push(component_group_status(
+            dir,
+            "harmony",
+            "鸿蒙投屏组件",
+            "鸿蒙设备画面采集与解码（hosscrcpy + 视频桥 + unpack200）",
+            super::component_store::harmony_specs(),
+            super::component_store::missing_specs(dir, &super::component_store::harmony_specs())
                 .is_empty(),
-            ),
-            component_group_status(
-                dir,
-                "airplay",
-                "iPhone 无线投屏组件",
-                "iPhone 无线投屏接收（AirPlay 接收器 + 视频桥）",
-                super::component_store::airplay_specs(),
-                super::component_store::missing_specs(
-                    dir,
-                    &super::component_store::airplay_specs(),
-                )
-                .is_empty(),
-            ),
-        ]
+        ));
+    }
+    // iPhone 无线投屏组件(接收器 Apple Silicon 版): 非 mac/arm 平台 specs 为 pending
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    groups.push(component_group_status(
+        dir,
+        "airplay",
+        "iPhone 无线投屏组件",
+        "iPhone 无线投屏接收（AirPlay 接收器 + 视频桥）",
+        super::component_store::airplay_specs(),
+        super::component_store::missing_specs(dir, &super::component_store::airplay_specs())
+            .is_empty(),
+    ));
+    groups
 }
 
 /// 组件区状态清单: 引擎能力包 / 安卓 ADB / 鸿蒙 HDC / 鸿蒙投屏 / iPhone 无线投屏。
@@ -970,7 +979,9 @@ pub async fn phone_mirror_component_download_cmd(
         let outcome = blocking(move || match id.as_str() {
             "engine" => crate::engine_pack::install_engine(&dir),
             "adb" => super::adb::AdbRuntime::install_adb_component(&dir),
+            #[cfg(target_os = "macos")]
             "hdc" => super::harmony::install_hdc_component(&dir),
+            #[cfg(target_os = "macos")]
             "harmony" => {
                 super::component_store::download_all(
                     &dir,
@@ -982,6 +993,7 @@ pub async fn phone_mirror_component_download_cmd(
                     &|| false,
                 )
             }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             "airplay" => {
                 super::component_store::download_all(
                     &dir,
