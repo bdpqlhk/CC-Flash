@@ -726,7 +726,7 @@ pub fn phone_mirror_session_cmd(window: tauri::WebviewWindow) -> Value {
 /// (系统已装工具或组件已落盘), 下载按钮只在未安装且平台已产包时出现。
 #[cfg(all(feature = "phone-mirror", desktop))]
 fn chrono_or_std_date(meta: &std::fs::Metadata) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
     let secs = meta
         .modified()
         .ok()
@@ -806,6 +806,8 @@ fn component_group_status(
 /// 组件区状态清单装配(功能触发确认框与组件区共用同一数据源)。
 #[cfg(all(feature = "phone-mirror", desktop))]
 fn component_groups(dir: &std::path::Path) -> Vec<Value> {
+    // 非 mac 平台 macos 组被 cfg 掉 → mut 未使用是预期(linux CI 实证)
+    #[allow(unused_mut)]
     let mut groups = vec![
         component_group_status(
             dir,
