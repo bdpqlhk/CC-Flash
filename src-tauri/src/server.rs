@@ -1,6 +1,6 @@
 //! 局域网文件服务(axum 重写版; 大体沿袭 Python 版 API 形态, 但已扩展
 //! 子目录/WebSocket 等 —— 与旧 Python 版及 ≤1.1.7 分片客户端不再兼容:
-//! 协议已改为单请求整文件直传, X-Upload-Offset/X-Upload-Id 头被忽略, 旧客户端
+//! 协议已改为单请求整文件直传, X-Upload-Offset 被忽略，X-Upload-Id 用于回执查询，旧客户端
 //! 分片上传会产生碎片文件, 需两端同版本配套使用)。
 //!
 //! API:
@@ -17,7 +17,7 @@
 //!   POST /api/chat            → 昵称截 20 字、消息上限 20 万字(超限 400, 可带 quote 引用快照)
 //!   DELETE /api/chat/{id}     → 删除单条消息
 //!   GET/POST/DELETE /api/clipboard → 同一服务下所有设备共用的文本剪贴板(2 万字上限)
-//!   DELETE /api/delete/*name  → 删除文件(支持子目录)
+//!   DELETE /api/delete-bound/*name → 删除文件(须回传列表的 X-CC-Share-Run)
 //!   POST /api/share-ticket    → 签发一次性下载票据(短时效分享链接)
 //!   POST /api/media-session   → 签发视频播放媒体会话票据
 //!   POST /api/hello           → 设备上线登记(昵称/平台, 驱动附近设备表)
@@ -41,7 +41,7 @@ use axum::{
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
@@ -193,6 +193,9 @@ async fn body_gate_mw(req: axum::extract::Request, next: axum::middleware::Next)
 
 fn router(share: PathBuf) -> Router {
     use tower_http::compression::Predicate as _; // .and() 的扩展方法
+    let mut run = [0u8; 16];
+    fill_random(&mut run);
+    let run = ShareRun(run.iter().map(|b| format!("{b:02x}")).collect());
     let router = Router::new()
         .route("/api/files", get(files))
         .route("/api/download/*name", get(download))
@@ -201,6 +204,9 @@ fn router(share: PathBuf) -> Router {
         .route("/api/upload_status", get(upload_status))
         .route("/api/upload_cancel", post(upload_cancel))
         .route("/api/delete/*name", delete(delete_file))
+        // The new client must never send a conditional delete to a legacy
+        // route that would ignore the condition.
+        .route("/api/delete-bound/*name", delete(delete_file))
         // 单条消息 20 万字符(UTF-8 中文 3B/emoji 4B) + 引用快照最坏约 1.6MB;
         // 256KB 只够 ASCII 2 万字, 会把合法的中文 20 万字符请求提前 413。
         // 2MB 覆盖消息+引用, 具体长度仍由 MSG_MAX_CHARS 校验。
@@ -290,5 +296,6 @@ fn router(share: PathBuf) -> Router {
             ),
         )
         .layer(tower_http::cors::CorsLayer::permissive()) // 桌面窗口跨源调用 API
+        .layer(Extension(run))
         .with_state(share)
 }

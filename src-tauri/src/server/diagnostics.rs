@@ -3,6 +3,8 @@
 //! crate 内路径 `crate::server::<item>` 由 server.rs 的 `pub use` 重导出保持不变。
 
 use super::*;
+use std::sync::{atomic::AtomicU32, Arc};
+use std::time::Instant;
 
 // ---- 诊断包 / 日志导出 / 悬浮球本地导入: 不依赖公网, 不新增压缩库 ---- //
 
@@ -178,7 +180,7 @@ pub(crate) fn redact_diagnostic_message(msg: &str, share: &Path) -> String {
     // 请求行结构化脱敏(按"请求结构"而非关键词): 下载/删除路径段 → <file>,
     // nick= 查询值 → <nick>。用游标扫描避免"替换结果仍含前缀"造成死循环。
     let mut s = replaced;
-    for pfx in ["/api/download/", "/api/delete/"] {
+    for pfx in ["/api/download/", "/api/delete/", "/api/delete-bound/"] {
         let mut out = String::with_capacity(s.len());
         let mut idx = 0;
         while let Some(rel) = s[idx..].find(pfx) {
@@ -504,76 +506,428 @@ pub(crate) fn save_text_to(path: &str, content: &str) -> serde_json::Value {
     }
 }
 
-use base64::Engine as _;
+struct CaptureExport {
+    path: String,
+    destination: PathBuf,
+    stage: PathBuf,
+    file: Option<std::fs::File>,
+    expected: u64,
+    written: u64,
+    last_write: Instant,
+}
 
-/// 投屏截图/录屏的壳内保存: 浏览器 download 属性在 WKWebView 里不生效
-/// (会被以 UUID 裸名落盘且无扩展名), 前端改为对话框选路径 + 分块追加二进制。
-/// mode: "begin" 建文件(带导出守卫), "append" 追加 base64 块。
+impl Drop for CaptureExport {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.stage.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.stage);
+        }
+    }
+}
+
+const CAPTURE_EXPORT_LIMIT: usize = 8;
+const CAPTURE_EXPORT_IDLE: Duration = Duration::from_secs(30 * 60);
+type CaptureSlot = Arc<Mutex<Option<CaptureExport>>>;
+
+struct CaptureReservation {
+    destination_key: Option<String>,
+    slot: CaptureSlot,
+}
+
+#[derive(Default)]
+struct CaptureExports {
+    entries: Mutex<HashMap<u32, CaptureReservation>>,
+    seq: AtomicU32,
+}
+
+impl CaptureExports {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<u32, CaptureReservation>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reap_idle(&self, now: Instant) {
+        let snapshot: Vec<_> = self
+            .entries()
+            .iter()
+            .map(|(&id, entry)| (id, Arc::clone(&entry.slot)))
+            .collect();
+        for (id, slot) in snapshot {
+            // A busy slot is doing I/O, not idle. Don't wait for it.
+            let mut state = match slot.try_lock() {
+                Ok(state) => state,
+                Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            if state.as_ref().is_some_and(|export| {
+                now.saturating_duration_since(export.last_write) >= CAPTURE_EXPORT_IDLE
+            }) {
+                self.finish(id, &mut state);
+            }
+        }
+    }
+
+    fn reserve(&self, slot: &CaptureSlot) -> Result<u32, String> {
+        let mut entries = self.entries();
+        if entries.len() >= CAPTURE_EXPORT_LIMIT {
+            return Err("保存任务过多，请稍后重试".into());
+        }
+        loop {
+            let id = self.seq.fetch_add(1, Ordering::Relaxed);
+            if let std::collections::hash_map::Entry::Vacant(entry) = entries.entry(id) {
+                entry.insert(CaptureReservation {
+                    destination_key: None,
+                    slot: Arc::clone(slot),
+                });
+                return Ok(id);
+            }
+        }
+    }
+
+    fn claim_destination(&self, id: u32, destination: &Path) -> Result<(), String> {
+        // The parent is canonical; fold case conservatively for case-insensitive volumes.
+        let key = destination.to_string_lossy().to_lowercase();
+        let mut entries = self.entries();
+        if entries
+            .values()
+            .any(|entry| entry.destination_key.as_ref() == Some(&key))
+        {
+            return Err("此位置已有保存任务，请稍后重试".into());
+        }
+        entries
+            .get_mut(&id)
+            .expect("reserved export")
+            .destination_key = Some(key);
+        Ok(())
+    }
+
+    fn finish(&self, id: u32, state: &mut Option<CaptureExport>) {
+        // Keep the reservation until close/unlink completes. The slot is still
+        // locked, so callers holding an old reference will see a terminal state.
+        drop(state.take());
+        self.entries().remove(&id);
+    }
+}
+
+fn begin_capture_export(
+    exports: &CaptureExports,
+    raw_path: &str,
+    expected: u64,
+) -> Result<u32, String> {
+    let path = Path::new(raw_path);
+    let name = path.file_name().ok_or("请选择保存位置")?;
+    exports.reap_idle(Instant::now());
+    let slot = Arc::new(Mutex::new(None));
+    let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let id = exports.reserve(&slot)?;
+    let result = (|| {
+        if export_path_blocked(path) {
+            return Err("不允许写入系统启动/密钥目录".into());
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let io_error = |e| format!("无法创建保存暂存文件: {e}");
+        std::fs::create_dir_all(parent).map_err(io_error)?;
+        let parent = parent.canonicalize().map_err(io_error)?;
+        let destination = parent.join(name);
+        if export_path_blocked(&destination) {
+            return Err("不允许写入系统启动/密钥目录".into());
+        }
+        exports.claim_destination(id, &destination)?;
+        for _ in 0..128 {
+            // Same-directory staging allows atomic replacement. A crash can
+            // leave a hidden stage that startup cannot safely reclaim.
+            let stage = import_temp_name(&parent);
+            if stage
+                .file_name()
+                .is_some_and(|stage_name| name.eq_ignore_ascii_case(stage_name))
+            {
+                continue;
+            }
+            let file = match std::fs::File::create_new(&stage) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(io_error(e)),
+            };
+            *state = Some(CaptureExport {
+                path: raw_path.to_owned(),
+                destination,
+                stage,
+                file: Some(file),
+                expected,
+                written: 0,
+                last_write: Instant::now(),
+            });
+            return Ok(id);
+        }
+        Err("无法分配保存暂存文件".into())
+    })();
+    if result.is_err() {
+        exports.finish(id, &mut state);
+    }
+    result
+}
+
+pub(crate) fn capture_export_step(
+    path: &str,
+    chunk_base64: &str,
+    mode: &str,
+    export_id: Option<u32>,
+    expected_bytes: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    static EXPORTS: OnceLock<CaptureExports> = OnceLock::new();
+    capture_export_step_in(
+        EXPORTS.get_or_init(Default::default),
+        path,
+        chunk_base64,
+        mode,
+        export_id,
+        expected_bytes,
+    )
+}
+
+fn capture_export_step_in(
+    exports: &CaptureExports,
+    path: &str,
+    chunk_base64: &str,
+    mode: &str,
+    export_id: Option<u32>,
+    expected_bytes: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+
+    const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    if mode == "begin" {
+        let expected = expected_bytes
+            .filter(|n| (1..=MAX_TOTAL_BYTES).contains(n))
+            .ok_or("文件为空或超过 4 GiB 上限")?;
+        let id = begin_capture_export(exports, path, expected)?;
+        return Ok(json!({ "ok": true, "exportId": id }));
+    }
+
+    let id = export_id.ok_or("缺少保存任务编号")?;
+    let ended = || {
+        if mode == "abort" {
+            Ok(json!({ "ok": true }))
+        } else {
+            Err("保存任务已结束，请重试".into())
+        }
+    };
+    let slot = exports
+        .entries()
+        .get(&id)
+        .map(|entry| Arc::clone(&entry.slot));
+    let Some(slot) = slot else {
+        return ended();
+    };
+    // Not FIFO; abort cannot interrupt a blocking write or a commit in progress.
+    let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(export) = state.as_mut() else {
+        return ended();
+    };
+    if export.path != path {
+        return Err("保存位置与任务不符".into());
+    }
+    let result = apply_capture_step(export, chunk_base64, mode);
+    if mode != "append" || result.is_err() {
+        exports.finish(id, &mut state);
+    }
+    result
+}
+
+fn apply_capture_step(
+    export: &mut CaptureExport,
+    chunk_base64: &str,
+    mode: &str,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    use serde_json::json;
+
+    const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+    if mode == "abort" {
+        return Ok(json!({ "ok": true }));
+    }
+    if export_path_blocked(Path::new(&export.path)) || export_path_blocked(&export.destination) {
+        return Err("不允许写入系统启动/密钥目录".into());
+    }
+
+    match mode {
+        "append" => {
+            if chunk_base64.len() > MAX_CHUNK_BYTES.div_ceil(3) * 4 {
+                return Err("分块过大".into());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(chunk_base64)
+                .map_err(|e| format!("分块解码失败: {e}"))?;
+            if bytes.is_empty() || bytes.len() > MAX_CHUNK_BYTES {
+                return Err("分块大小无效".into());
+            }
+            let len = bytes.len() as u64;
+            if export.written + len > export.expected {
+                return Err("写入超过预期文件大小".into());
+            }
+            export
+                .file
+                .as_mut()
+                .expect("open export")
+                .write_all(&bytes)
+                .map_err(|e| format!("写入失败: {e}"))?;
+            export.written += len;
+            export.last_write = Instant::now();
+            Ok(json!({ "ok": true, "bytes": len }))
+        }
+        "commit" => {
+            if export.written != export.expected {
+                return Err("文件尚未写完，请重试".into());
+            }
+            let file = export.file.take().expect("open export");
+            file.sync_all()
+                .map_err(|e| format!("暂存文件同步失败: {e}"))?;
+            drop(file);
+            // Same-directory replacement in one operation, including on Windows.
+            // Never remove or move the old destination out of the way first.
+            std::fs::rename(&export.stage, &export.destination)
+                .map_err(|e| format!("无法替换目标文件: {e}"))?;
+            export.stage.clear();
+            #[cfg(unix)]
+            if let Some(parent) = export.destination.parent() {
+                // Replacement already happened; a directory sync failure cannot undo it.
+                let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+            }
+            Ok(json!({ "ok": true, "path": export.path, "bytes": export.written }))
+        }
+        _ => Err("无效的保存操作".into()),
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(case: &str) -> Self {
+            let dir = std::env::current_exe()
+                .unwrap()
+                .with_file_name(format!("capture-test-{case}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn capture_export_other_destination_progresses_while_slot_is_busy() {
+        let fixture = Fixture::new("parallel");
+        let exports = CaptureExports::default();
+        let first = fixture.0.join("first.png");
+        let first = first.to_str().unwrap();
+        let id = begin_capture_export(&exports, first, 3).unwrap();
+        let slot = Arc::clone(&exports.entries()[&id].slot);
+        let busy = slot.lock().unwrap();
+
+        std::thread::scope(|scope| {
+            let (done, progress) = std::sync::mpsc::channel();
+            let second = fixture.0.join("second.png");
+            let exports = &exports;
+            scope.spawn(move || {
+                let path = second.to_str().unwrap();
+                let id = begin_capture_export(exports, path, 3).unwrap();
+                capture_export_step_in(exports, path, "YWJj", "append", Some(id), None).unwrap();
+                capture_export_step_in(exports, path, "", "commit", Some(id), None).unwrap();
+                done.send(std::fs::read(second).unwrap()).unwrap();
+            });
+            let result = progress.recv_timeout(Duration::from_secs(5));
+            drop(busy);
+            assert_eq!(result.unwrap(), b"abc");
+        });
+        capture_export_step_in(&exports, first, "", "abort", Some(id), None).unwrap();
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn capture_export_reserves_destination_until_transaction_finishes() {
+        let fixture = Fixture::new("destination");
+        let exports = CaptureExports::default();
+        let dest = fixture.0.join("capture.png");
+        let alias = fixture.0.join(".").join("capture.png");
+        let dest = dest.to_str().unwrap();
+        let alias = alias.to_str().unwrap();
+        let id = begin_capture_export(&exports, dest, 3).unwrap();
+        capture_export_step_in(&exports, dest, "YWJj", "append", Some(id), None).unwrap();
+        assert!(begin_capture_export(&exports, alias, 3).is_err());
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+        capture_export_step_in(&exports, dest, "", "commit", Some(id), None).unwrap();
+
+        let id = begin_capture_export(&exports, alias, 3).unwrap();
+        capture_export_step_in(&exports, alias, "ZGVm", "append", Some(id), None).unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"abc");
+        capture_export_step_in(&exports, alias, "", "commit", Some(id), None).unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"def");
+        assert!(exports.entries().is_empty());
+    }
+
+    #[test]
+    fn capture_export_capacity_recovers_after_idle_cleanup_but_keeps_busy_slots() {
+        let fixture = Fixture::new("capacity");
+        let exports = CaptureExports::default();
+        let begin = |index: usize| {
+            let path = fixture.0.join(format!("capture-{index}.png"));
+            begin_capture_export(&exports, path.to_str().unwrap(), 3)
+        };
+        let first = begin(0).unwrap();
+        let second = begin(1).unwrap();
+        for i in 2..CAPTURE_EXPORT_LIMIT {
+            begin(i).unwrap();
+        }
+        assert!(begin(CAPTURE_EXPORT_LIMIT).is_err());
+        assert_eq!(
+            std::fs::read_dir(&fixture.0).unwrap().count(),
+            CAPTURE_EXPORT_LIMIT
+        );
+
+        let slot = Arc::clone(&exports.entries()[&first].slot);
+        let busy = slot.lock().unwrap();
+        exports.reap_idle(Instant::now() + CAPTURE_EXPORT_IDLE);
+        assert_eq!(exports.entries().len(), 1);
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+        assert!(!exports.entries().contains_key(&second));
+        begin(CAPTURE_EXPORT_LIMIT).unwrap();
+        drop(busy);
+    }
+
+    #[test]
+    fn capture_export_failed_begin_releases_capacity() {
+        let fixture = Fixture::new("begin-failure");
+        let exports = CaptureExports::default();
+        let parent = fixture.0.join("not-a-directory");
+        std::fs::write(&parent, b"keep").unwrap();
+        let dest = parent.join("capture.png");
+        assert!(begin_capture_export(&exports, dest.to_str().unwrap(), 3).is_err());
+        assert!(exports.entries().is_empty());
+        assert_eq!(std::fs::read(parent).unwrap(), b"keep");
+    }
+}
+
+/// 投屏捕获分块写入同目录暂存文件，只在 commit 成功时发布。
 #[tauri::command]
 pub async fn save_binary_file_cmd(
     path: String,
     chunk_base64: String,
     mode: String,
+    export_id: Option<u32>,
+    expected_bytes: Option<u64>,
 ) -> serde_json::Value {
-    const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-    const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
     tauri::async_runtime::spawn_blocking(move || {
-        if path.trim().is_empty() {
-            return serde_json::json!({ "ok": false, "error": "请选择保存位置" });
-        }
-        if chunk_base64.len() > MAX_CHUNK_BYTES / 3 * 4 {
-            return serde_json::json!({ "ok": false, "error": "分块过大" });
-        }
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(&chunk_base64) {
-            Ok(bytes) => bytes,
-            Err(e) => return serde_json::json!({ "ok": false, "error": format!("分块解码失败: {e}") }),
-        };
-        let p = Path::new(&path);
-        // 守卫每块都执行(遍4中3): append 直呼不得绕过导出黑名单——这是
-        // "webview XSS 任意文件写的唯一防线", 分块写不能只在首块校验
-        if export_path_blocked(p) {
-            return serde_json::json!({ "ok": false, "error": "不允许写入系统启动/密钥目录" });
-        }
-        if mode == "begin" {
-            if let Some(parent) = p.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    return serde_json::json!({ "ok": false, "error": format!("创建目录失败: {e}") });
-                }
-            }
-            // 用户在保存对话框确认"替换"= 覆盖语义: begin 用截断而非追加,
-            // 否则选已有文件会产出"旧内容+新内容"拼接的损坏文件(遍A中低4)
-            if let Err(e) = std::fs::write(p, b"") {
-                return serde_json::json!({ "ok": false, "error": format!("无法写入目标文件: {e}") });
-            }
-        }
-        use std::io::Write as _;
-        let result = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(p)
-            .and_then(|mut file| {
-                file.write_all(&bytes)?;
-                file.flush()
-            });
-        let written = bytes.len() as u64;
-        match result {
-            Ok(()) => {
-                // 4GB 上限按"文件总长"判定; 但删除仅限本次新建(初始为空)的文件,
-                // 用户误选已存在的大文件时只停止写入, 不销毁其原始数据(遍A中低5)
-                let total = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                if total > MAX_TOTAL_BYTES {
-                    let was_newly_created =
-                        std::fs::metadata(p).map(|m| m.len() == written).unwrap_or(false);
-                    if was_newly_created {
-                        let _ = std::fs::remove_file(p);
-                        return serde_json::json!({ "ok": false, "error": "文件超过 4 GB 上限，已停止写入并清理半成品" });
-                    }
-                    return serde_json::json!({ "ok": false, "error": "文件超过 4 GB 上限，已停止写入（未删除既有文件）" });
-                }
-                serde_json::json!({ "ok": true, "path": path, "bytes": written })
-            }
-            Err(e) => serde_json::json!({ "ok": false, "error": format!("写入失败: {e}") }),
-        }
+        capture_export_step(&path, &chunk_base64, &mode, export_id, expected_bytes)
+            .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e }))
     })
     .await
     .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "写入线程失败" }))
@@ -620,7 +974,9 @@ pub(crate) fn unique_import_name(share: &Path, name: &str) -> PathBuf {
 pub(crate) fn import_temp_name(share: &Path) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    // .ccpart 属于既有临时产物, collect_files/启动清理都不会把它当完整文件
+    // Capture, local import and direct upload share this hidden namespace, not
+    // resumable-session metadata. PID/sequence cannot prove ownership or liveness
+    // after a crash, so startup leaves these stages alone.
     share.join(format!(".ccimport-{}-{n}.ccpart", std::process::id()))
 }
 
@@ -738,8 +1094,7 @@ pub async fn pet_upload_paths_cmd(
     if !is_running() {
         return serde_json::json!({ "ok": false, "error": "服务未启动，请先在主窗口启动服务" });
     }
-    // 与 HTTP 上传入口一致: 停服窗口内不再受理新导入, 避免启动清理跑完后
-    // 凭空落一个没人回收的 .ccimport-*.ccpart
+    // 与 HTTP 上传入口一致: 停服窗口内不再受理新导入。
     if stopping().load(Ordering::SeqCst) {
         return serde_json::json!({ "ok": false, "error": "服务正在停止，请稍后重试" });
     }

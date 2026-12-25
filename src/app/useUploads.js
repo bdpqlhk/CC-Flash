@@ -4,16 +4,17 @@
 // 注入读取方；跨域可写 ref（remoteFiles）与函数（loadFiles/checkDestination 等）反向注入。
 import { computed, nextTick, ref } from "vue";
 import { API } from "../config.js";
-import { interruptUpload, checkCancellation } from "../cancellation.js";
-import { fileReceipt } from "../peer-send.js";
+import { interruptUpload } from "../cancellation.js";
+import { fileReceipt, uploadStatusReceipt } from "../peer-send.js";
+import { sameFileScope, SHARE_RUN_HEADER, verifyReceiptRun } from "./fileScope.js";
 
 export function useUploads({
   // 环境与网络
-  apiFetch, apiBase, running,
+  apiFetch, running,
   deviceNick,                       // () => string
   mySenderId,                       // ref<string>（useTransferHistory）
   accessPin,                        // ref<string>（请求头；401 时按旧码判断清除）
-  sessionEpochOf,                   // () => number
+  fileScopeOf, verifiedScopeOf,
   serviceDownOf,                    // () => boolean（App.vue: 桌面看 running/网页看 offline）
   // 401 配对弹框联动
   needPin,                          // ref<boolean>
@@ -35,10 +36,18 @@ export function useUploads({
   const uploadPinPaused = ref(false);   // 401 后暂停上传队列, 配对成功后恢复
   const UPLOAD_CONCURRENCY = 3;
   let upActive = 0;
-  const upQueue = [];
+  const upQueue = new Map();
+  const stopActive = new Map();
+  const receiptChecks = new Map();
   let openBatch = null;       // 60s 内连续上传归入同一文件组
+  let openBatchScope;
   let openBatchAt = 0;
   let openBatchSize = 0;
+  function verifiedScope() {
+    const scope = verifiedScopeOf();
+    return !serviceDownOf() && scope?.run && sameFileScope(scope, fileScopeOf()) ? scope : null;
+  }
+  const scopeCurrent = scope => sameFileScope(scope, verifiedScope());
 
   /* 上传并发闸: 同时最多 UPLOAD_CONCURRENCY 个文件在传, 其余真正停在"等待中"。
      WebKit 每 host 仅 6 条 HTTP/1.1 连接, WS/轮询/下载要留预算 —— 一次选数百文件
@@ -48,9 +57,10 @@ export function useUploads({
   function pumpUploadQueue() {
     // 401 后暂停队列: 继续跑只会把剩余文件逐个打成 error, 并反复清码/弹框。
     // 配对成功或关闭访问码后由调用方复位并重新泵送。
-    if (uploadPinPaused.value) return;
-    while (upActive < UPLOAD_CONCURRENCY && upQueue.length) {
-      const fn = upQueue.shift();
+    if (uploadPinPaused.value || !verifiedScope()) return;
+    while (upActive < UPLOAD_CONCURRENCY && upQueue.size) {
+      const [id, fn] = upQueue.entries().next().value;
+      upQueue.delete(id);
       upActive++;
       Promise.resolve()
         .then(fn)
@@ -100,33 +110,42 @@ export function useUploads({
       t0: meta.t0 || Date.now() / 1000,
       batch: meta.batch || ("b" + id),
       batchSize: meta.batchSize || 1,
+      fileScope: meta.fileScope,
       file,   // 失败重试复用原 File 对象
-      uploadId: stableUploadId(file),
+      uploadId: meta.uploadId || stableUploadId(file),
     });   // waiting = 真实排队
+    queueUpload(id, meta.fileScope, meta.pin);
+    pumpUploadQueue();
+  }
+
+  function queueUpload(id, scope, pin) {
     const stat = () => uploads.value.find(u => u.id === id);
-    const pin = meta.pin;
-    upQueue.push(() => {
+    upQueue.set(id, () => {
+      const row = stat();
+      if (row?.status !== "waiting" || !sameFileScope(row.fileScope, scope)) return;
+      if (!scopeCurrent(scope)) return suspendUpload(row);
+      if (uploadPinPaused.value) return queueUpload(id, scope, pin);
       if (!routeCurrent(pin)) {
-        const row = stat();
-        if (row) row.status = "error";
+        row.status = "error";
         return;
       }
-      const row = stat();
-      if (row?.status === "waiting") return startUpload(row.file, id, name, stat);
+      return startUpload(row.file, id, row.name, stat);
     });
-    pumpUploadQueue();
   }
 
   /* 链体(可独立测试): 返回 Promise, 槽位在传输结束(成功/失败/取消)后经 resolve 释放 ——
      xhr.send() 立即返回, 绝不能在 send 时就放槽, 否则并发闸形同虚设 */
   function startUpload(file, id, name, stat) {
     return new Promise((resolve) => {
-      if (!stat()) return resolve();   // 排队期间条目被用户移除: 直接让出槽位
+      const scope = stat()?.fileScope;
+      const current = () => scopeCurrent(scope) && !!stat();
+      if (!current()) return resolve();
       try {
         const xhr = new XMLHttpRequest();
         // 移动壳/浏览器端 XHR 不能带自定义鉴权头跨源时会触发预检, 但同源(网页端)与
         // 桌面壳回环均允许; 令牌走请求头, 不再拼进 URL
-        xhr.open("POST", apiBase.value + API.upload, true);
+        xhr.open("POST", scope.base + API.upload, true);
+        xhr.setRequestHeader(SHARE_RUN_HEADER, scope.run);
         const sentPin = accessPin.value;   // 本次请求实际携带的码: 迟到 401 不能清掉新码
         if (accessPin.value) { try { xhr.setRequestHeader("X-Access-Pin", accessPin.value); } catch (e) { diagTick("app:catch", e); } }
         xhr.setRequestHeader("X-Filename", encodeURIComponent(name));
@@ -146,19 +165,32 @@ export function useUploads({
         const finish = () => {
           if (finished) return;
           finished = true;
+          stopActive.delete(id);
           if (stallTimer) clearInterval(stallTimer);
           resolve();
         };
-        stallTimer = setInterval(() => {
-          if (Date.now() - lastTick <= 125000) return;
-          const it = stat();
-          if (it?.status === "uploading") cancelUpload(it);
+        stopActive.set(id, () => {
           finish();
-          updateWakeLock();   // abort 走 onabort 不会经过 onload/onerror 的释放
+          try { xhr.abort(); } catch (_) {}
+        });
+        const recoverReceipt = () => {
+          if (finished) return;
+          const it = stat();
+          if (it?.status !== "uploading") return finish();
+          it.status = "unknown";
+          it.message = "传输中断，接收结果待确认";
+          it.xhr = null;
+          stopActive.get(id)?.();
+          if (current()) recheckUpload(it);
+          else suspendUpload(it);
+          updateWakeLock();
+        };
+        stallTimer = setInterval(() => {
+          if (Date.now() - lastTick > 125000) recoverReceipt();
         }, 5000);
         xhr.upload.onprogress = (e) => {
           lastTick = Date.now();
-          const it = stat(); if (it?.status !== "uploading") return;
+          const it = stat(); if (finished || !current() || it?.status !== "uploading") return;
           if (e.lengthComputable) {
             const now = Date.now();
             const pct = Math.round((e.loaded / e.total) * 100);
@@ -171,9 +203,11 @@ export function useUploads({
           }
         };
         xhr.onload = () => {
+          if (finished || !current()) return finish();
+          if (xhr.status === 0) return recoverReceipt();
           const it = stat();
-          if (it?.status === "unknown" && it.base === apiBase.value && xhr.status === 200) {
-            try { confirmInterruptedUpload(it, fileReceipt(JSON.parse(xhr.responseText), it.size)); }
+          if (it?.status === "unknown" && xhr.status === 200) {
+            try { confirmInterruptedUpload(it, fileReceipt(verifyReceiptRun(JSON.parse(xhr.responseText), scope), it.size)); }
             catch (_) { diagTick("app:catch", _); } // No valid receipt: keep the status lookup available.
           }
           if (it?.status !== "uploading") return finish();
@@ -181,7 +215,7 @@ export function useUploads({
             let receipt, finalRel;
             try {
               receipt = JSON.parse(xhr.responseText);
-              finalRel = fileReceipt(receipt, it.size);
+              finalRel = fileReceipt(verifyReceiptRun(receipt, scope), it.size);
             }
             catch (e) {
               it.status = "error";
@@ -198,22 +232,23 @@ export function useUploads({
             // 同名自动改名: 服务端把实际落盘名放 final 字段, 变了才提示"已存为"
             const base = name.split("/").pop();
             const finalBase = finalRel.split("/").pop();
-            if (finalRel && finalBase && finalBase !== base) {
+            if (finalRel !== name) {
               // 保存**完整相对路径**: 文件夹上传触发改名时, 只存 basename 会让卡片
               // 的打开/分享/删除指向共享根目录下的另一个同名文件
               it.final = finalRel;
               // 服务端先广播再回响应: 弱网下可能已把改名后的文件当成"远端新增"加了卡片,
               // 响应落地后按 final 名移除, 避免时间线出现本机+远端重复卡
               remoteFiles.value = remoteFiles.value.filter((c) => c.name !== finalRel);
-              showToast("目录里已有同名文件，已改存为 「" + finalBase + "」");
+              if (finalBase !== base) showToast("目录里已有同名文件，已改存为 「" + finalBase + "」");
             }
             updateWakeLock();
             lastSelfUploadAt = Date.now();
             // 发送文件后立即定位到最新: 卡片先出现在时间线, 再补两次滚动覆盖渲染/布局变化
             atBottom.value = true;
             jumpCount.value = 0;
-            nextTickScroll();
-            setTimeout(scrollChats, 150);
+            const scrollCurrent = () => { if (current()) scrollChats(); };
+            nextTick(scrollCurrent);
+            setTimeout(scrollCurrent, 150);
             loadFiles();
             // 完成卡片留在时间线里（这是“文件即消息”的核心）；只裁剪过长的历史。
             trimUploads();
@@ -246,34 +281,22 @@ export function useUploads({
           trimUploads();
           finish();
         };
-        xhr.onerror = () => {
-          const it = stat(); if (it?.status !== "uploading") return finish();
-          it.status = "error";
-          // 网络失败后 XHR 已结束, 必须清空; 否则用户点"取消"会走中断+回执查询,
-          // 把 error 行改成无法删除的 unknown 卡片(2026-12-03 深查 P2)。
-          it.xhr = null;
-          updateWakeLock();
-          showToast("上传失败: " + name, "error");
-          trimUploads();
-          finish();
-        };
-        xhr.onabort = () => {
-          const it = stat();
-          if (it?.status === "uploading") {
-            it.xhr = null;
-            interruptUpload(it);
-            updateWakeLock();
-          }
-          finish();
-        };
+        xhr.onerror = xhr.ontimeout = xhr.onabort = recoverReceipt;
         const row = stat();
         row.status = "uploading";
-        row.base = apiBase.value;
         row.xhr = xhr;          // 取消✕ 的中止句柄
         updateWakeLock();       // 上传开始 → 申请屏幕常亮/保活
+        if (finished || !current()) {
+          if (row.status === "uploading") {
+            row.status = "waiting";
+            suspendUpload(row);
+            updateWakeLock();
+          }
+          return finish();
+        }
         lastSelfUploadAt = Date.now();   // 服务端先广播后回响应: 开始即记, 抑制自己的绿点(F3-9)
         try { xhr.send(file); }
-        catch (err) { row.xhr = null; finish(); throw err; }
+        catch (err) { diagTick("app:catch", err); recoverReceipt(); }
       } catch (e) {
         console.error("上传异常:", e);
         const it = stat(); if (it) it.status = "error";
@@ -285,7 +308,9 @@ export function useUploads({
   }
 
   function cancelUpload(u) {
-    if (u.status === "done" || u.status === "unknown") return;
+    if (!uploads.value.includes(u)) return;
+    if (u.status === "suspended" || (u.status === "unknown" && u.file)) return removeUpload(u.id);
+    if (!scopeCurrent(u.fileScope) || u.status === "done" || u.status === "unknown") return;
     if (u.xhr) {
       interruptUpload(u);
       recheckUpload(u);
@@ -293,11 +318,77 @@ export function useUploads({
     updateWakeLock();
   }
 
-  function removeUpload(id) { uploads.value = uploads.value.filter(u => u.id !== id); }
+  function removeUpload(id) {
+    upQueue.delete(id);
+    stopReceiptCheck(uploads.value.find(u => u.id === id));
+    uploads.value = uploads.value.filter(u => u.id !== id);
+  }
+
+  function stopReceiptCheck(u) {
+    const ctl = receiptChecks.get(u?.id);
+    if (!ctl) return;
+    receiptChecks.delete(u.id);
+    u.checking = false;
+    ctl.abort();
+  }
+
+  function suspendUpload(u) {
+    if (u.status === "suspended") return;
+    const uncertain = u.status === "uploading" || receiptChecks.has(u.id);
+    u.suspendedFrom = uncertain ? "unknown" : u.status;
+    if (uncertain) u.message = "连接中断，接收结果待确认";
+    u.status = "suspended";
+    u.xhr = null;
+    upQueue.delete(u.id);
+    stopReceiptCheck(u);
+    stopActive.get(u.id)?.();
+  }
+
+  function discardStaleUploads() {
+    const scope = verifiedScope();
+    let invalidated = false;
+    const kept = uploads.value.filter(u => {
+      if (u.status === "suspended" || sameFileScope(u.fileScope, scope)) return true;
+      invalidated = true;
+      // scope 为 null = 会话未核实(WS 瞬断/列表尚未发布): 只悬挂不丢弃 —— done 卡是
+      // "文件即消息"的历史, resumeSuspendedUploads 会在 run 重新发布后按
+      // suspendedFrom 恢复为 done; 只有核实过的新 scope 且确实不同(目录/重启切会话)
+      // 才允许剪掉完成卡(2026-12-24 深检: 瞬断清历史卡回归)
+      if (u.status === "done" && scope) return false;
+      suspendUpload(u);
+      return true;
+    });
+    if (!invalidated) return;
+    if (kept.length !== uploads.value.length) uploads.value = kept;
+    lastSelfUploadAt = 0;
+    updateWakeLock();
+  }
+
+  function originalShareMatches(original, scope) {
+    return !!original && !!scope.run && scope.run === original.run && scope.base === original.base &&
+      scope.session === original.session && scope.dir === original.dir;
+  }
+
+  function resumeSuspendedUploads() {
+    const scope = verifiedScope();
+    if (!scope || uploadPinPaused.value || needPin.value) return;
+    for (const u of uploads.value) {
+      if (u.status !== "suspended" || !originalShareMatches(u.fileScope, scope)) continue;
+      u.fileScope = { ...scope };
+      u.status = u.suspendedFrom;
+      delete u.suspendedFrom;
+      if (u.status === "waiting") queueUpload(u.id, scope, pinDestination("local"));
+      // Publication may have raced the disconnect. A negative lookup is not permission to resend.
+      if (u.status === "unknown") recheckUpload(u);
+    }
+    pumpUploadQueue();
+  }
 
   function confirmInterruptedUpload(u, name) {
+    if (!scopeCurrent(u.fileScope) || !uploads.value.includes(u)) return;
     u.final = name;
     u.status = "done"; u.pct = 100; u.doneAt = Date.now();
+    u.file = null;
     lastSelfUploadAt = u.doneAt;
     remoteFiles.value = remoteFiles.value.filter(c => c.name !== name);
     showToast(`接收端已确认收到「${name}」`);
@@ -305,32 +396,59 @@ export function useUploads({
     trimUploads();
   }
 
-  function recheckUpload(u) {
-    const epoch = sessionEpochOf();
-    if (u.base !== apiBase.value || serviceDownOf()) {
-      u.message = "请连接原接收端后核对回执";
-      return;
-    }
-    const current = () => epoch === sessionEpochOf() && u.base === apiBase.value && u.status === "unknown" && uploads.value.includes(u);
-    return checkCancellation(u, async () => {
-      const r = await apiFetch(u.base + API.uploadStatus(u.uploadId), { redirect: "error" }, 4000);
+  function recheckUpload(u) { return checkUploadReceipt(u); }
+
+  async function checkUploadReceipt(u, retryPin) {
+    const scope = u.fileScope;
+    const status = retryPin ? "error" : "unknown";
+    if (receiptChecks.has(u.id) || needPin.value || uploadPinPaused.value ||
+        !scopeCurrent(scope) || u.status !== status || !uploads.value.includes(u)) return;
+    const ctl = new AbortController();
+    receiptChecks.set(u.id, ctl);
+    u.checking = true;
+    const current = () => u.fileScope === scope && scopeCurrent(scope) &&
+      receiptChecks.get(u.id) === ctl && u.status === status && uploads.value.includes(u);
+    const canApply = () => current() && (!retryPin || checkDestination(retryPin));
+    try {
+      const r = await apiFetch(scope.base + API.uploadStatus(u.uploadId), {
+        headers: { [SHARE_RUN_HEADER]: scope.run }, redirect: "error", signal: ctl.signal, isCurrent: current,
+      }, retryPin ? 8000 : 4000);
       if (!r.ok) throw new Error(String(r.status));
       const d = await r.json();
-      return d?.ok === true && d.done === false ? null : fileReceipt(d, u.size, true);
-    }, current, name => confirmInterruptedUpload(u, name));
+      if (!canApply()) return;
+      const finalName = uploadStatusReceipt(verifyReceiptRun(d, scope), u.size);
+      if (finalName) confirmInterruptedUpload(u, finalName);
+      else if (retryPin) {
+        const f = u.file;
+        const meta = { batch: u.batch, batchSize: u.batchSize, pin: retryPin, uploadId: u.uploadId, fileScope: scope };
+        removeUpload(u.id);
+        uploadFile(f, meta);
+      } else u.message = "尚未查到完成回执，未重新发送";
+    } catch {
+      if (!canApply()) return;
+      if (retryPin) showToast("无法核实上次上传，请在接收端检查文件后再试", "error");
+      else u.message = "回执查询失败，未重新发送";
+    } finally {
+      // An older request may settle after a new generation has started its check.
+      if (receiptChecks.get(u.id) === ctl) {
+        receiptChecks.delete(u.id);
+        u.checking = false;
+      }
+    }
   }
 
   function handleFiles(arr, pin) {
-    if (serviceDownOf()) {
+    const fileScope = verifiedScope();
+    if (!fileScope) {
       // 服务未启动时不要把整批文件入队逐个失败: 一个提示, 不产生 N 个 toast/请求
-      showToast(running.value ? "服务正在重连，请稍后重试" : "服务未启动，无法上传", "error");
+      showToast(serviceDownOf() && !running.value ? "服务未启动，无法上传" : "共享会话尚未确认，无法上传，请稍后重试", "error");
       return;
     }
     const now = Date.now();
     // 同一批选择 / 拖入 / 粘贴共享一个 batch；60s 内的连续上传继续归入同一批。
     // 总数 >3 时时间线合并成一张文件组卡，避免连续小批上传刷屏。
     let batch, batchSize;
-    if (openBatch && now - openBatchAt < 60000) {
+    if (openBatch && sameFileScope(openBatchScope, fileScope) && now - openBatchAt < 60000) {
       batch = openBatch;
       openBatchSize += arr.length;
       batchSize = openBatchSize;
@@ -338,61 +456,30 @@ export function useUploads({
     } else {
       batch = "b" + now + "-" + (upSeq++);
       openBatch = batch;
+      openBatchScope = fileScope;
       openBatchSize = arr.length;
       batchSize = openBatchSize;
     }
     openBatchAt = now;
     const t0 = now / 1000;
-    for (const f of arr) uploadFile(f, { batch, batchSize, t0, pin });
+    for (const f of arr) uploadFile(f, { batch, batchSize, t0, pin, fileScope });
   }
 
-  async function retryUpload(u) {
-    const f = u.file;
+  function retryUpload(u) {
+    if (!u.file || !u.uploadId || u.status !== "error" || !scopeCurrent(u.fileScope)) return;
     const pin = pinDestination("local");
-    const current = () => u.status === "error" && uploads.value.includes(u) && u.file === f;
-    if (!f || !current() || !checkDestination(pin)) return;
-    // 响应丢失但服务端其实已落盘: 先查幂等账本, 命中就直接恢复为完成,
-    // 不再重传成 xxx(1)。查询失败则按普通重试处理。
-    if (u.uploadId) {
-      try {
-        const r = await apiFetch(apiBase.value + API.uploadStatus(u.uploadId), null, 8000);
-        if (r.ok) {
-          const d = await r.json();
-          if (!current()) return;
-          if (d?.done === true) {
-            let finalName;
-            try { finalName = fileReceipt(d, u.size, true); }
-            catch (e) {
-              showToast("无法确认上次上传结果，请稍后重试", "error");
-              return;
-            }
-            u.status = "done";
-            u.pct = 100;
-            u.final = finalName;
-            u.doneAt = Date.now();
-            u.file = null;
-            u.xhr = null;
-            lastSelfUploadAt = Date.now();
-            showToast(`文件已上传成功：${String(u.final).split("/").pop()}`);
-            // 去掉广播可能已加进时间线的 final 同名远端卡(本机已有上传卡)
-            remoteFiles.value = remoteFiles.value.filter((c) => c.name !== u.final);
-            loadFiles();
-            trimUploads();
-            return;
-          }
-        }
-      } catch (_) { diagTick("app:catch", _); }
-    }
-    if (!current() || !checkDestination(pin)) return;
-    const meta = { batch: u.batch, batchSize: u.batchSize, t0: Date.now() / 1000, pin };
-    removeUpload(u.id);
-    uploadFile(f, meta);
+    if (checkDestination(pin)) return checkUploadReceipt(u, pin);
   }
 
   /* ---------- 时间线/模板消费的纯视图函数 ---------- */
   function uploadName(u) { return u.final || u.name; }
   function uploadDisplayName(u) { return uploadName(u).split("/").pop(); }
   function uploadStatusText(u) {
+    if (u.status === "suspended") {
+      const scope = verifiedScope();
+      const replaced = scope && !originalShareMatches(u.fileScope, scope);
+      return replaced ? "原共享会话已更换，上传未继续" : "上传已暂停，等待确认原共享会话";
+    }
     if (u.status === "waiting") return "等待中";
     if (u.status === "unknown") return u.checking ? "正在核对接收结果…" : u.message;
     if (u.status === "uploading") return `${u.pct}%${u.speed ? " · " + u.speed : ""}`;
@@ -407,8 +494,6 @@ export function useUploads({
     return Math.round(active.reduce((s, u) => s + (u.pct || 0), 0) / active.length);
   });
 
-  function nextTickScroll() { nextTick(scrollChats); }
-
   // 供 wsBus files:changed 判定"自己刚上传不点亮绿点"(裸 let 经 getter 暴露)
   function lastSelfUploadAtOf() { return lastSelfUploadAt; }
 
@@ -416,7 +501,7 @@ export function useUploads({
     uploads, uploadPinPaused, uploadCount, uploadAvgPct,
     stableUploadId,
     uploadRelName, uploadName, uploadDisplayName, uploadStatusText,
-    pumpUploadQueue, handleFiles, cancelUpload, retryUpload, recheckUpload,
+    pumpUploadQueue, handleFiles, cancelUpload, retryUpload, recheckUpload, discardStaleUploads, resumeSuspendedUploads,
     lastSelfUploadAtOf,
   };
 }

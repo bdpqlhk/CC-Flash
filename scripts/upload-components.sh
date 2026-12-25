@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # =====================================================================
-# CC Flash · 手机投屏组件上传
-# 把构建出的组件 .zst 上传到组件仓库目录（静态文件分发）。
+# CC Flash · 手机投屏组件上传（scp 手动通道，仅限私有服务器自用）
+#
+# 官方分发通道是 Gitee ccflash-components 仓库（engine-pack.yml 自动推送
+# desktop-engine/，组件下载端 component_store.rs 按该仓库拉取）——
+# 用户端不会访问任何自建服务器; 本脚本只用于往自有服务器补充静态组件。
 #
 # 用法:
 #   scripts/upload-components.sh <用户@服务器> [服务器组件目录]
@@ -18,7 +21,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$(ls -td "$ROOT"/target/debug/build/wlan-flash-transfer-tauri-*/out 2>/dev/null | head -1)"
 [ -n "$OUT_DIR" ] || { echo "未找到构建产物目录，请先执行一次 tauri build"; exit 1; }
 
-FILES=(harmony/hosscrcpy.pack.zst harmony/harmony-bridge.jar.zst harmony/harmony-video-bridge.zst harmony/unpack200-aarch64.zst harmony/unpack200-x86_64.zst)
+# harmony-video-bridge.zst 已随视频桥 Rust 化退役, 不再分发
+FILES=(harmony/hosscrcpy.pack.zst harmony/harmony-bridge.jar.zst harmony/unpack200-aarch64.zst harmony/unpack200-x86_64.zst)
 
 # 共享能力包(路径 2 能力包懒加载): 引擎 zst 放 target/engine-pack/<triple>/
 # (scripts/engine-pack.sh 产出), 按实际产出的平台文件上传。

@@ -712,7 +712,7 @@ export function usePetWindow({
   function startPolling() { hooks.startPolling(); }
   function refreshStatusP() { hooks.refreshStatus(); }
   function connectWsP() { hooks.connectWs(); }
-  function closeWsP() { hooks.closeWs(); }
+  function closeWsP(...args) { hooks.closeWs(...args); }
   function stopPollingP() { hooks.stopPolling(); }
   function bindPetLifecycleHooks(h) { hooks = h || {}; }
 

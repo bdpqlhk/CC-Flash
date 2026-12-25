@@ -66,7 +66,13 @@ pub(crate) struct VideoFeedback {
     bytes_sent: AtomicU64,
     queue_drops: AtomicU64,
     write_errors: AtomicU64,
+    /// 桥本地写线程的逐帧排队 EWMA。
     queue_wait_us: AtomicU64,
+    /// 引擎上报的排队 EWMA(500ms 覆盖)。不能与本地 EWMA 共用一个格子: 本地逐帧
+    /// (prev+new)/2 会在十几帧内把引擎值冲到 ~0, 控制器采样相位一旦落在下一次
+    /// 上报前就永远看不到引擎侧拥塞。快照取两者较大值。
+    engine_queue_wait_us: AtomicU64,
+    /// 引擎上报的发送耗时 EWMA(桥不测量, 仅覆盖)。
     send_time_us: AtomicU64,
     /// 引擎上报量的上次值(算增量合并进累计量)。
     engine_frames_sent: AtomicU64,
@@ -99,7 +105,7 @@ impl VideoFeedback {
         update_ewma(&self.queue_wait_us, micros);
     }
 
-    /// 引擎 500ms 上报: 直接覆盖延迟/流速类量, 累计量按增量合并。
+    /// 引擎 500ms 上报: 覆盖引擎侧延迟/流速类量(独立格子, 不冲本地 EWMA), 累计量按增量合并。
     fn apply_engine_report(&self, report: EngineReport) {
         let EngineReport {
             flowing,
@@ -119,18 +125,21 @@ impl VideoFeedback {
             .fetch_add(queue_drops.saturating_sub(self.engine_queue_drops.swap(queue_drops, Ordering::Relaxed)), Ordering::Relaxed);
         self.write_errors
             .fetch_add(write_errors.saturating_sub(self.engine_write_errors.swap(write_errors, Ordering::Relaxed)), Ordering::Relaxed);
-        self.queue_wait_us.store(queue_wait_us, Ordering::Relaxed);
+        self.engine_queue_wait_us
+            .store(queue_wait_us, Ordering::Relaxed);
         self.send_time_us.store(send_time_us, Ordering::Relaxed);
     }
 
     pub(crate) fn snapshot(&self) -> VideoFeedbackSnapshot {
+        let local_wait = self.queue_wait_us.load(Ordering::Relaxed);
+        let engine_wait = self.engine_queue_wait_us.load(Ordering::Relaxed);
         VideoFeedbackSnapshot {
             flowing: self.flowing.load(Ordering::Acquire),
             frames_sent: self.frames_sent.load(Ordering::Relaxed),
             bytes_sent: self.bytes_sent.load(Ordering::Relaxed),
             queue_drops: self.queue_drops.load(Ordering::Relaxed),
             write_errors: self.write_errors.load(Ordering::Relaxed),
-            queue_wait_us: self.queue_wait_us.load(Ordering::Relaxed),
+            queue_wait_us: local_wait.max(engine_wait),
             send_time_us: self.send_time_us.load(Ordering::Relaxed),
         }
     }
@@ -177,11 +186,22 @@ struct VideoSample {
 }
 
 impl VideoWriter {
-    /// 队满 = 消费端(引擎)慢于采集源: 丢最新帧并有界控制延迟; 采集循环在
-    /// drop 后等待下一个关键帧(上层既有语义)。未 flowing 的丢弃不计拥塞。
+    /// delivered 的语义是"已交给一条正在发送的 viewer 通道":
+    /// - 未 flowing(viewer 尚未连上 WebRTC)时直接不入队并按未交付返回——引擎在
+    ///   Connected 时会清空积压帧, 连接前入队的帧永远到不了 viewer; 采集循环据此
+    ///   等待下一个关键帧, 也不把这段空窗计入首帧耗时/FPS(首帧 = 第一帧真正发往
+    ///   viewer 的时间), 会话状态也不会在黑屏时就提前变成 streaming。
+    /// - 队满 = 消费端(引擎)慢于采集源: 丢最新帧并有界控制延迟; flowing 下的丢弃
+    ///   计入拥塞, 未 flowing 的丢弃不计。采集循环在 drop 后等待下一个关键帧。
     pub(crate) fn write_h264(&self, data: Vec<u8>, duration: Duration) -> WriteOutcome {
         if data.is_empty() {
             return WriteOutcome::default();
+        }
+        if !self.feedback.flowing.load(Ordering::Acquire) {
+            return WriteOutcome {
+                delivered: false,
+                dropped: false,
+            };
         }
         let sample = VideoSample {
             data,
@@ -233,6 +253,8 @@ pub(crate) struct VideoTransport {
     label: String,
     /// viewer 提供的 ICE 配置(Init 时经协议下发引擎)。
     ice_servers: Vec<IceServerSpecJson>,
+    /// 帧通道鉴权 token(Init 下发; 帧写线程连接后首包回传同值)。
+    frame_token: String,
     /// 引擎 stdin(命令发送); None = 已停。
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Arc<Mutex<Option<Child>>>,
@@ -263,6 +285,7 @@ impl VideoTransport {
             session_id: session_id.to_string(),
             label: self.label.clone(),
             ice_servers: self.ice_servers.clone(),
+            frame_token: Some(self.frame_token.clone()),
         })
     }
 
@@ -377,6 +400,7 @@ impl Clone for VideoTransport {
         Self {
             label: self.label.clone(),
             ice_servers: self.ice_servers.clone(),
+            frame_token: self.frame_token.clone(),
             stdin: Arc::clone(&self.stdin),
             child: Arc::clone(&self.child),
             frames_tx: self.frames_tx.clone(),
@@ -434,13 +458,19 @@ pub(crate) fn spawn(label: String) -> Result<VideoTransport, String> {
     spawn_with_ice(label, Vec::new())
 }
 
+/// 帧通道鉴权 token(32 位十六进制 = 128bit): 只进 stdin 管道, 不经 argv/环境。
+fn frame_token() -> String {
+    let mut bytes = [0u8; 16];
+    crate::server::fill_random(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn spawn_with_ice(
     label: String,
     ice_servers: Vec<IceServerSpec>,
 ) -> Result<VideoTransport, String> {
-    // 能力包懒加载: 引擎缺失时首用自动下载(与桌面共享链路同一获取路径)。
-    let engine = crate::engine_pack::ensure_engine_resolved()
-        .map_err(|error| format!("投屏引擎未就绪: {error}"))?;
+    // 手动按需模型: 引擎缺失直接报组件区指引, 不再自动下载/包装文案。
+    let engine = crate::engine_pack::ensure_engine_resolved()?;
     let ice_json: Vec<IceServerSpecJson> = ice_servers
         .iter()
         .map(|server| IceServerSpecJson {
@@ -461,6 +491,9 @@ pub(crate) fn spawn_with_ice(
     let stdout = child.stdout.take().ok_or("引擎 stdout 不可用")?;
     let stderr = child.stderr.take();
     let child = Arc::new(Mutex::new(Some(child)));
+
+    // 帧通道鉴权 token 随 Init 下发(stdin 管道, ps/环境不可读), 不再发独立命令
+    let frame_token = frame_token();
 
     let (frames_tx, frames_rx) = mpsc::sync_channel::<VideoSample>(FRAME_QUEUE_CAPACITY);
     let (event_tx, event_rx) = mpsc::sync_channel::<VideoEvent>(EVENT_CAPACITY);
@@ -503,11 +536,13 @@ pub(crate) fn spawn_with_ice(
         Arc::clone(&port),
         Arc::clone(&feedback),
         Arc::clone(&stopped),
+        frame_token.clone(),
     )?;
 
     Ok(VideoTransport {
         label,
         ice_servers: ice_json,
+        frame_token,
         stdin: Arc::new(Mutex::new(Some(stdin))),
         child,
         frames_tx,
@@ -585,10 +620,14 @@ fn spawn_event_reader(
                         }
                     }
                     VideoEventMsg::Connected { peer, .. } => {
-                        if peer == "local"
-                            && event_tx.send(VideoEvent::Connected).is_err()
-                        {
-                            return;
+                        if peer == "local" {
+                            // 与引擎同步置位 flowing(引擎正是在 Connected 时置位并清空
+                            // 积压帧), 不等 500ms 反馈——否则连接后的前几帧会被当成
+                            // "未 flowing"拒收, 首帧与 FPS 统计随之延后。
+                            feedback.set_flowing(true);
+                            if event_tx.send(VideoEvent::Connected).is_err() {
+                                return;
+                            }
                         }
                     }
                     VideoEventMsg::Disconnected { peer, .. } => {
@@ -647,6 +686,7 @@ fn spawn_frame_writer(
     port: Arc<OnceLock<u16>>,
     feedback: Arc<VideoFeedback>,
     stopped: Arc<AtomicBool>,
+    frame_token: String,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("mirror-engine-frames".into())
@@ -669,6 +709,12 @@ fn spawn_frame_writer(
             };
             let _ = stream.set_nodelay(true);
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            // 帧通道首包 = token(与 stdin 下发同值): 引擎校验通过才进入帧循环
+            if stream.write_all(frame_token.as_bytes()).is_err() {
+                feedback.record_write_error();
+                feedback.set_flowing(false);
+                return;
+            }
             while !stopped.load(Ordering::Acquire) {
                 let Ok(sample) = frames_rx.recv_timeout(Duration::from_secs(1)) else {
                     continue;
@@ -702,6 +748,95 @@ fn spawn_frame_writer(
 mod bridge_tests {
     use super::*;
 
+    fn test_writer() -> (VideoWriter, mpsc::Receiver<VideoSample>) {
+        let (tx, rx) = mpsc::sync_channel::<VideoSample>(FRAME_QUEUE_CAPACITY);
+        let feedback = Arc::new(VideoFeedback::default());
+        (
+            VideoWriter {
+                frames: tx,
+                feedback,
+            },
+            rx,
+        )
+    }
+
+    fn test_frame() -> Vec<u8> {
+        vec![0u8, 0, 0, 1, 0x65]
+    }
+
+    fn engine_report(queue_wait_us: u64) -> EngineReport {
+        EngineReport {
+            flowing: true,
+            frames_sent: 120,
+            bytes_sent: 900_000,
+            queue_drops: 0,
+            write_errors: 0,
+            queue_wait_us,
+            send_time_us: 5_000,
+        }
+    }
+
+    /// viewer 连上前入队的帧会被引擎在 Connected 时清空, 永远到不了 viewer:
+    /// 不能报 delivered, 否则采集循环提前记首帧/置 streaming, 用户看到"投屏中"却黑屏。
+    #[test]
+    fn frames_before_viewer_connects_are_not_delivered() {
+        let (writer, queue) = test_writer();
+        for _ in 0..FRAME_QUEUE_CAPACITY + 3 {
+            assert_eq!(
+                writer.write_h264(test_frame(), Duration::from_millis(33)),
+                WriteOutcome {
+                    delivered: false,
+                    dropped: false
+                },
+            );
+        }
+        assert!(queue.try_recv().is_err(), "未 flowing 不得入队");
+        let snapshot = writer.feedback.snapshot();
+        assert_eq!(snapshot.queue_drops, 0, "未 flowing 不计拥塞丢帧");
+        assert!(!snapshot.flowing);
+
+        writer.feedback.set_flowing(true);
+        assert_eq!(
+            writer.write_h264(test_frame(), Duration::from_millis(33)),
+            WriteOutcome {
+                delivered: true,
+                dropped: false
+            },
+        );
+        assert!(queue.try_recv().is_ok(), "flowing 后正常入队");
+    }
+
+    /// 引擎上报的排队 EWMA 若与桥本地逐帧 EWMA 共用一个格子, 本地 (prev+new)/2 会在
+    /// 十几帧内把它冲到 ~0, 控制器采样相位落在下一次上报前就永远看不到引擎侧拥塞。
+    #[test]
+    fn engine_queue_wait_survives_local_frame_ewma() {
+        let feedback = VideoFeedback::default();
+        feedback.apply_engine_report(engine_report(200_000));
+        // 本地写线程随后处理了 20 帧(等待 ≈100us)
+        for _ in 0..20 {
+            feedback.record_queue_wait(100);
+        }
+        let snapshot = feedback.snapshot();
+        assert_eq!(
+            snapshot.queue_wait_us, 200_000,
+            "引擎拥塞信号不能被本地 EWMA 冲掉"
+        );
+        assert_eq!(snapshot.send_time_us, 5_000);
+        assert_eq!(snapshot.frames_sent, 120);
+        assert_eq!(snapshot.bytes_sent, 900_000);
+        assert!(snapshot.flowing);
+
+        // 引擎拥塞缓解(50us) → 快照回落到本地较大值, 不会卡在旧高值
+        feedback.apply_engine_report(engine_report(50));
+        assert_eq!(feedback.snapshot().queue_wait_us, 100);
+
+        // 本地 TCP 背压抬高时快照跟随本地值
+        for _ in 0..10 {
+            feedback.record_queue_wait(300_000);
+        }
+        assert!(feedback.snapshot().queue_wait_us > 200_000);
+    }
+
     /// 桥端到端(#[ignore]: 需要引擎二进制):
     ///   CCFLASH_ENGINE_PATH=<engine> cargo test -p wlan-flash-transfer-tauri \
     ///     --lib -- --ignored mirror_bridge_
@@ -720,11 +855,11 @@ mod bridge_tests {
         let offer = wait_offer(&events, "bridge-smoke-1");
         assert!(offer.starts_with("v=0"), "offer 应为 SDP");
 
-        // 帧写入: 引擎在 offer 后才连接 TCP, 此刻队列暂存 → delivered
+        // 帧写入: viewer 未连接(未 flowing) → 不入队、不交付、不计拥塞丢帧
         let writer = transport.writer();
         let frame = vec![0u8, 0, 0, 1, 0x65].into_iter().chain(std::iter::repeat(0u8).take(500)).collect::<Vec<_>>();
         let outcome = writer.write_h264(frame, Duration::from_millis(33));
-        assert!(outcome.delivered, "帧应入队: {outcome:?}");
+        assert_eq!(outcome, WriteOutcome { delivered: false, dropped: false }, "未连接时帧不应交付: {outcome:?}");
 
         // 无效 answer → 引擎报错 → Error 事件
         let _ = transport.set_answer("garbage".into());

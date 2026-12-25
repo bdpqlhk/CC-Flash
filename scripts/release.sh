@@ -106,7 +106,7 @@ restore_on_fail() {
   local rc=$?
   if [ "$COMMITTED" = 0 ]; then
     if [ "$VERSION_CHANGED" = 1 ]; then
-      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" docs/README.md docs/site/官网页面.html README.md || rc=1
+      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" ${DOC_FILES:-} || rc=1
     fi
     rm -f -- "$candidate"
   fi
@@ -180,7 +180,11 @@ echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 # 版本与下载链接、发布日期。内容级更新(新功能描述/行为口径)无法脚本化, 由末尾的
 # 残留检查阻断: 文档里仍有上一版本串时拒绝发版, 强制先人工同步。
 PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -1)"
+# Cargo 版本 = tag 前三段(四段 tag 的第四段是构建号, 不进引擎包文件名)
+EXPECTED_CARGO_VER="$(echo "$TAG_VERSION" | awk -F. '{if (NF>=4) print $1"."$2"."$3; else print $0}')"
 DOC_FILES="$(ls README.md README.en.md docs/*.md docs/site/*.html docs/guides/*.html docs/spec/*.html src/Intro.vue 2>/dev/null || true)"
+# 暂存面说明: 文档替换在 worktree 进行, §2 的 git add -- $DOC_FILES 会把替换后
+# 内容一并入库 —— 预期流程是发版前完成文档同步(或接受脚本内机械版本替换)。
 if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
   OLD_TAG="$PREV_TAG"
   OLD_APP="${PREV_TAG#v}"
@@ -225,7 +229,9 @@ if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
     exit 1
   fi
 fi
-git add docs/README.md docs/site/官网页面.html README.md
+# 提交面=替换面=回滚面 三者对称(2026-12-25 深检 P2-5): 否则 tag 树里未提交的
+# 文档仍带旧版本串, 残留门禁在 worktree 上检查的结论失真
+git add -- ${DOC_FILES:-}
 echo "docs/README.md → $(grep -m1 '最近发布 tag' docs/README.md)"
 echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"
 
@@ -233,12 +239,13 @@ echo "官网页面   → 版本/链接已同步 v${TAG_VERSION}"
 [ -z "$MSG" ] && MSG="release: v$VERSION"
 git add -- "${version_files[@]}"
 # 按 NUL 分隔扫描目标路径，不把删除或改名前的旧路径当作待发布文件。
-KEY_NAME_RE='\.(keystore|jks|p12|mobileprovision|b64|p8|key|cer|der|pfx|pem|ppk|gpg|jceks|bks|p7b|p7c)$|(^|/)\.env($|\.)|(^|/)key\.properties$|(^|/)keystore\.properties$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$|(^|/)\.netrc$|(^|/)\.npmrc$|(^|/)credentials$'
+# 文件名守卫正则与 guard-common.sh 的 SECRET_KEY_NAME_RE 同一出处(2026-12-24 深检:
+# 此处此前内联了一份相同正则, 两处口径会随改动漂移)。
 staged_paths() { git diff --cached --no-renames --diff-filter=d --name-only -z; }
 staged_paths | (
   shopt -s nocasematch
   while IFS= read -r -d '' f; do
-    if [[ "$f" =~ $KEY_NAME_RE ]]; then
+    if [[ "$f" =~ $SECRET_KEY_NAME_RE ]]; then
       printf '✘ 暂存区含敏感文件 %q，请检查暂存内容\n' "$f" >&2
       exit 1
     fi
@@ -258,47 +265,16 @@ else
   rc=$?
   [ "$rc" = 1 ] || exit "$rc"
 fi
-# 二进制 keystore 守卫: JKS 魔数 FE ED FE ED / PKCS12 DER 30 82 / base64 证书 MII
-# (git grep -I 会跳过二进制, 旧守卫对改名 keystore / base64 .b64 完全无效)
-# 读取前几个字节必然让 git show 收到 SIGPIPE; pipefail 下会把整个发版误判为失败,
-# 这里临时关闭 pipefail, 循环结束再恢复。
+# 二进制 keystore 守卫: JKS 魔数 FE ED FE ED / PKCS12 DER 30 82 / base64 证书 MII /
+# base64 编码的 JKS —— 判定逻辑单一出处 guard-common.sh 的 secret_magic_hit
+# (与 api-push 同源, 2026-12-24 深检: 此前在 release.sh 内联复制了一份, 两处
+# 口径会随改动漂移)。pipefail 的临时关闭由函数内部自理。
 staged_paths | while IFS= read -r -d '' f; do
-  set +o pipefail
-  magic=$(git show ":0:$f" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
-  case "$magic" in
-    feedfeed|3082*)
-      echo "✘ 暂存文件 $f 是二进制 keystore/证书(PKCS12/JKS 魔数), 已中止"
-      exit 1
-      ;;
-  esac
-  first=$(git show ":0:$f" 2>/dev/null | head -c 8)
-  case "$first" in
-    MII*)
-      echo "✘ 暂存文件 $f 以 MII 开头, 疑似 base64 证书/keystore, 已中止"
-      exit 1
-      ;;
-  esac
-  # base64 编码的 JKS: 文件是纯 ASCII, 以 /u3+7Q== 开头, 扩展名/裸魔数/MII
-  # 都匹配不到。取前 8 个 base64 字符解码, 检查 FEEDFEED 魔数。
-  # 暂存区含 PNG/ICO 等二进制文件: 必须用 C locale 逐字节处理, 否则 macOS 的
-  # tr 会在非 UTF-8 字节上报 "Illegal byte sequence" 并中止整个发版(已实测触发)。
-  head_b64=$(git show ":0:$f" 2>/dev/null | LC_ALL=C sed '/^[[:space:]]*#/d' | head -c 8192 | LC_ALL=C tr -d ' \t\r\n')
-  if [ "${#head_b64}" -ge 512 ]; then
-    case "$head_b64" in
-      *[!A-Za-z0-9+/=]*) ;;
-      *)
-        b64magic=$(printf '%s' "${head_b64:0:8}" | base64 -d 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
-        case "$b64magic" in
-          feedfeed)
-            echo "✘ 暂存文件 $f 是 base64 编码的 JKS keystore, 已中止"
-            exit 1
-            ;;
-        esac
-        ;;
-    esac
+  if reason=$(secret_magic_hit "$f" ":0"); then
+    echo "✘ 暂存文件 $f $reason, 已中止" >&2
+    exit 1
   fi
 done
-set -o pipefail   # 守卫循环为读前几个字节临时关掉, 这里必须恢复, 否则后续所有管道判定都退化为"看最后一段"(审查 F3)
 # 注意: workflow 改动必须经由本脚本提交进 tag —— 手打 tag 会用旧版工作流构建
 if git diff --cached --quiet; then
   echo "⚠ 暂无改动可提交(版本号与当前一致且工作树干净, FORCE 也无法凭空造 commit)"
@@ -320,9 +296,7 @@ mv -f -- "$candidate" "$index" || { rm -f -- "$candidate"; echo "✘ 提交已�
 export GIT_INDEX_FILE="$index"
 trap - EXIT
 
-# ---------- 3) 打标签 ----------
-git tag -d "v$TAG_VERSION" >/dev/null 2>&1 || true   # 清理同名本地标签(重发场景; 不存在属正常)
-git tag -a "v$TAG_VERSION" -m "v$TAG_VERSION"
+# ---------- 3) 打标签移至门禁后(2026-12-25 深检 P1): 见下方 §2.45 ----------
 
 # ---------- 4) 推送(带重试) ----------
 push_retry() {
@@ -344,6 +318,35 @@ push_retry() {
 # 推送顺序: 先 tag 后 main —— main 触发的 CI 的 check-docs 会拉远端 tags 判定最新版本,
 # 反序会在 FORCE「删旧 tag→推新 tag」窗口内拉取而判旧版本, 门禁假红(2026-12-07 v1.3.2.3 重发实测)
 
+# ---------- 2.4) 引擎包时序门禁(2026-12-24 深检 P1) ----------
+# engine/ 或 protocol/ 相对上一 tag 有源码变更时, 单相发版会把"新引擎文件名 +
+# 旧指纹常量"钉进 tag —— 常量在编译期进应用二进制, 发布后无法补救: 桌面端首用
+# 共享/投屏时按新文件名下载 404, 组件仓库回填后又因 sha256 不符拒装。
+# 必须分两相(见 docs/RELEASING.md §2): 相 1 推 main 等 engine-pack.yml 回填,
+# 相 2 确认回填提交进 main 后手动打 tag。
+if [ "${RELEASE_NO_TAG:-0}" != "1" ] && [ -n "${PREV_TAG:-}" ]; then
+  # 触发条件一: engine/protocol 源码漂移; 条件二: 应用版本变更(引擎包文件名
+  # engine-<CARGO 版本>-<平台>.zst 嵌版本, 仅 bump 版本同样需要新引擎包, 否则
+  # 公开 Release 首用下载 404 直到 engine-pack 补产 —— 2026-12-25 深检 P2-3)
+  PREV_CARGO_VER="$(git show "v$PREV_TAG:src-tauri/Cargo.toml" 2>/dev/null | grep -m1 '^version' | sed -E 's/version = "([^"]+)"/\1/')"
+  if [ -n "$PREV_CARGO_VER" ] && [ "$EXPECTED_CARGO_VER" != "$PREV_CARGO_VER" ]; then
+    ENGINE_DRIFT="(应用版本 $PREV_CARGO_VER → $EXPECTED_CARGO_VER, 引擎包文件名随版本变更)"
+  else
+    ENGINE_DRIFT=$(git diff --name-only "v$PREV_TAG..HEAD" -- engine/ protocol/ 2>/dev/null | head -5)
+  fi
+  if [ -n "$ENGINE_DRIFT" ]; then
+    echo "✘ 检测到引擎侧源码相对 $PREV_TAG 有变更, 单相发版会产出引擎包指纹错位的 tag:" >&2
+    printf '  %s\n' $ENGINE_DRIFT >&2
+    echo "  发版提交已在本脚本内生成(未推送)。改为直接完成相 1(不打 tag):" >&2
+    echo "    git push origin $BRANCH" >&2
+    echo "  等 engine-pack.yml 跑完(构建三平台引擎包 → 回填 engine_pack.rs 常量 → 推 Gitee)后," >&2
+    echo "  确认 origin/$BRANCH 顶部是回填提交, 再执行相 2:" >&2
+    echo "    git fetch origin && git log --oneline origin/$BRANCH -3" >&2
+    echo "    git tag v$TAG_VERSION && git push origin v$TAG_VERSION" >&2
+    exit 1
+  fi
+fi
+
 # ---------- 2.5) 分相出口(RELEASE_NO_TAG=1, 2026-12-22 引擎包时序) ----------
 # 能力包懒加载后, 应用二进制编译期钉住引擎包指纹(engine_pack.rs 常量), tag 树必须
 # 含 engine-pack.yml 的回填提交 —— 版本变更必须分两相:
@@ -364,6 +367,10 @@ if [ "${RELEASE_NO_TAG:-0}" = "1" ]; then
   echo "✘ $BRANCH 推送失败。网络恢复后手动: git push origin $BRANCH"
   exit 1
 fi
+
+# ---------- 2.45) 打本地标签(引擎门禁与分相出口全部通过后) ----------
+git tag -d "v$TAG_VERSION" >/dev/null 2>&1 || true   # 清理同名本地标签(重发场景; 不存在属正常)
+git tag -a "v$TAG_VERSION" -m "v$TAG_VERSION"
 
 if [ "${FORCE_TAG:-0}" = "1" ]; then
   echo "删除远端旧 tag v${TAG_VERSION}，以重新触发构建..."
@@ -426,14 +433,10 @@ echo
 echo "提示: ① iOS 真机包需 Apple 开发者账号(workflow 内有注释模板)"
 echo "      ② 仓库为 Public 时, 版本更新检查与对外下载才生效"
 
-# ---------- 6) 部署官网(版本/下载链接已同步到 docs/site) ----------
-echo
-echo "部署官网..."
-if bash "$ROOT/scripts/deploy-site.sh" "chore: 官网同步 v$TAG_VERSION" 2>&1 | tail -3; then
-  echo "✔ 官网已部署"
-else
-  echo "⚠ 官网部署失败(代理/网络), 稍后手动: bash scripts/deploy-site.sh"
-fi
+# ---------- 6) 官网部署已后置(拍板 C, 2026-12-24) ----------
+# 版本/下载链接在本脚本提交前已同步进 docs/site, 但切换公开页面推迟到
+# 第 8 节监控确认 Release 公开之后 —— 此前 tag 一推就部署, 构建窗口(25-40 分钟)
+# 内官网下载链接指向尚不存在的 Release 资产(404), 构建失败则长期死链。
 
 # ---------- 7) 写入 Release 说明(从 CHANGELOG 提取当前版本条目) ----------
 echo
@@ -498,8 +501,26 @@ echo "后台监控 CI 构建(每 60s 检查, 最长 40 分钟, 只监控不发�
     echo "[monitor] 40 分钟仍在构建(未完成, 非失败), 请到 Actions 页继续确认: https://github.com/$REPO/actions/runs/$RUN_ID"
   elif [ "$CONCLUSION" = "success" ]; then
     echo "[monitor] 构建成功 ✓ (Release 由 workflow publish 作业发布, 状态请看 Release 页)"
+    # 官网部署后置(拍板 C): 等 Release 真正公开再切下载链接, 构建窗口内不再 404
+    PUBLISHED=""
+    for _ in $(seq 1 20); do
+      PUBLISHED=$(gh release view "v$TAG_VERSION" --repo "$REPO" --json isDraft --jq 'if .isDraft then "" else "yes"' 2>/dev/null || true)
+      [ "$PUBLISHED" = "yes" ] && break
+      sleep 30
+    done
+    if [ "$PUBLISHED" = "yes" ]; then
+      echo "[monitor] Release 已公开, 部署官网..."
+      if bash "$ROOT/scripts/deploy-site.sh" "chore: 官网同步 v$TAG_VERSION" >/dev/null 2>&1; then
+        echo "[monitor] 官网已部署 ✓"
+      else
+        echo "[monitor] 官网部署失败, 稍后手动: bash scripts/deploy-site.sh"
+      fi
+    else
+      echo "[monitor] Release 10 分钟内未公开, 官网未切换; publish 完成后手动: bash scripts/deploy-site.sh"
+    fi
   else
     echo "[monitor] 构建失败 ($CONCLUSION), 请查看: https://github.com/$REPO/actions/runs/$RUN_ID"
+    echo "[monitor] 官网未切换(部署已后置到 Release 公开后), 修复后重跑构建即可"
   fi
 ) &
 MONITOR_PID=$!

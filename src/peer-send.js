@@ -35,14 +35,26 @@ export async function checkReceiver(base, id, signal, request = fetch) {
   }
 }
 
-export function fileReceipt(data, bytes, status = false) {
+export function fileReceipt(data, bytes, status = false, legacyTolerant = false) {
   const name = status ? data?.name : data?.final;
-  if (data?.ok !== true || (status && data.done !== true) || !Number.isSafeInteger(bytes) ||
+  // publicationVerified 默认硬性要求为 true(新版接收端 done:true 必带, 对象身份已核实)。
+  // legacyTolerant 仅用于附近设备直发的回执查询: 旧版接收端(≤1.3.3.1)的 done:true
+  // 不带该字段但已自带 stat 校验 —— 字段缺失时接受, 字段存在但 false 仍拒绝,
+  // 否则新版直发端对旧接收端的回执核对永久失败、重试产生 (1) 重复文件
+  // (2026-12-24 深检 P1-5)。本机上传链路不走此容忍(verifyReceiptRun 在前)。
+  const verified = !status || data.publicationVerified === true ||
+    (legacyTolerant && data.publicationVerified === undefined);
+  if (data?.ok !== true || (status && (data.done !== true || !verified)) || !Number.isSafeInteger(bytes) ||
       bytes < 0 || data.size !== bytes || typeof name !== "string" ||
       /[\\:\x00-\x1f\x7f]/.test(name) || name.split("/").some(s => !s.trim() || s === "." || s === "..")) {
     throw new Error("对方未确认最终文件名和字节数");
   }
   return name;
+}
+
+export function uploadStatusReceipt(data, bytes, legacyTolerant = false) {
+  if (data?.ok === true && data.done === false && data.unconfirmed !== true) return null;
+  return fileReceipt(data, bytes, true, legacyTolerant);
 }
 
 // XHR supplies real upload progress but cannot disable redirects. Give just this

@@ -6,6 +6,7 @@
 // 经 getter 对注入(闭包捕获绑定本身, 运行期才解引用, 无 TDZ 问题)。
 import { nextTick } from "vue";
 import { API } from "../config.js";
+import { sameFileScope } from "./fileScope.js";
 
 export function useChat({
   // 数据真源(App.vue 所有, 本模块写入)
@@ -18,7 +19,7 @@ export function useChat({
   sessionEpochOf,                   // () => number (会话代次, 旧迟到响应丢弃)
   recoveredOfflineOf, clearRecoveredOffline,   // 断网恢复标志的读/清
   // 跨域可写状态
-  fileEvents,                       // ref<Array> 文件投递事件(时间线共用)
+  fileEvents, fileScopeOf,           // 文件投递事件与发起请求时的文件作用域
   directReceipts, pendingPeerOutcomes, remoteFiles,   // refs 清空联动
   timelineStart,                    // ref 分页偏移
   loadMeta,                         // 对象 (chatSig/chatLastSig/chatFilesSig/chatInit 由本模块写)
@@ -66,6 +67,7 @@ export function useChat({
     if (loadingChat) { reloadChatQueued = true; return; }
     loadingChat = true;
     const epoch = sessionEpochOf();
+    const fileScope = fileScopeOf();
     // 超时保护: 无 AbortController 时单个挂死请求会让 loadingChat 恒 true,
     // 互斥把影响面从"单次"放大为"聊天停更直至浏览器默认超时(~5min)"
     const ctl = new AbortController();
@@ -105,11 +107,13 @@ export function useChat({
         chatMsgs.value = visible;
       }
       // 文件投递事件(持久化): 内容不变就不替换数组, 避免 3s 轮询反复重渲染时间线
-      const files = Array.isArray(d.files) ? d.files : [];
-      const filesSig = files.map((f) => `${f.name}:${f.timestamp}:${f.size}`).join("|");
-      if (filesSig !== loadMeta.chatFilesSig) {
-        loadMeta.chatFilesSig = filesSig;
-        fileEvents.value = files;
+      if (sameFileScope(fileScope, fileScopeOf())) {
+        const files = Array.isArray(d.files) ? d.files : [];
+        const filesSig = JSON.stringify([fileScope, files.map(f => [f.name, f.timestamp, f.size])]);
+        if (filesSig !== loadMeta.chatFilesSig) {
+          loadMeta.chatFilesSig = filesSig;
+          fileEvents.value = files.map(f => ({ ...f, fileScope }));
+        }
       }
       const firstLoad = !loadMeta.chatInit;
       // 服务端聊天 id 回退(历史文件丢失/崩溃丢未落盘尾部): 已读水位还是旧高值时,

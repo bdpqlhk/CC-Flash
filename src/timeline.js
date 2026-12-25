@@ -47,7 +47,7 @@ export function mergeTimeline({
       kind: "remote",
       key: "fe-" + f.name,
       ts: f.timestamp || 0,
-      r: { name: f.name, size: f.size, modified: f.timestamp, uploader: f.uploader || "", sender_id: f.sender_id, ts: f.timestamp || 0 },
+      r: { name: f.name, size: f.size, modified: f.timestamp, uploader: f.uploader || "", sender_id: f.sender_id, ts: f.timestamp || 0, fileScope: f.fileScope },
     });
   }
   for (const r of remoteFiles) {

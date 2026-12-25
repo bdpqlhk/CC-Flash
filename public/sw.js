@@ -1,5 +1,7 @@
 // 仅生产构建注入。未构建的模板不能替换已安装的壳。
-const { version, shell } = /* BUILD */ null;
+// dev 下为 null: 解构带默认值, 避免 SW 脚本求值即抛 TypeError(注册失败刷屏)。
+const build = /* BUILD */ null;
+const { version = "dev", shell = {} } = build || {};
 const cacheName = `ccflash-shell-${version}`;
 const owned = /^ccflash-shell-(?:v6|[a-f0-9]{64})$/;
 
@@ -23,9 +25,9 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    // 保留上一版供尚未刷新的标签页加载旧 hash 分块。
+    // 保留两个上一版本；更老的标签页由页面提供手动刷新恢复。
     const old = (await caches.keys()).filter((key) => owned.test(key) && key !== cacheName);
-    await Promise.all(old.slice(0, -1).map((key) => caches.delete(key)));
+    await Promise.all(old.slice(0, -2).map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
 });
@@ -43,9 +45,12 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(caches.match(path, { cacheName }).then((hit) => hit || fetch(request)));
   } else if (path.startsWith("/assets/")) {
     event.respondWith((async () => {
-      const previous = (await caches.keys()).find((key) => owned.test(key) && key !== cacheName);
-      const hit = previous && await caches.match(path, { cacheName: previous });
-      return hit || fetch(request);
+      const previous = (await caches.keys()).filter((key) => owned.test(key) && key !== cacheName);
+      for (const name of previous.slice(-2).reverse()) {
+        const hit = await caches.match(path, { cacheName: name });
+        if (hit) return hit;
+      }
+      return fetch(request);
     })());
   }
 });

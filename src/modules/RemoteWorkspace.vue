@@ -1,3 +1,8 @@
+<script>
+// The workspace can unmount while native IPC is still opening the window.
+let controllerWindowOpening = false;
+</script>
+
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -735,30 +740,26 @@ async function revokeTrustedDevice(device) {
   }
 }
 
-async function openControllerWindow(url, deviceName = "", silent = false) {
-  if (!url) return false;
-  if (previewMode) return true;
-  const opened = await call("share_open_controller_cmd", {
-    url,
-    deviceName: deviceName || null,
-  });
-  if (!opened?.ok) {
-    if (!silent) {
-      toast(opened?.error || "无法打开远程控制窗口", "error", 4200);
-    }
-    return false;
-  }
-  return true;
-}
+const controllerWindowPending = "控制窗口仍在打开，可能稍后出现，请等待当前操作完成";
 
-async function copyDeviceId() {
-  const id = identityInfo.value.deviceId;
-  if (!id) return;
+async function openControllerWindow(url, deviceName) {
+  if (previewMode) return { ok: true };
+  if (controllerWindowOpening) return { ok: false, error: controllerWindowPending };
+  controllerWindowOpening = true;
+  const request = invoke("share_open_controller_cmd", { url, deviceName }).finally(() => {
+    controllerWindowOpening = false;
+  });
+  let timer;
   try {
-    await navigator.clipboard.writeText(id);
-    toast("设备 ID 已复制", "success", 2400);
-  } catch (_) {
-    toast("复制失败，请手动选择", "error", 2400);
+    // Bound feedback only: timing out neither cancels IPC nor permits a retry.
+    return await Promise.race([
+      request,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve({ ok: false, error: controllerWindowPending }), 6000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -767,11 +768,11 @@ function shortDeviceId(value) {
   return text.length > 24 ? `${text.slice(0, 16)}…${text.slice(-6)}` : text || "尚未生成";
 }
 
-// 连接反馈：时间刻度文案 + 可取消（放弃本次等待；后端完成若已保存设备则出现在"我的设备"）
+// 可停止等待配对结果，但提交原生窗口命令后不可撤回。
 const connectStage = ref("");
+const canCancelConnect = ref(false);
 let connectStageTimer = 0;
 let connectGeneration = 0;
-let connectStartedAt = 0;
 
 // 画质偏好: 五档照设计稿规格, 持久化本地; 连接会话的生效链路在协议 capability 批次接入
 const QUALITY_STORAGE_KEY = "wft-share-quality";
@@ -794,10 +795,17 @@ function setShareQuality(value) {
   try { localStorage.setItem(QUALITY_STORAGE_KEY, value); } catch (e) { diagTick("app:catch", e); }
 }
 
+function stopConnectStageTimer() {
+  clearInterval(connectStageTimer);
+  connectStageTimer = 0;
+}
+
 function cancelConnect() {
+  if (!canCancelConnect.value) return;
   connectGeneration += 1;
-  if (connectStageTimer) { clearInterval(connectStageTimer); connectStageTimer = 0; }
-  connectStage.value = "";
+  stopConnectStageTimer();
+  canCancelConnect.value = false;
+  connectStage.value = "已停止等待，不会打开控制窗口。设备可能仍会保存到列表中。";
   busy.value = "";
 }
 
@@ -805,13 +813,15 @@ async function connectByCode() {
   const controlCode = pairingCodeInput.value.replace(/\D/g, "").slice(0, 6);
   pairingCodeInput.value = controlCode;
   if (controlCode.length !== 6 || busy.value) return;
+  if (controllerWindowOpening) { toast(controllerWindowPending, "error", 4200); return; }
   const generation = ++connectGeneration;
   busy.value = "code-connect";
-  connectStartedAt = Date.now();
+  canCancelConnect.value = true;
+  const startedAt = Date.now();
   connectStage.value = "正在寻找设备…";
   connectStageTimer = window.setInterval(() => {
-    if (generation !== connectGeneration) { clearInterval(connectStageTimer); return; }
-    const elapsed = Math.floor((Date.now() - connectStartedAt) / 1000);
+    if (generation !== connectGeneration) return;
+    const elapsed = Math.floor((Date.now() - startedAt) / 1000);
     connectStage.value =
       elapsed < 3 ? "正在寻找设备…"
       : elapsed < 10 ? "正在校验设备身份…"
@@ -833,21 +843,28 @@ async function connectByCode() {
       toast("目标设备未返回远程控制地址", "error", 4200);
       return;
     }
-    pairingCodeInput.value = "";
+    canCancelConnect.value = false;
+    stopConnectStageTimer();
+    connectStage.value = "正在打开控制窗口…";
     const opened = await openControllerWindow(
       result.shareUrl,
       result.device?.name || "远程设备",
     );
-    if (opened) {
+    if (generation !== connectGeneration) return;
+    if (opened?.ok) {
+      pairingCodeInput.value = "";
       toast(`已连接「${result.device?.name || "远程设备"}」`);
       await loadIdentityInfo();
+    } else {
+      toast(opened?.error || "无法打开远程控制窗口", "error", 4200);
     }
   } catch (e) {
     if (generation !== connectGeneration) return;
     toast(e?.message || String(e), "error", 4200);
   } finally {
     if (generation === connectGeneration) {
-      if (connectStageTimer) { clearInterval(connectStageTimer); connectStageTimer = 0; }
+      stopConnectStageTimer();
+      canCancelConnect.value = false;
       connectStage.value = "";
       busy.value = "";
     }
@@ -884,39 +901,57 @@ async function copyOwnControlCode() {
   }
 }
 
+// 可信设备连接的取消(2026-12-25 深检 P3-6): 代际 +1 使迟到结果不落地;
+// 后端侧待批准请求按自身 TTL 过期, 无需也无法撤销。
+function cancelTrustedConnect() {
+  if (busy.value !== "trusted-connect") return;
+  connectGeneration += 1;
+  busy.value = "";
+  toast("已停止等待；设备批准后可从列表再次连接", 4200);
+}
+
 async function handleDeviceConnect(device) {
   if (!device?.deviceId || busy.value) return;
+  if (controllerWindowOpening) { toast(controllerWindowPending, "error", 4200); return; }
   if (!device.controlTrusted) {
     toast("此设备需要重新授权，请输入对方当前显示的连接码", "error", 4200);
     return;
   }
+  const generation = ++connectGeneration;
   busy.value = "trusted-connect";
   try {
     const started = await call("share_trusted_device_connect_cmd", { deviceId: device.deviceId, level: "control" }, 30000);
+    if (generation !== connectGeneration) return;
     if (!started?.ok || !started.requestId) {
       toast(started?.error || "连接设备失败", "error", 4200);
       return;
     }
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const status = await call("share_connect_status_cmd", { requestId: started.requestId }, 10000);
+      if (generation !== connectGeneration) return;
       if (!status?.ok) {
         toast(status?.error || "读取连接状态失败", "error", 4200);
         return;
       }
       if (status.state === "approved" && status.shareUrl) {
-        if (await openControllerWindow(status.shareUrl, device.name || "远程设备")) {
+        const opened = await openControllerWindow(status.shareUrl, device.name || "远程设备");
+        if (generation !== connectGeneration) return;
+        if (opened?.ok) {
           toast(`已连接「${device.name || "远程设备"}」`);
+        } else {
+          toast(opened?.error || "无法打开远程控制窗口", "error", 4200);
         }
         return;
       }
       if (status.state !== "pending") break;
       await new Promise((resolve) => window.setTimeout(resolve, 350));
+      if (generation !== connectGeneration) return;
     }
     toast("目标设备尚未批准连接，请稍后重试", "error", 4200);
   } catch (error) {
-    toast(error?.message || String(error), "error", 4200);
+    if (generation === connectGeneration) toast(error?.message || String(error), "error", 4200);
   } finally {
-    busy.value = "";
+    if (generation === connectGeneration) busy.value = "";
   }
 }
 
@@ -942,7 +977,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   connectGeneration += 1;
-  if (connectStageTimer) { clearInterval(connectStageTimer); connectStageTimer = 0; }
+  stopConnectStageTimer();
   clearInterval(pollTimer);
   clearInterval(mirrorSessionTimer);
   if (codeCopiedTimer) { clearTimeout(codeCopiedTimer); codeCopiedTimer = 0; }
@@ -1105,9 +1140,9 @@ onUnmounted(() => {
                 <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
                   {{ busy === "code-connect" ? "连接中…" : "连接" }}
                 </button>
-                <button v-if="busy === 'code-connect'" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">取消</button>
+                <button v-if="canCancelConnect" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">停止等待</button>
               </div>
-
+              <p class="ap-code-hint" role="status" aria-atomic="true">{{ connectStage }}</p>
             </aside>
 
             <section class="ap-devices-card" aria-label="我连过的设备">
@@ -1187,6 +1222,7 @@ onUnmounted(() => {
                     <button class="ap-btn small primary" type="button" :disabled="!!busy" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
                       {{ busy === "trusted-connect" ? "连接中…" : "连接" }}
                     </button>
+                    <button v-if="busy === 'trusted-connect'" class="ap-btn small" type="button" @click="cancelTrustedConnect">停止等待</button>
                     <button class="ap-btn small danger" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.device.deviceId}` ? "移除中…" : "移除" }}</button>
                   </div>
                 </div>
@@ -1233,8 +1269,9 @@ onUnmounted(() => {
                 <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
                   {{ busy === "code-connect" ? "连接中…" : "连接" }}
                 </button>
-                <button v-if="busy === 'code-connect'" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">取消</button>
+                <button v-if="canCancelConnect" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">停止等待</button>
               </div>
+              <p class="ap-code-hint" role="status" aria-atomic="true">{{ connectStage }}</p>
               <div class="ap-network-note">连接码控制会校验设备签名并自动接通；连接成功后设备保存在列表中，之后一键控制。</div>
             </section>
 
@@ -1894,4 +1931,3 @@ onUnmounted(() => {
 .ap-pill.muted { color: var(--rw-muted); border-color: var(--rw-line); background: var(--panel); }
 .ap-dot.muted { background: var(--rw-muted); }
 </style>
-

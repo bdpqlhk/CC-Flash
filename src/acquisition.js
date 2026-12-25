@@ -13,11 +13,23 @@ export async function collectDroppedFiles(dt) {
     }
   }
   if (!entries.length && !out.length) return Array.from(dt?.files || []);
+  // entry.file/readEntries 的回调按规范必然触发, 但个别内核对"拖入瞬间源文件
+  // 被删/权限变化"的条目两者都不调 —— 没有超时兜底的话 collecting 闸永久卡死,
+  // 之后所有拖入/粘贴都被"正在读取上一批文件"拒绝, 只能刷新页面(深检 P2-6)。
+  function entryCallback(promise) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("文件读取超时")), 10_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
   async function walk(entry, prefix, depth) {
     if (depth > 8) throw new Error("目录超过 8 层限制");
     const path = prefix + entry.name;
     if (entry.isFile) {
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      const file = await entryCallback(new Promise((resolve, reject) => entry.file(resolve, reject)));
       if (!file) throw new Error("文件无法读取");
       if (prefix) {
         // WKWebView 对 File 实例重定义 webkitRelativePath 会抛
@@ -31,7 +43,7 @@ export async function collectDroppedFiles(dt) {
     } else if (entry.isDirectory) {
       const reader = entry.createReader();
       for (;;) {
-        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        const batch = await entryCallback(new Promise((resolve, reject) => reader.readEntries(resolve, reject)));
         if (!batch.length) break;
         for (const child of batch) await walk(child, path + "/", depth + 1);
       }

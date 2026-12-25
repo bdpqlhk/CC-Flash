@@ -18,7 +18,7 @@ test("miss, lookup failure and invalid receipts leave the attempt available for 
     row.status = "done";
     row.final = name;
   });
-  const receipt = { ok: true, done: true, name: "folder/copy(1)", size: 0 };
+  const receipt = { ok: true, done: true, publicationVerified: true, name: "folder/copy(1)", size: 0 };
   for (const lookup of [() => null, () => Promise.reject(new Error("offline")),
     () => fileReceipt({ ...receipt, size: 1 }, 0, true),
     () => fileReceipt({ ...receipt, name: "../other" }, 0, true)]) {

@@ -122,7 +122,10 @@ pub fn run_share_host_worker() -> Result<(), String> {
                     input_enabled = false;
                     input_lease_epoch = None;
                 }
-                #[cfg(feature = "share-webrtc")]
+                // 采集重启会重建输入适配器: 先释放宿主侧已按下的键鼠, 否则窗口期
+                // 松键被 Inactive 丢弃、排队的 ReleaseAll 被清空 → 宿主 OS 按键
+                // 保持按下直到再按同键(2026-12-25 深检 P3-1)
+                let _ = adapter.release_all("session-reset");
                 input_gate.deactivate("session-reset");
                 session_id = Some(wanted.clone());
                 let _ = (source, source_label);
@@ -703,10 +706,10 @@ fn drain_web_rtc_events<W: Write>(
 
 #[cfg(feature = "share-webrtc")]
 fn apply_remote_input<W: Write>(
-    out: &mut W,
+    _out: &mut W,
     adapter: &mut Box<dyn super::platform::PlatformAdapter>,
     input_gate: &mut InputGate,
-    session_id: &str,
+    _session_id: &str,
     epoch: u64,
     data: &[u8],
 ) -> Result<(), String> {
@@ -728,17 +731,13 @@ fn apply_remote_input<W: Write>(
     }
     for frame in input_gate.drain(16) {
         if adapter.apply_input(&frame.event).is_err() {
+            // 注入失败(Windows 安全桌面/UAC、enigo 瞬时错误)只失活输入门: 失败关闭
+            // 语义由 release_all+deactivate 保证, 心跳节拍会周期重试 enable_input
+            // 自动续控(深检 P2-44)。这里绝不能发 Fault —— 宿主 watchdog 对 Fault
+            // 一律杀引擎进程终止整场共享, 远控遇 UAC 弹窗即断线, 与自动续控相抵
+            // (2026-12-24 深检 P1-1)。
             let _ = adapter.release_all("input-apply-failed");
             input_gate.deactivate("input-apply-failed");
-            send_worker_event(
-                out,
-                &WorkerEvent::Fault {
-                    v: SHARE_PROTOCOL_VERSION,
-                    session_id: session_id.to_string(),
-                    code: "input-apply-failed".into(),
-                    message: "远程输入注入失败，已释放全部按键".into(),
-                },
-            )?;
             break;
         }
     }

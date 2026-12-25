@@ -170,6 +170,8 @@ type VTCompressionOutputCallback = extern "C" fn(
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 // CFNumber: kCFNumberSInt64Type
 const K_CF_NUMBER_SINT64: isize = 4;
+// CFNumberType.kCFNumberSInt32Type = 3: 与 4 字节栈槽宽度一致, SInt64 会越界读相邻栈内存(UB)
+const K_CF_NUMBER_SINT32: isize = 3;
 
 fn cf_str(s: &str) -> CFStringRef {
     // Rust &str 无 NUL 终止符, 直接传给 CFStringCreateWithCString 是越界读(UB):
@@ -355,6 +357,9 @@ impl H264Pipeline {
         let rel_ms = timestamp_ms.saturating_sub(ts);
         let force = self.force_next;
         self.force_next = false;
+        if force {
+            self.stats.keyframes += 1;
+        }
 
         unsafe {
             if force {
@@ -584,7 +589,7 @@ unsafe fn cf_dict_set_i64_prop(session: VTCompressionSessionRef, key: CFStringRe
 
 unsafe fn cf_dict_set_i32(dict: CFMutableDictionaryRef, key: &str, value: i32) {
     let k = cf_str(key);
-    let num = CFNumberCreate(K_CF_ALLOCATOR_DEFAULT, K_CF_NUMBER_SINT64, &value as *const i32 as *const c_void);
+    let num = CFNumberCreate(K_CF_ALLOCATOR_DEFAULT, K_CF_NUMBER_SINT32, &value as *const i32 as *const c_void);
     CFDictionarySetValue(dict, k, num.cast());
     CFRelease(k.cast());
     CFRelease(num);

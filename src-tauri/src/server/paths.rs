@@ -908,49 +908,151 @@ pub(crate) fn remember_ticket(id: &str, t: &ShareTicket, peer: std::net::IpAddr)
 
 /// 已消费票据的 Range 复用校验: 同票据 + 同来源 IP + 同文件 + 文件内容未变,
 /// 且请求区间不超过票据剩余复用预算(防分段拼回整包)。
-pub(crate) async fn recent_ticket_allows(
+pub(crate) struct RangeReservation {
+    id: String,
+    generation: u64,
+    used_at: std::time::Instant,
+    pub(crate) etag: String,
+    pub(crate) wanted: u64,
+    unsent: Mutex<Option<u64>>,
+}
+
+#[cfg(test)]
+#[test]
+fn ticket_range_refunds_only_unemitted_bytes() {
+    let id = "test-range-refund";
+    let now = std::time::Instant::now();
+    let generation = ticket_generation().load(Ordering::SeqCst);
+    let ticket = ShareTicket {
+        name: "test.txt".into(),
+        issuer: std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        generation,
+        expires_at: now + Duration::from_secs(60),
+        size: 10,
+        etag: "test".into(),
+    };
+    remember_ticket(id, &ticket, ticket.issuer);
+    let reserve = |wanted| {
+        let mut tickets = recent_tickets().lock().unwrap();
+        let entry = tickets.get_mut(id).unwrap();
+        entry.reuse_left -= wanted;
+        RangeReservation {
+            id: id.into(),
+            generation,
+            used_at: entry.used_at,
+            etag: entry.etag.clone(),
+            wanted,
+            unsent: Mutex::new(Some(wanted)),
+        }
+    };
+    let balance = || recent_tickets().lock().unwrap()[id].reuse_left;
+    drop(reserve(6)); // Handler rejected before streaming.
+    assert_eq!(balance(), 10);
+    let interrupted = reserve(6);
+    assert!(interrupted.charge(2));
+    interrupted.settle();
+    assert!(!interrupted.charge(1)); // A closed stream must not emit refunded bytes.
+    drop(interrupted);
+    assert_eq!(balance(), 8);
+    let complete = reserve(5);
+    assert!(complete.charge(5));
+    drop(complete);
+    assert_eq!(balance(), 3);
+    let invalidated = reserve(2);
+    recent_tickets().lock().unwrap().remove(id);
+    drop(invalidated);
+    assert!(!recent_tickets().lock().unwrap().contains_key(id));
+}
+
+impl RangeReservation {
+    // Bytes yielded to HTTP are charged even if the socket drops before delivery.
+    pub(crate) fn charge(&self, n: u64) -> bool {
+        let mut state = self.unsent.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(left) = state.as_mut() else {
+            return false;
+        };
+        let Some(next) = left.checked_sub(n) else {
+            return false;
+        };
+        *left = next;
+        true
+    }
+
+    pub(crate) fn settle(&self) {
+        let unsent = self.unsent.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(left) = unsent.filter(|n| *n > 0) else {
+            return;
+        };
+        let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = m.get_mut(&self.id).filter(|r| self.matches(r)) {
+            r.reuse_left = r.reuse_left.saturating_add(left).min(r.size);
+        }
+    }
+
+    fn matches(&self, r: &RecentTicket) -> bool {
+        let now = std::time::Instant::now();
+        self.generation == r.generation
+            && self.generation == ticket_generation().load(Ordering::SeqCst)
+            && self.used_at == r.used_at
+            && now < r.expires_at
+            && now.duration_since(r.used_at).as_secs() < RECENT_TICKET_TTL_SECS
+    }
+}
+
+impl Drop for RangeReservation {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
+pub(crate) async fn reserve_recent_range(
     id: &str,
     name: &str,
     peer: std::net::IpAddr,
     range: Option<&str>,
-) -> bool {
+) -> Option<std::sync::Arc<RangeReservation>> {
     let now = std::time::Instant::now();
     // 锁守卫不能跨 await: 先取出指纹再释放锁, 否则中间件 future 不是 Send
-    let (size, etag, wanted) = {
+    let (size, reservation) = {
         let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, r| {
             now < r.expires_at && now.duration_since(r.used_at).as_secs() < RECENT_TICKET_TTL_SECS
         });
-        let Some(r) = m.get(id) else {
-            return false;
-        };
+        let r = m.get(id)?;
         if r.generation != ticket_generation().load(Ordering::SeqCst) {
-            return false;
+            return None;
         }
         if r.peer != peer || r.name != name || now >= r.expires_at {
-            return false;
+            return None;
         }
-        let Some(wanted) = range_ticket_len(range, r.size) else {
-            return false;
-        };
+        let wanted = range_ticket_len(range, r.size)?;
         if wanted > r.reuse_left {
-            return false;
+            return None;
         }
-        (r.size, r.etag.clone(), wanted)
+        (
+            r.size,
+            RangeReservation {
+                id: id.to_owned(),
+                generation: r.generation,
+                used_at: r.used_at,
+                etag: r.etag.clone(),
+                wanted,
+                unsent: Mutex::new(None),
+            },
+        )
     };
-    if !ticket_file_matches_async(&share_dir(), name, size, &etag).await {
-        return false;
+    if !ticket_file_matches_async(&share_dir(), name, size, &reservation.etag).await {
+        return None;
     }
     // 指纹校验后重新取锁扣减, 并发复用也不能超预算
     let mut m = recent_tickets().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(r) = m.get_mut(id) else {
-        return false;
-    };
-    if wanted > r.reuse_left {
-        return false;
+    let r = m.get_mut(id)?;
+    if !reservation.matches(r) || reservation.wanted > r.reuse_left {
+        return None;
     }
-    r.reuse_left -= wanted;
-    true
+    r.reuse_left -= reservation.wanted;
+    *reservation.unsent.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation.wanted);
+    Some(std::sync::Arc::new(reservation))
 }
 
 /// 已消费票据的 Range 复用预算: 允许从非 0 位置续传/分段读取(Safari 媒体、
@@ -958,8 +1060,7 @@ pub(crate) async fn recent_ticket_allows(
 /// 收紧为"一次完整读取(可因网络中断分多段)"，而不是 4MB 硬顶。
 pub(crate) fn range_ticket_len(range: Option<&str>, size: u64) -> Option<u64> {
     let raw = range.and_then(|v| v.strip_prefix("bytes="))?;
-    let first = raw.split(',').next().unwrap_or("").trim();
-    let (a, b) = first.split_once('-')?;
+    let (a, b) = raw.trim().split_once('-')?;
     if a.trim().is_empty() {
         // 后缀区间 bytes=-N: 拒绝覆盖整包
         let Ok(n) = b.trim().parse::<u64>() else {

@@ -20,6 +20,8 @@ pub(crate) const FRAME_HEADER_LEN: usize = 4 + 1 + 8;
 pub(crate) const FRAME_KIND_VIDEO: u8 = 1;
 /// 单帧上限(1080p 关键帧约数百 KiB, 余量防畸形流)。
 pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// 帧通道鉴权 token 长度(128bit 随机, ASCII 十六进制)。
+pub(crate) const FRAME_TOKEN_LEN: usize = 32;
 
 /// viewer 提供的 ICE 服务器(局域网模式为空 = 直连)。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -37,6 +39,11 @@ pub(crate) struct IceServerSpecJson {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub(crate) enum VideoCommand {
     /// 建本地 viewer 的 PeerConnection; 引擎随后回 Ready(帧端口) + Offer。
+    /// frameToken = 帧通道鉴权(2026-12-24 深检拍板 B): TCP 唯一 accept 的连接首包
+    /// 必须等于此 token 才进入帧循环。token 经 stdin 管道下发(ps/环境不可读),
+    /// 挡住本机进程向 127.0.0.1 动态端口注入伪帧或抢占 accept。
+    /// 并入 Init 而非独立命令: serde 默认忽略未知字段, 旧引擎收到带 token 的 Init
+    /// 不报错(无鉴权=旧行为), 新旧主程序/引擎双向兼容, 也少一条 stdin 命令。
     Init {
         v: u8,
         #[serde(rename = "sessionId")]
@@ -44,6 +51,8 @@ pub(crate) enum VideoCommand {
         label: String,
         #[serde(rename = "iceServers", default)]
         ice_servers: Vec<IceServerSpecJson>,
+        #[serde(rename = "frameToken", default)]
+        frame_token: Option<String>,
     },
     Answer {
         v: u8,
@@ -137,3 +146,38 @@ pub(crate) enum VideoEventMsg {
 /// 控制行上限(深检 P2-51): 与 worker 侧 MAX_WORKER_LINE 统一 256KB, 覆盖主进程
 /// 128KB SDP 上限 + JSON 信封, 避免合法大 SDP 触发整桥退出。
 pub(crate) const MAX_VIDEO_LINE: usize = 256 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Init 帧通道 token 线格式锁定: frameToken 字段 kebab 命名, 且旧格式
+    /// (不带 frameToken 的 Init, 来自旧主程序)必须原样解析成功 —— 双向兼容。
+    #[test]
+    fn init_carries_frame_token_and_stays_backward_compatible() {
+        let command = VideoCommand::Init {
+            v: VIDEO_PROTOCOL_VERSION,
+            session_id: "s".into(),
+            label: "l".into(),
+            ice_servers: vec![],
+            frame_token: Some("a".repeat(FRAME_TOKEN_LEN)),
+        };
+        let text = String::from_utf8(serde_json::to_vec(&command).unwrap()).unwrap();
+        assert!(text.contains(r#""type":"init""#), "wire tag drift: {text}");
+        assert!(text.contains(r#""frameToken""#), "frameToken field drift: {text}");
+        let back: VideoCommand = serde_json::from_slice(text.as_bytes()).unwrap();
+        match back {
+            VideoCommand::Init { frame_token, .. } => {
+                assert_eq!(frame_token.as_deref(), Some("a".repeat(FRAME_TOKEN_LEN).as_str()));
+            }
+            other => panic!("roundtrip mismatch: {other:?}"),
+        }
+        // 旧主程序(无 frameToken 字段)的 Init 不得解析失败
+        let legacy = r#"{"type":"init","v":1,"sessionId":"s","label":"l"}"#;
+        let back: VideoCommand = serde_json::from_str(legacy).unwrap();
+        match back {
+            VideoCommand::Init { frame_token, .. } => assert!(frame_token.is_none()),
+            other => panic!("legacy parse mismatch: {other:?}"),
+        }
+    }
+}

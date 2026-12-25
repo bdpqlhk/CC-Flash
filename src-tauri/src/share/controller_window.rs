@@ -50,7 +50,7 @@ fn navigation_allowed(next: &tauri::Url) -> bool {
 }
 
 #[tauri::command]
-pub fn share_open_controller_cmd(
+pub async fn share_open_controller_cmd(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     url: String,
@@ -64,7 +64,25 @@ pub fn share_open_controller_cmd(
         });
     }
     #[cfg(desktop)]
-    match open_controller_window(&app, &url, device_name.as_deref()) {
+    let result = async {
+        static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        // Reject overlaps rather than queueing another open behind the first one.
+        let guard = OPENING
+            .try_lock()
+            .map_err(|_| "远程控制窗口正在打开，请等待当前操作完成".to_string())?;
+        // Tauri dispatches the builder's UI work itself. Run it off the IPC/UI
+        // thread as documented by WebviewWindowBuilder (WebView2 can deadlock
+        // when invoked from a synchronous command).
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = guard;
+            open_controller_window(&app, &url, device_name.as_deref())
+        })
+        .await
+        .map_err(|error| format!("远程控制窗口操作未完成: {error}"))?
+    }
+    .await;
+    #[cfg(desktop)]
+    match result {
         Ok(()) => json!({ "ok": true, "available": true }),
         Err(error) => json!({
             "ok": false,

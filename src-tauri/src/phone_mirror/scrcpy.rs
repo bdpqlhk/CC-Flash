@@ -36,11 +36,12 @@ fn scrcpy_server_bytes(app_data_dir: &Path) -> Result<Vec<u8>, String> {
     }
     #[cfg(not(feature = "embed-scrcpy-server"))]
     {
-        // 组件按需：首次使用自动下载（0.7 MiB，无进度事件——下载快，完成后继续启动）
-        let spec = super::component_store::ANDROID_SCRCPY_SERVER;
-        let no_cancel = || false;
-        let no_progress = |_received: u64| {};
-        super::component_store::download_component(app_data_dir, &spec, &no_progress, &no_cancel)?;
+        // 手动按需下载模型(2026-12-24): 非 embed 构建不再自动下载, 拦下并指引。
+        // 发布构建走 embed 特性分支(内嵌即"已安装"), 不经过此处。
+        super::component_store::require_components(
+            app_data_dir,
+            &[super::component_store::ANDROID_SCRCPY_SERVER],
+        )?;
         let bytes = std::fs::read(&component)
             .map_err(|error| format!("读取安卓投屏组件失败: {error}"))?;
         decode_zstd(&bytes)
@@ -320,6 +321,9 @@ pub(crate) fn run_capture(initial: PreparedCapture, capture: AndroidCapture) {
                         let mut state = lock_recover(&status);
                         state.width = 0;
                         state.height = 0;
+                        // 重启空窗(≈1s)不是帧间隔样本: 清掉跨代基准, 避免抬高
+                        // 自适应排队等待阈值、UI 显示假帧间隔
+                        state.reset_stream_timing();
                     }
                     current = Some(next);
                 }
@@ -667,7 +671,9 @@ fn write_server_resource(app_data_dir: &Path) -> Result<PathBuf, String> {
     if current.as_slice() == server_bytes.as_slice() {
         return Ok(path);
     }
-    let temp = dir.join(format!(".scrcpy-server-{}.tmp", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!(".scrcpy-server-{}-{seq}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

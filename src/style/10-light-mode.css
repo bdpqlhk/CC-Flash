@@ -372,7 +372,8 @@ html.is-touch .diag-probe input,
 html.is-touch .send-dialog-addr-input,
 html.is-touch .send-dialog-text,
 html.is-touch .cg-row input,
-html.is-touch .connect-card input {
+html.is-touch .connect-card input,
+html.is-touch .history-search {
     font-size: 16px;
 }
 html.is-touch .send-dialog-overlay {

@@ -56,22 +56,30 @@ fn fail(message: &str) -> String {
     format!("CCFLASH_HARMONY {value}")
 }
 
-/// 共享状态: 最新解码帧(静屏重发用) + 编码请求通道。
+/// 共享状态: 最新解码帧(静屏重发用, Arc 免 1080p≈8MB/帧的整帧 memcpy) +
+/// 编码请求通道 + 最近出帧时刻(静屏重发节流门)。
+/// 最新帧三元组(Arc 免整帧 memcpy)
+type LatestFrame = (std::sync::Arc<Vec<u8>>, u32, u32);
+
 struct Shared {
-    latest: Mutex<Option<(Vec<u8>, u32, u32)>>, // RGBA + 宽 + 高
-    last_encode: Mutex<Instant>,
+    latest: Mutex<Option<LatestFrame>>,
+    last_encode: Arc<Mutex<Instant>>,
     encode_tx: mpsc::Sender<EncodeMsg>,
 }
 
 enum EncodeMsg {
-    Frame { rgba: Vec<u8>, width: u32, height: u32, pts_ms: u64 },
-    StaticRepeat { rgba: Vec<u8>, width: u32, height: u32 },
+    Frame { rgba: std::sync::Arc<Vec<u8>>, width: u32, height: u32, pts_ms: u64 },
+    StaticRepeat { rgba: std::sync::Arc<Vec<u8>>, width: u32, height: u32 },
 }
 
 /// 编码线程主体: 消费编码请求(实时帧 + 静屏重发), 独占编码器。
+/// 出帧成功即刷新 last_encode(静屏重发 0.8s 节流门的唯一写入点);
+/// 致命错误经 stderr CCFLASH_HARMONY 契约上报后退出 —— 主循环检测到通道
+/// 关闭会同步退出进程, 不再静默冻结画面(2026-12-24 深检 P2-4)。
 fn encode_worker(
     rx: mpsc::Receiver<EncodeMsg>,
     stdout: Arc<Mutex<std::io::Stdout>>,
+    last_encode: Arc<Mutex<Instant>>,
     plan: QualityPlan,
 ) -> Result<(), String> {
     let mut encoder = H264Pipeline::new(crate::share::encode::EncodeOptions {
@@ -83,6 +91,15 @@ fn encode_worker(
     let mut last_keyframe = Instant::now() - Duration::from_secs(3600);
     let mut last_frame = Instant::now() - Duration::from_secs(3600);
     loop {
+        let emitted = |stdout: &Arc<Mutex<std::io::Stdout>>, packet: &[u8]| -> bool {
+            let frame = framed(packet);
+            let mut out = stdout.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if emit(&mut out, &frame).is_err() {
+                return false;
+            }
+            *last_encode.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+            true
+        };
         match rx.recv() {
             Ok(EncodeMsg::StaticRepeat { rgba, width, height }) => {
                 // 静屏重发: 强制 IDR(新观众立刻拿到关键帧), 帧率门跳过
@@ -93,11 +110,9 @@ fn encode_worker(
                 }
                 encoder.force_keyframe()?;
                 last_keyframe = Instant::now();
-                match encoder.encode_rgba(rgba, width, height, pts_ms) {
+                match encoder.encode_rgba(rgba.as_ref().clone(), width, height, pts_ms) {
                     Ok(Some(packet)) => {
-                        let frame = framed(&packet.data);
-                        let mut out = stdout.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if emit(&mut out, &frame).is_err() {
+                        if !emitted(&stdout, &packet.data) {
                             return Ok(());
                         }
                     }
@@ -116,11 +131,9 @@ fn encode_worker(
                     encoder.force_keyframe()?;
                     last_keyframe = Instant::now();
                 }
-                match encoder.encode_rgba(rgba, width, height, pts_ms) {
+                match encoder.encode_rgba(rgba.as_ref().clone(), width, height, pts_ms) {
                     Ok(Some(packet)) => {
-                        let frame = framed(&packet.data);
-                        let mut out = stdout.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if emit(&mut out, &frame).is_err() {
+                        if !emitted(&stdout, &packet.data) {
                             return Ok(()); // 宿主收尾, 正常退出
                         }
                     }
@@ -157,18 +170,26 @@ pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
     let start = Instant::now();
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
 
-    // 编码线程(独占编码器): 消费实时帧与静屏重发请求
+    // 编码线程(独占编码器): 消费实时帧与静屏重发请求; 错误契约上 stderr
+    let last_encode = Arc::new(Mutex::new(Instant::now()));
     let _encode_handle = {
         let stdout = Arc::clone(&stdout);
+        let last_encode = Arc::clone(&last_encode);
         std::thread::Builder::new()
             .name("harmony-encode".into())
-            .spawn(move || encode_worker(encode_rx, stdout, plan))
+            .spawn(move || {
+                let result = encode_worker(encode_rx, stdout, last_encode, plan);
+                if let Err(message) = &result {
+                    eprintln!("{}", fail(message));
+                }
+                result
+            })
             .map_err(|error| format!("编码线程启动失败: {error}"))?
     };
 
     let shared = Arc::new(Shared {
         latest: Mutex::new(None),
-        last_encode: Mutex::new(Instant::now()),
+        last_encode,
         encode_tx,
     });
     // 静屏重发线程: 读共享 latest, 经 encode_tx 递编码线程(编/发单点)
@@ -195,17 +216,11 @@ pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
 
     let mut stdin = std::io::stdin().lock();
     loop {
-        let header = [0u8; 12];
-        let read = read_exact_or_none(&mut stdin, header.len())
-            .map_err(|error| format!("视频管道读取失败: {error}"))?;
-        if read.is_none() {
+        let Some((kind, time_or_mode)) =
+            read_header(&mut stdin).map_err(|error| format!("视频管道读取失败: {error}"))?
+        else {
             return Ok(()); // EOF: 正常退出(宿主收尾)
-        }
-        let kind = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        let time_or_mode = u64::from_be_bytes([
-            header[4], header[5], header[6], header[7], header[8], header[9], header[10],
-            header[11],
-        ]);
+        };
         if kind & 0x8000_0000 != 0 {
             let length = (kind & 0x7fff_ffff) as usize;
             if length == 0 || length > MAX_BOOTSTRAP {
@@ -242,8 +257,25 @@ pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
         }
         let mut rgba = vec![0u8; width * height * 4];
         decoded.write_rgba8(&mut rgba);
+        // 记录最新帧: 静屏重发线程与观察快照共享(2026-12-24 深检 P2-3:
+        // 此前 latest 只读不写, 两条契约从未生效)
+        let rgba = std::sync::Arc::new(rgba);
+        *shared.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((std::sync::Arc::clone(&rgba), width as u32, height as u32));
         let pts_ms = start.elapsed().as_millis() as u64;
-        let _ = shared.encode_tx.send(EncodeMsg::Frame { rgba, width: width as u32, height: height as u32, pts_ms });
+        if shared
+            .encode_tx
+            .send(EncodeMsg::Frame {
+                rgba,
+                width: width as u32,
+                height: height as u32,
+                pts_ms,
+            })
+            .is_err()
+        {
+            // 编码线程已死亡: 静默吞掉会让画面永久冻结且无任何上报, 带错误契约退出
+            return Err(fail("编码线程已退出，视频输出终止"));
+        }
     }
 }
 
@@ -256,7 +288,9 @@ fn bootstrap(shared: &Arc<Shared>, jpeg: &[u8], scale: usize) -> Result<(), Stri
     let width = (image.width() / scale as u32 / 2) * 2;
     let height = (image.height() / scale as u32 / 2) * 2;
     let scaled = image.resize_exact(width.max(2), height.max(2), image::imageops::FilterType::Triangle);
-    let rgba = scaled.to_rgba8().into_raw();
+    let rgba = std::sync::Arc::new(scaled.to_rgba8().into_raw());
+    *shared.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((std::sync::Arc::clone(&rgba), scaled.width(), scaled.height()));
     let _ = shared.encode_tx.send(EncodeMsg::Frame { rgba, width: scaled.width(), height: scaled.height(), pts_ms: 0 });
     Ok(())
 }
@@ -264,13 +298,27 @@ fn bootstrap(shared: &Arc<Shared>, jpeg: &[u8], scale: usize) -> Result<(), Stri
 fn snapshot(shared: &Arc<Shared>, id: u64, dir: &str) -> Result<(), String> {
     let latest = shared.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let Some((rgba, width, height)) = latest else { return Ok(()) };
-    let Some(image) = image::RgbaImage::from_raw(width, height, rgba) else {
+    let Some(image) = image::RgbaImage::from_raw(width, height, rgba.as_ref().clone()) else {
         return Err(fail("观察画面尺寸无效"));
     };
     let path = std::path::Path::new(dir).join(format!("snapshot-{id}.jpeg"));
     image
         .save_with_format(&path, image::ImageFormat::Jpeg)
         .map_err(|error| fail(&format!("无法保存观察画面: {error}")))
+}
+
+fn read_header(reader: &mut impl Read) -> std::io::Result<Option<(u32, u64)>> {
+    let mut header = [0u8; 12];
+    match reader.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let [a, b, c, d, e, f, g, h, i, j, k, l] = header;
+    Ok(Some((
+        u32::from_be_bytes([a, b, c, d]),
+        u64::from_be_bytes([e, f, g, h, i, j, k, l]),
+    )))
 }
 
 fn read_exact_or_none(reader: &mut impl Read, size: usize) -> std::io::Result<Option<Vec<u8>>> {
@@ -283,4 +331,28 @@ fn read_exact_or_none(reader: &mut impl Read, size: usize) -> std::io::Result<Op
         }
     }
     Ok(Some(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_wire_header_and_leaves_payload_unread() {
+        let mut input: &[u8] = &[
+            0x80, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 2, // bootstrap header: three bytes, scale two
+            1, 2, 3, // payload
+            0, 0, 0, 0, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, // snapshot header
+        ];
+        assert_eq!(read_header(&mut input).unwrap(), Some((0x8000_0003, 2)));
+        assert_eq!(
+            read_exact_or_none(&mut input, 3).unwrap().as_deref(),
+            Some(&[1, 2, 3][..])
+        );
+        assert_eq!(
+            read_header(&mut input).unwrap(),
+            Some((0, 0x0123_4567_89ab_cdef))
+        );
+        assert_eq!(read_header(&mut input).unwrap(), None);
+    }
 }

@@ -362,7 +362,9 @@ pub(crate) fn schedule_device_nickname_save() {
             let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
             serde_json::to_vec(&*m).unwrap_or_default()
         };
-        let _ = write_secret_atomic(&path, json.as_slice());
+                if write_secret_atomic(&path, json.as_slice()).is_err() {
+                    push_log_warn("设备昵称注册表落盘失败".into());
+                }
     });
 }
 
@@ -470,7 +472,9 @@ pub(crate) fn schedule_peer_cache_save() {
                 Err(_) => return,
             }
         };
-        let _ = write_secret_atomic(&path, &json);
+                if write_secret_atomic(&path, &json).is_err() {
+                    push_log_warn("最近设备缓存落盘失败".into());
+                }
     });
 }
 
@@ -1683,11 +1687,28 @@ pub(crate) fn broadcast_allowed(running: bool, lan_active: bool, port: u16) -> b
 /// 用 AtomicBool 而不是 OnceLock: 首次 bind 失败(端口被别的程序占用)时可复位,
 /// 下次启动服务时重试, 不需要重启整个 App。
 pub(crate) static DISCOVERY_STARTED: AtomicBool = AtomicBool::new(false);
-/// 停机时置位: 发现收包/广播线程每轮检查, 置位后线程干净退出(不再空转)。
-/// 重启服务(start→ensure_discovery)时复位并重新拉起线程(P1-3)。
-pub(crate) static DISCOVERY_CANCEL: AtomicBool = AtomicBool::new(false);
+/// 发现线程代际: ensure_discovery 每次拉起线程前递增, 线程闭包持有自己的代数。
+/// 停服把 DISCOVERY_CANCEL_GEN 盖到当前代, ≤CANCEL_GEN 的旧代线程在下一个
+/// 检查点(收包超时窗/广播 100ms tick)退出。不再用可被清零的布尔停机标志 ——
+/// 布尔在"停服后 ~1-3s 内重启"的窗口会被 ensure_discovery 清零, 还没轮询到
+/// 停机位的旧收包/广播线程变成永生线程, 反复启停累积线程与 fd
+/// (2026-12-24 深检 P2-2)。
+pub(crate) static DISCOVERY_GEN: AtomicU64 = AtomicU64::new(1);
+pub(crate) static DISCOVERY_CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DISCOVERY_JOINED: AtomicBool = AtomicBool::new(false);
 pub(crate) static DISCOVERY_V6_JOINED: AtomicBool = AtomicBool::new(false);
+
+/// 本代发现线程是否已被停服取消。
+pub(crate) fn discovery_cancelled(my_gen: u64) -> bool {
+    DISCOVERY_CANCEL_GEN.load(Ordering::SeqCst) >= my_gen
+}
+
+/// 停服时取消当前全部发现线程(收包/广播/v6)。启动侧无须复位: 新一代
+/// DISCOVERY_GEN 必然大于 CANCEL_GEN, 天然不受旧停机影响。
+pub(crate) fn stop_discovery_threads() {
+    DISCOVERY_CANCEL_GEN.store(DISCOVERY_GEN.load(Ordering::SeqCst), Ordering::SeqCst);
+    DISCOVERY_STARTED.store(false, Ordering::SeqCst);
+}
 
 /// 发现不可用时给前端的可读原因: 只展示"多播端口被占用/加入组播失败"这类
 /// 用户能动手解决的情况, 不要把底层错误码直接抛给手机页面。
@@ -2267,7 +2288,7 @@ pub(crate) fn send_announcement_on_all_interfaces_v6(packet: &[u8], dest_port: u
 
 /// IPv6 监听: 与 v4 同端口但 v6only, 加入 link-local 自定义多播组。
 /// 没有 IPv6 / 端口被占用时静默降级, 不影响 v4 发现。
-pub(crate) fn ensure_discovery_v6(port: u16) {
+pub(crate) fn ensure_discovery_v6(port: u16, my_gen: u64) {
     let sk = match socket2::Socket::new(
         socket2::Domain::IPV6,
         socket2::Type::DGRAM,
@@ -2338,12 +2359,17 @@ pub(crate) fn ensure_discovery_v6(port: u16) {
                 }
             }
             let Ok((n, src)) = listener.recv_from(&mut buf) else {
-                // 超时窗内检查停机(v4 线程同款): 置位则收包线程退出(重启服务时重拉)
-                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                // 超时窗内检查停机(v4 线程同款): 本代被取消则收包线程退出(重启服务时重拉)
+                if discovery_cancelled(my_gen) {
                     return;
                 }
                 continue;
             };
+            // Ok 分支同样要检查停机: 持续有 v6 宣告流量时 recv_from 恒 Ok,
+            // 缺检查会让停服后的旧线程永不退出并一直持有 socket(深检 P2-1)
+            if discovery_cancelled(my_gen) {
+                return;
+            }
             if src.ip().is_loopback() || !is_running() || !discovery_packet_admit(src.ip()) {
                 continue;
             }
@@ -2441,11 +2467,10 @@ pub(crate) fn ensure_discovery() {
     if cfg!(test) {
         return;
     }
-    if DISCOVERY_CANCEL.swap(false, Ordering::SeqCst) {
-        // 上轮线程已退出: STARTED 已被 stop 清零 —— 重建前必须置位, 否则诊断页
-        // 报"未启动"且下次 ensure_discovery 再绑一套线程(第二轮终局 P3)
-        DISCOVERY_STARTED.store(true, Ordering::SeqCst);
-    } else if DISCOVERY_STARTED.swap(true, Ordering::SeqCst) {
+    // 先取新一代再判 STARTED: 已有线程在跑(旧代)时提前返回无害 —— 新代数只是
+    // 让下次 stop 的停机盖多盖一层。真正要拉线程时, 新代线程不受旧 CANCEL_GEN 影响。
+    let my_gen = DISCOVERY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if DISCOVERY_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     // 端口顺延: 53318 被占用时依次尝试 53319..53321; 每个实例只绑一个接收端口,
@@ -2475,7 +2500,7 @@ pub(crate) fn ensure_discovery() {
     push_log(format!(
         "设备发现监听 UDP {active_port}（可用顺延范围 {DISCOVERY_PORT}-{DISCOVERY_PORT_LAST}）"
     ));
-    ensure_discovery_v6(active_port);
+    ensure_discovery_v6(active_port, my_gen);
     {
         let _ = sock.set_multicast_loop_v4(true); // 同机多实例测试; 自身包会按 id 忽略
         let _ = sock.set_multicast_ttl_v4(1); // 只留在局域网
@@ -2575,14 +2600,14 @@ pub(crate) fn ensure_discovery() {
                 }
                 let (n, src) = match listener.recv_from(&mut buf) {
                     Ok(v) => v,
-                    // 超时窗内检查停机: 置位则整个收包线程退出(重启服务时重拉)
-                    Err(_) if DISCOVERY_CANCEL.load(Ordering::SeqCst) => return,
+                    // 超时窗内检查停机: 本代被取消则整个收包线程退出(重启服务时重拉)
+                    Err(_) if discovery_cancelled(my_gen) => return,
                     Err(_) => continue,
                 };
                 if src.ip().is_loopback() {
                     continue;
                 }
-                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                if discovery_cancelled(my_gen) {
                     return;
                 }
                 // 服务已停止时不再刷新设备表(广播线程同样会停)
@@ -2717,12 +2742,12 @@ pub(crate) fn ensure_discovery() {
                     scan_if_silent(false);
                 }
                 for _ in 0..30 {
-                    if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                    if discovery_cancelled(my_gen) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                if DISCOVERY_CANCEL.load(Ordering::SeqCst) {
+                if discovery_cancelled(my_gen) {
                     return;
                 }
             }
@@ -3001,6 +3026,125 @@ pub(crate) struct UploadDone {
     pub(crate) name: String,
     pub(crate) size: u64,
     ts: f64,
+    #[serde(default)]
+    pub(crate) publication: Option<UploadPublication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) share_run: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct UploadPublication {
+    pub(crate) root: (PathBuf, UploadObject),
+    pub(crate) file: UploadObject,
+    pub(crate) modified: SystemTime,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UploadObject {
+    device: u64,
+    inode: u64,
+    created: SystemTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_id: Option<[u8; 16]>,
+}
+
+impl UploadObject {
+    #[cfg(unix)]
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino() != 0).then_some(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta.created().ok()?,
+            windows_id: None,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_handle(file: &std::fs::File, meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+        };
+        let mut info = FILE_ID_INFO::default();
+        // The live handle identifies the object; a path lookup after closing it cannot.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        let id = info.FileId.Identifier;
+        if ok == 0 || id == [0; 16] {
+            return None;
+        }
+        Some(Self {
+            device: info.VolumeSerialNumber,
+            inode: 0,
+            created: meta.created().ok()?,
+            windows_id: Some(id),
+        })
+    }
+
+    pub(crate) fn read_path(path: &Path) -> Option<(std::fs::Metadata, Self)> {
+        #[cfg(unix)]
+        {
+            let meta = std::fs::metadata(path).ok()?;
+            let object = Self::from_metadata(&meta)?;
+            Some((meta, object))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+            };
+            let file = std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .ok()?;
+            let meta = file.metadata().ok()?;
+            let object = Self::from_handle(&file, &meta)?;
+            Some((meta, object))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    pub(crate) fn share_root(share: &Path) -> Option<(PathBuf, Self)> {
+        let canonical = std::fs::canonicalize(share).ok()?;
+        let (meta, object) = Self::read_path(&canonical)?;
+        meta.is_dir().then_some((canonical, object))
+    }
+}
+
+impl UploadDone {
+    pub(crate) fn still_published(&self, share: &Path) -> bool {
+        let Some(publication) = &self.publication else {
+            return false;
+        };
+        let Some(root) = UploadObject::share_root(share) else {
+            return false;
+        };
+        if root != publication.root {
+            return false;
+        }
+        let Some(path) = safe_join_existing(&root.0, &self.name) else {
+            return false;
+        };
+        UploadObject::read_path(&path).is_some_and(|(meta, object)| {
+            meta.is_file()
+                && meta.len() == self.size
+                && meta.modified().ok() == Some(publication.modified)
+                && object == publication.file
+        })
+    }
 }
 
 /// 上传幂等账本: 客户端响应丢失后重试前先查这里, 已完成则直接标记成功,
@@ -3051,13 +3195,21 @@ pub(crate) fn schedule_upload_results_save() {
             if let Ok(bytes) = serde_json::to_vec(&snap) {
                 // 原子写: 直接 write 掉电会留半截 JSON, 启动解析失败按空账本
                 // 处理, 之后响应丢失重试会生成 xxx(1) 重复文件。
-                let _ = write_secret_atomic(&upload_results_file(), &bytes);
+                if write_secret_atomic(&upload_results_file(), &bytes).is_err() {
+                    push_log_warn("上传回执账本落盘失败，响应丢失重试可能产生重复文件".into());
+                }
             }
         });
     }
 }
 
-pub(crate) fn record_upload_result(id: &str, name: &str, size: u64) {
+pub(crate) fn record_upload_result(
+    id: &str,
+    name: &str,
+    size: u64,
+    publication: Option<UploadPublication>,
+    share_run: Option<String>,
+) {
     let id = id.trim();
     if id.is_empty() {
         return;
@@ -3082,6 +3234,8 @@ pub(crate) fn record_upload_result(id: &str, name: &str, size: u64) {
             name: name.to_string(),
             size,
             ts: now,
+            publication,
+            share_run,
         },
     );
     drop(m);
@@ -3422,7 +3576,8 @@ pub(crate) async fn receiver_check() -> Response {
 /// (与前端 config.js 的轮询路径一一对应, 前端调整轮询时需同步)。
 pub(crate) async fn log_middleware(
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
-    req: axum::extract::Request,
+    Extension(run): Extension<ShareRun>,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let peer = normalize_peer(addr.ip());
@@ -3518,6 +3673,16 @@ pub(crate) async fn log_middleware(
         }
     }
     let query = req.uri().query().unwrap_or("").to_string();
+    let read = method == "GET" || method == "HEAD";
+    let file_read = read && path.starts_with("/api/download/");
+    let upload_request = (method == "POST" && path == "/api/upload")
+        || (read && path == "/api/upload_status");
+    // Reject a stale condition before consuming a download ticket or admitting an upload body.
+    if (file_read || upload_request)
+        && !run.accepts_optional(req.headers(), file_read.then_some(query.as_str()))
+    {
+        return err(StatusCode::PRECONDITION_FAILED, "共享会话已切换，请刷新文件列表");
+    }
     // v5 viewer 凭证路径自带一次性 ticket / HttpOnly resume Cookie，并在宿主端
     // 二次批准；不能让全站访问码覆盖这条专用认证链。宿主管理动作仍只走 Tauri IPC。
     let share_viewer_credential = path == "/api/share/v5/claim" || path == "/ws/share";
@@ -3627,11 +3792,12 @@ pub(crate) async fn log_middleware(
                     .map(str::to_owned);
                 let reusable = match query_ticket_value(&query).zip(ticket_path_name(raw_path)) {
                     Some((id, name)) => {
-                        recent_ticket_allows(&id, &name, peer, range_hdr.as_deref()).await
+                        reserve_recent_range(&id, &name, peer, range_hdr.as_deref()).await
                     }
-                    None => false,
+                    None => None,
                 };
-                if reusable {
+                if let Some(reservation) = reusable {
+                    req.extensions_mut().insert(reservation);
                     return next.run(req).await;
                 }
             }

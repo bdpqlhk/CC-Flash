@@ -118,6 +118,7 @@ impl ShareSupervisor {
         source_label: Option<String>,
     ) -> Result<CreatedShare, ShareError> {
         self.create_session(
+            crate::server::ShareAdmission::for_test(),
             source,
             permission,
             source_label,
@@ -136,6 +137,7 @@ impl ShareSupervisor {
         quality: MediaQuality,
     ) -> Result<CreatedShare, ShareError> {
         self.create_with_target_and_theme(
+            crate::server::ShareAdmission::for_test(),
             source,
             permission,
             source_label,
@@ -145,8 +147,10 @@ impl ShareSupervisor {
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // 8 参数均为领域必需字段, 结构体封装反而增加间接层
     pub(crate) fn create_with_target_and_theme(
         &self,
+        admission: crate::server::ShareAdmission,
         source: ShareSource,
         permission: PermissionMode,
         source_label: Option<String>,
@@ -156,6 +160,7 @@ impl ShareSupervisor {
     ) -> Result<CreatedShare, ShareError> {
         let auto_grant_control = permission == PermissionMode::ControlRequestable;
         self.create_session(
+            admission,
             source,
             permission,
             source_label,
@@ -173,6 +178,7 @@ impl ShareSupervisor {
     #[cfg_attr(not(any(feature = "share-device-id", test)), allow(dead_code))]
     pub(crate) fn create_trusted_with_target(
         &self,
+        admission: crate::server::ShareAdmission,
         source: ShareSource,
         permission: PermissionMode,
         source_label: Option<String>,
@@ -185,6 +191,7 @@ impl ShareSupervisor {
             ui_mode: crate::server::chat::read_ui_pref("ui-mode"),
         };
         self.create_session(
+            admission,
             source,
             permission,
             source_label,
@@ -201,6 +208,7 @@ impl ShareSupervisor {
 
     fn create_session(
         &self,
+        admission: crate::server::ShareAdmission,
         source: ShareSource,
         permission: PermissionMode,
         source_label: Option<String>,
@@ -211,6 +219,9 @@ impl ShareSupervisor {
         let ticket = random_token(32);
         let ticket_digest = digest_text(&["ticket:", &ticket]);
         let mut inner = self.lock();
+        if !admission.is_current() {
+            return Err(ShareError::new("service-stopped", "本机服务已停止或重启"));
+        }
         Self::tick_locked(&mut inner, now);
         if inner
             .session
@@ -258,18 +269,21 @@ impl ShareSupervisor {
         inner.last_webrtc_offer = None;
         Self::broadcast_locked(&inner, snapshot.clone());
         drop(inner);
-        match super::worker::start_for_session(
+        let worker = super::worker::start_for_session(
+            admission,
             &session_id,
             source,
             &source_label,
             source_target.as_deref(),
             quality,
-        ) {
-            Ok(pid) => {
-                if pid > 0 {
-                    self.worker_started(&session_id, pid);
-                }
-            }
+        );
+        if !admission.is_current() {
+            self.worker_fault(&session_id, "service-stopped-during-start");
+            return Err(ShareError::new("service-stopped", "本机服务已停止或重启"));
+        }
+        match worker {
+            Ok(pid) if pid == 0 || self.worker_started(&session_id, pid) => {}
+            Ok(_) => return Err(ShareError::new("session-ended", "共享会话已结束")),
             Err(error) => {
                 self.worker_fault(&session_id, &format!("worker-start-failed: {error}"));
                 return Err(ShareError::new(

@@ -55,6 +55,10 @@ jobs:
 
       - name: 前端纯函数单测
         run: node --test src/*.test.js scripts/*.test.mjs && python3 scripts/test_release_history.py
+      # Windows NSIS 模板按 sha256 钉死在 @tauri-apps/cli 内置安装器上:
+      # cli 升级导致模板漂移时在 main CI 就报出来, 不拖到发版日 Windows leg 才炸
+      - name: Windows NSIS 模板指纹预检
+        run: node scripts/windows-version.mjs check-template
       - name: 文档一致性校验(版本/下线特性/历史数字)
         run: bash scripts/check-docs.sh
 
@@ -94,6 +98,14 @@ jobs:
 
       - name: Rust 单测（全功能组合, 串行）
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --features dist-full -- --test-threads=1
+
+      # 引擎 crate 门禁: engine/ 侧(投屏/远控能力包)的编译与测试破坏不等到
+      # 发版日 test job 才暴露(2026-12-24 深检 P2: 引擎此前在 main CI 零门禁)
+      - name: 引擎 clippy（零警告门禁）
+        run: cargo clippy --manifest-path engine/Cargo.toml --lib -- -D warnings
+
+      - name: 引擎单测
+        run: cargo test --manifest-path engine/Cargo.toml --lib -- --test-threads=1
 
   # PR 平台门禁: Linux 通过不代表 Windows/macOS 能编译。Windows 的 PE 版本资源、
   # macOS 的 Info.plist/窗口能力、平台 cfg 分支只在 release tag 才暴露会让发版卡住。
@@ -193,9 +205,11 @@ jobs:
           node-version: 20
           cache: npm
       - name: npm audit(前端依赖 CVE)
-        run: npm audit --omit=dev || true   # dev 依赖 CVE 不阻断
+        run: npm audit --omit=dev || true   # 报告不阻断(阻断面在 cargo-deny)   # dev 依赖 CVE 不阻断
 
   # Linux 构建(2026-12-04, #12): 为 Linux 用户提供预编译产物
+  # Linux 只有编译检查(GTK/WebKit 系统依赖在 CI 环境补齐): 不产出预编译产物,
+  # Linux 用户按 README 从源码构建 —— 注释不得宣称"提供预编译产物"
   linux-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30

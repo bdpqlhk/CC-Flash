@@ -54,7 +54,77 @@ enum WorkerSignal {
     ParseError(&'static str),
 }
 
+#[derive(Default)]
+struct WorkerManager {
+    pending: Option<PendingWorker>,
+    handle: Option<WorkerHandle>,
+}
+
+struct PendingWorker {
+    session_id: String,
+    stop: Arc<AtomicBool>,
+    child: Option<Arc<Mutex<Child>>>,
+}
+
+impl WorkerManager {
+    fn cancel_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.stop.store(true, Ordering::SeqCst);
+            if let Some(child) = pending.child {
+                reap_child(&child);
+            }
+        }
+    }
+
+    fn owns(&self, stop: &Arc<AtomicBool>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(&pending.stop, stop))
+    }
+}
+
+struct StartupReservation(Arc<AtomicBool>);
+
+impl Drop for StartupReservation {
+    fn drop(&mut self) {
+        let mut manager = manager().lock().unwrap_or_else(|p| p.into_inner());
+        if manager.owns(&self.0) {
+            manager.cancel_pending();
+        }
+    }
+}
+
+fn session_can_start(
+    supervisor: &super::supervisor::ShareSupervisor,
+    admission: crate::server::ShareAdmission,
+    session_id: &str,
+) -> bool {
+    supervisor
+        .current_snapshot()
+        .is_some_and(|s| s.session_id == session_id && !s.state.is_terminal())
+        && admission.is_current()
+}
+
+fn with_pending_spawn<T>(
+    manager: &Mutex<WorkerManager>,
+    stop: &Arc<AtomicBool>,
+    can_start: impl FnOnce() -> bool,
+    spawn_and_register: impl FnOnce(&mut PendingWorker) -> Result<T, String>,
+) -> Result<T, String> {
+    // Stop takes this same lock to cancel the reservation and collect its child.
+    // Engine resolution must stay outside the lock, but spawn and registration
+    // must not be separated by an opportunity for Stop to return.
+    let mut manager = manager.lock().unwrap_or_else(|p| p.into_inner());
+    let pending = manager
+        .pending
+        .as_mut()
+        .filter(|pending| Arc::ptr_eq(&pending.stop, stop) && can_start())
+        .ok_or_else(|| "共享 worker 启动已取消".to_string())?;
+    spawn_and_register(pending)
+}
+
 pub(crate) fn start_for_session(
+    admission: crate::server::ShareAdmission,
     session_id: &str,
     source: ShareSource,
     source_label: &str,
@@ -65,54 +135,61 @@ pub(crate) fn start_for_session(
     if cfg!(test) {
         return Ok(0);
     }
-    ensure_bridge()?;
-
-    let previous = manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
+    let supervisor = supervisor();
+    let reservation = StartupReservation(Arc::new(AtomicBool::new(false)));
+    let previous = {
+        let mut manager = manager().lock().unwrap_or_else(|p| p.into_inner());
+        if !session_can_start(supervisor, admission, session_id) {
+            return Err("共享 worker 启动已取消".into());
+        }
+        manager.cancel_pending();
+        manager.pending = Some(PendingWorker {
+            session_id: session_id.to_string(),
+            stop: reservation.0.clone(),
+            child: None,
+        });
+        manager.handle.take()
+    };
     if let Some(previous) = previous {
         stop_handle(previous);
     }
+    ensure_bridge()?;
 
     // 能力包懒加载(路径 2): 重能力在 ccflash-engine 二进制里, 首用自动下载;
-    // 失败的报错文案已含引导(仓库地址/网络), 不再回退 spawn 主程序自身。
-    let engine = crate::engine_pack::ensure_engine_resolved()
-        .map_err(|e| format!("共享能力包未就绪: {e}"))?;
-    let mut child = Command::new(engine)
+    // 手动按需模型: 错误文案自带组件区指引, 直接透传; 不回退 spawn 主程序自身。
+    let engine = crate::engine_pack::ensure_engine_resolved()?;
+    let mut command = Command::new(engine);
+    command
         .arg("--share-host")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("启动共享引擎失败: {e}"))?;
-    let pid = child.id();
-    let stdin = match child.stdin.take() {
-        Some(stdin) => stdin,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("worker stdin 不可用".into());
-        }
+        .stderr(Stdio::piped());
+    let child = with_pending_spawn(
+        manager(),
+        &reservation.0,
+        || session_can_start(supervisor, admission, session_id),
+        |pending| {
+            let child = command
+                .spawn()
+                .map_err(|e| format!("启动共享引擎失败: {e}"))?;
+            let child = Arc::new(Mutex::new(child));
+            pending.child = Some(child.clone());
+            Ok(child)
+        },
+    )?;
+    let (pid, stdin, stdout, stderr) = {
+        let mut child = child.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            child.id(),
+            child.stdin.take().ok_or("worker stdin 不可用")?,
+            child.stdout.take().ok_or("worker stdout 不可用")?,
+            child.stderr.take().ok_or("worker stderr 不可用")?,
+        )
     };
-    let stdout = match child.stdout.take() {
-        Some(stdout) => stdout,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("worker stdout 不可用".into());
-        }
-    };
-    let stderr = match child.stderr.take() {
-        Some(stderr) => stderr,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("worker stderr 不可用".into());
-        }
-    };
-    let child = Arc::new(Mutex::new(child));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = reservation.0.clone();
+    if stop.load(Ordering::SeqCst) {
+        return Err("共享 worker 启动已取消".into());
+    }
     let (command_tx, command_rx) = mpsc::channel::<WorkerCommand>();
     let (signal_tx, signal_rx) = mpsc::sync_channel::<WorkerSignal>(SIGNAL_QUEUE);
 
@@ -124,10 +201,7 @@ pub(crate) fn start_for_session(
     };
     let writer = match writer_result {
         Ok(thread) => thread,
-        Err(error) => {
-            kill_child(&child);
-            return Err(format!("创建 worker 写线程失败: {error}"));
-        }
+        Err(error) => return Err(format!("创建 worker 写线程失败: {error}")),
     };
     let reader_result = {
         let stop = stop.clone();
@@ -140,8 +214,6 @@ pub(crate) fn start_for_session(
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
             drop(command_tx);
-            kill_child(&child);
-            let _ = writer.join();
             return Err(format!("创建 worker 读线程失败: {error}"));
         }
     };
@@ -153,9 +225,6 @@ pub(crate) fn start_for_session(
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
             drop(command_tx);
-            kill_child(&child);
-            let _ = writer.join();
-            let _ = reader.join();
             return Err(format!("创建 worker 日志线程失败: {error}"));
         }
     };
@@ -172,10 +241,6 @@ pub(crate) fn start_for_session(
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
             drop(command_tx);
-            kill_child(&child);
-            let _ = writer.join();
-            let _ = reader.join();
-            let _ = stderr_reader.join();
             return Err(format!("创建 worker 看门狗失败: {error}"));
         }
     };
@@ -209,26 +274,31 @@ pub(crate) fn start_for_session(
         source_label: source_label.to_string(),
         quality,
     };
-    if handle.tx.send(start_command).is_err() {
-        stop_handle(handle);
-        return Err("worker 启动后命令通道立即关闭".into());
+    {
+        let mut manager = manager().lock().unwrap_or_else(|p| p.into_inner());
+        if manager.owns(&reservation.0)
+            && session_can_start(supervisor, admission, session_id)
+            && handle.tx.send(start_command).is_ok()
+        {
+            manager.pending = None;
+            manager.handle = Some(handle);
+            return Ok(pid);
+        }
     }
-    *manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
-    Ok(pid)
+    stop_handle(handle);
+    Err("共享 worker 启动已取消或命令通道已关闭".into())
 }
 
 pub(crate) fn stop_all() {
-    let handle = manager()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
+    let handle = {
+        let mut manager = manager().lock().unwrap_or_else(|p| p.into_inner());
+        manager.cancel_pending();
+        manager.handle.take()
+    };
     if let Some(handle) = handle {
         stop_handle(handle);
     }
 }
-
 
 fn ensure_bridge() -> Result<(), String> {
     static BRIDGE: OnceLock<Result<(), String>> = OnceLock::new();
@@ -271,14 +341,22 @@ fn apply_snapshot(snapshot: super::model::PublicSnapshot) {
     let mut guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_mut() else {
+    if snapshot.state == ShareState::Ended
+        && guard
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.session_id == snapshot.session_id)
+    {
+        guard.cancel_pending();
+    }
+    let Some(handle) = guard.handle.as_mut() else {
         return;
     };
     if handle.session_id != snapshot.session_id {
         return;
     }
     if snapshot.state == ShareState::Ended {
-        let handle = guard.take();
+        let handle = guard.handle.take();
         drop(guard);
         if let Some(handle) = handle {
             stop_handle(handle);
@@ -420,7 +498,7 @@ fn mark_webrtc_connected(session_id: &str) {
     let mut guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_mut() else {
+    let Some(handle) = guard.handle.as_mut() else {
         return;
     };
     if handle.session_id == session_id {
@@ -434,7 +512,7 @@ fn mark_webrtc_failed(session_id: &str) {
     let mut guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_mut() else {
+    let Some(handle) = guard.handle.as_mut() else {
         return;
     };
     if handle.session_id != session_id {
@@ -537,7 +615,11 @@ fn watchdog_loop(
     let mut last_heartbeat = Instant::now();
     let mut misses = 0u8;
     while !stop.load(Ordering::Relaxed) {
-        match signals.recv_timeout(WATCHDOG_TICK) {
+        let next = signals.recv_timeout(WATCHDOG_TICK);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match next {
             Ok(WorkerSignal::Event(event)) => {
                 if !event_matches_session(&event, &session_id) {
                     supervisor().worker_fault(&session_id, "worker-session-mismatch");
@@ -755,10 +837,12 @@ fn stop_handle(handle: WorkerHandle) {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    kill_child(&handle.child);
+    reap_child(&handle.child);
     drop(handle.tx);
     for thread in handle.threads {
-        let _ = thread.join();
+        if thread.is_finished() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -767,20 +851,144 @@ fn kill_child(child: &Arc<Mutex<Child>>) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = child.kill();
-    let _ = child.wait();
 }
 
+fn reap_child(child: &Arc<Mutex<Child>>) {
+    {
+        let mut child = child.lock().unwrap_or_else(|p| p.into_inner());
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        let _ = child.kill();
+    }
+    let child = child.clone();
+    // Waiting on the OS or a stuck pipe must never hold up service Stop.
+    let _ = thread::Builder::new()
+        .name("share-worker-reaper".into())
+        .spawn(move || loop {
+            let finished = !matches!(
+                child.lock().unwrap_or_else(|p| p.into_inner()).try_wait(),
+                Ok(None)
+            );
+            if finished {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        });
+}
 
-fn manager() -> &'static Mutex<Option<WorkerHandle>> {
-    static MANAGER: OnceLock<Mutex<Option<WorkerHandle>>> = OnceLock::new();
-    MANAGER.get_or_init(|| Mutex::new(None))
+fn manager() -> &'static Mutex<WorkerManager> {
+    static MANAGER: OnceLock<Mutex<WorkerManager>> = OnceLock::new();
+    MANAGER.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_startup_cannot_claim_a_replacement_reservation() {
+    let mut manager = WorkerManager::default();
+    let old = Arc::new(AtomicBool::new(false));
+    let replacement = Arc::new(AtomicBool::new(false));
+    manager.pending = Some(PendingWorker {
+        session_id: "old".into(),
+        stop: old.clone(),
+        child: None,
+    });
+    assert!(manager.owns(&old));
+    manager.cancel_pending();
+    manager.pending = Some(PendingWorker {
+        session_id: "replacement".into(),
+        stop: replacement.clone(),
+        child: None,
+    });
+    assert!(old.load(Ordering::SeqCst));
+    assert!(!manager.owns(&old));
+    assert!(manager.owns(&replacement));
+    assert!(!replacement.load(Ordering::SeqCst));
+}
+
+#[cfg(test)]
+#[test]
+fn pending_worker_with_old_generation_does_not_spawn() {
+    let supervisor = super::supervisor::ShareSupervisor::new();
+    let session_id = supervisor
+        .create(
+            ShareSource::Screen,
+            super::model::PermissionMode::ViewOnly,
+            None,
+        )
+        .ok()
+        .expect("create a local test session")
+        .snapshot
+        .session_id;
+    assert!(session_can_start(
+        &supervisor,
+        crate::server::ShareAdmission::for_test(),
+        &session_id,
+    ));
+    let stop = Arc::new(AtomicBool::new(false));
+    let manager = Mutex::new(WorkerManager {
+        pending: Some(PendingWorker {
+            session_id: session_id.clone(),
+            stop: stop.clone(),
+            child: None,
+        }),
+        handle: None,
+    });
+    let admission = crate::server::ShareAdmission::stale_for_test();
+    let result = with_pending_spawn(
+        &manager,
+        &stop,
+        || session_can_start(&supervisor, admission, &session_id),
+        |_| -> Result<(), String> { panic!("stale reservation must not spawn") },
+    );
+    assert!(result.is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn pending_spawn_and_registration_exclude_stop() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let manager = Mutex::new(WorkerManager {
+        pending: Some(PendingWorker {
+            session_id: "reserved".into(),
+            stop: stop.clone(),
+            child: None,
+        }),
+        handle: None,
+    });
+    let assert_stop_blocked = || {
+        assert!(matches!(
+            manager.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+    };
+    with_pending_spawn(
+        &manager,
+        &stop,
+        || true,
+        |pending| {
+            assert_stop_blocked(); // Simulated process creation.
+            pending.session_id = "registered".into(); // Stand-in for a Child; no OS spawn.
+            assert_stop_blocked();
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut guard = manager.lock().unwrap();
+    assert_eq!(guard.pending.as_ref().unwrap().session_id, "registered");
+    guard.cancel_pending();
+    drop(guard);
+    let unexpected_spawn = |_: &mut PendingWorker| -> Result<(), String> {
+        panic!("A cancelled startup must not spawn");
+    };
+    assert!(with_pending_spawn(&manager, &stop, || true, unexpected_spawn).is_err());
 }
 
 pub(crate) fn submit_browser_answer(session_id: &str, sdp: String) -> Result<(), String> {
     let guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_ref() else {
+    let Some(handle) = guard.handle.as_ref() else {
         return Err("共享 worker 未启动".into());
     };
     if handle.session_id != session_id {
@@ -803,7 +1011,7 @@ pub(crate) fn set_quality(session_id: &str, quality: MediaQuality) -> Result<(),
     let mut guard = manager()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_mut() else {
+    let Some(handle) = guard.handle.as_mut() else {
         return Err("共享 worker 未启动".into());
     };
     if handle.session_id != session_id {

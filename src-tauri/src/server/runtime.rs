@@ -84,36 +84,138 @@ pub(crate) async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
 /// 字段私有、访问走本模块访问器 —— 调用面与存储解耦, 后续批次把 PEER_CONN/PORT/
 /// running 槽位也收进来, 最终以 Arc<ServerState> 注入各模块解锁并行测试。
 struct LifecycleState {
+    #[cfg(desktop)]
+    app_exiting: std::sync::atomic::AtomicBool,
     stopping: std::sync::atomic::AtomicBool,
     stop_in_flight: std::sync::atomic::AtomicBool,
     pending_stop: std::sync::atomic::AtomicBool,
+    starting: std::sync::atomic::AtomicBool,
+    stop_generation: std::sync::atomic::AtomicU64,
+    pending_listener: Mutex<Option<tokio::net::TcpListener>>,
+    accept_stop: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     last_preferred_port: std::sync::atomic::AtomicU16,
     port: std::sync::atomic::AtomicU16, // 本机服务当前监听端口(0=未启动), 原 ws.rs 散件收拢
 }
-static LIFECYCLE: LifecycleState = LifecycleState {
-    stopping: std::sync::atomic::AtomicBool::new(false),
-    stop_in_flight: std::sync::atomic::AtomicBool::new(false),
-    pending_stop: std::sync::atomic::AtomicBool::new(false),
-    last_preferred_port: std::sync::atomic::AtomicU16::new(0),
-    port: std::sync::atomic::AtomicU16::new(0),
-};
+impl LifecycleState {
+    const fn new() -> Self {
+        Self {
+            #[cfg(desktop)]
+            app_exiting: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            stop_in_flight: std::sync::atomic::AtomicBool::new(false),
+            pending_stop: std::sync::atomic::AtomicBool::new(false),
+            starting: std::sync::atomic::AtomicBool::new(false),
+            stop_generation: std::sync::atomic::AtomicU64::new(0),
+            pending_listener: Mutex::new(None),
+            accept_stop: Mutex::new(None),
+            last_preferred_port: std::sync::atomic::AtomicU16::new(0),
+            port: std::sync::atomic::AtomicU16::new(0),
+        }
+    }
+
+    fn teardown_in_progress(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst) || self.stop_in_flight.load(Ordering::SeqCst)
+    }
+
+    fn finish_stop(&self, flush: impl FnOnce()) {
+        flush();
+        self.stopping.store(false, Ordering::SeqCst);
+        self.stop_in_flight.store(false, Ordering::SeqCst);
+    }
+
+    #[cfg(desktop)]
+    fn begin_app_exit(&self) -> bool {
+        !self.app_exiting.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg(desktop)]
+    fn abort_app_exit(&self) {
+        self.app_exiting.store(false, Ordering::SeqCst);
+    }
+
+    #[cfg(any(desktop, test))]
+    async fn wait_for_stop_completion(&self) {
+        while self.stop_in_flight.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+static LIFECYCLE: LifecycleState = LifecycleState::new();
 pub(crate) fn service_port() -> &'static std::sync::atomic::AtomicU16 {
     &LIFECYCLE.port
 }
 pub(crate) fn stopping() -> &'static std::sync::atomic::AtomicBool {
     &LIFECYCLE.stopping
 }
-/// stop() 在途标志: 优雅关闭在 running_slot 锁外进行(最长约 2.3s), 生命周期锁拦不住
-/// 并发 start —— 旧 listener 未释放时 start 会顺延绑到下一个端口(地址/二维码漂移失效)。
-/// start 在拿到同一把生命周期锁后等待此标志清除再绑定。
-/// 已有一个 stop 在优雅关闭中: 第二个 stop 不能把 stopping 提前清掉。
+
+pub(crate) fn stop_generation() -> u64 {
+    LIFECYCLE.stop_generation.load(Ordering::SeqCst)
+}
+
+fn startup_cancelled(generation: u64) -> bool {
+    app_exiting() || generation != stop_generation()
+}
+
+fn app_exiting() -> bool {
+    #[cfg(desktop)]
+    return LIFECYCLE.app_exiting.load(Ordering::SeqCst);
+    #[cfg(not(desktop))]
+    false
+}
+
+#[cfg(desktop)]
+pub(crate) fn begin_app_exit() -> bool {
+    LIFECYCLE.begin_app_exit()
+}
+
+/// 退出清理失败(如收尾线程 panic)时放行重试: 否则 app_exiting 恒为 true,
+/// 后续所有退出请求被 begin_app_exit 静默拒绝且 ExitRequested 被 prevent_exit,
+/// 应用将彻底无法退出(2026-12-24 深检 P2)。
+#[cfg(desktop)]
+pub(crate) fn abort_app_exit() {
+    LIFECYCLE.abort_app_exit();
+}
+
+#[cfg(desktop)]
+pub(crate) async fn wait_for_stop_completion() {
+    LIFECYCLE.wait_for_stop_completion().await;
+}
+
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShareAdmission(u64);
+
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
+impl ShareAdmission {
+    pub(crate) fn capture() -> Option<Self> {
+        let slot = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let admission = Self(stop_generation());
+        (slot.is_some() && admission.is_current()).then_some(admission)
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        !app_exiting()
+            && !stopping().load(Ordering::SeqCst)
+            && !stop_in_flight().load(Ordering::SeqCst)
+            && self.0 == stop_generation()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self(stop_generation())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stale_for_test() -> Self {
+        Self(stop_generation().wrapping_sub(1))
+    }
+}
+/// Remains set through listener shutdown, upload drain and the final flush.
 pub(crate) fn stop_in_flight() -> &'static std::sync::atomic::AtomicBool {
     &LIFECYCLE.stop_in_flight
 }
-/// 挂起的停止请求(遍2 P2-3): stop() 抢不到生命周期锁超时返回时不再复位
-/// stopping/stop_in_flight(那会把用户"停止"意图静默丢弃, 在途上传从"中止"
-/// 退回"继续"), 改为落此标志 —— 下一次 start() 拿到生命周期锁后先执行真实
-/// 停止再继续启动, 用户重试 stop() 也放行。
+/// A bounded Stop can hand off teardown to the startup holding the lifecycle lock.
 pub(crate) fn pending_stop() -> &'static std::sync::atomic::AtomicBool {
     &LIFECYCLE.pending_stop
 }
@@ -148,41 +250,64 @@ pub fn last_preferred_port() -> Option<u16> {
 }
 
 pub fn start(preferred: Option<u16>) -> Result<u16, String> {
-    // 整个 start 流程(检查+bind+写入)持同一把锁: 否则并发双启(托盘连点 + HTTP ctrl_start,
-    // 或两个 LAN 客户端同时 POST /api/control/start)都通过 None 检查、各自 bind,
-    // 后者覆写 running_slot 时 drop 前者的 shutdown Sender → 前一个服务自杀式关停
-    // 等在途 stop 收尾再拿锁(stop 入口先置 STOPPING 再抢同一把锁, 顺序天然互斥),
-    // 拿到锁后复查一次 —— 关闭"检查通过后 stop 才开始"的残余空档, 地址不再漂移
-    // 锁获取带 10s 上限(遍3中2): 一次网络盘卡死的启动线程若永久持有
-    // lifecycle 锁, 无超时的 lock() 会让所有后续启动/托盘启停永久阻塞(只能重启)。
-    let _guard = loop {
-        let stop_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
-        let lock_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while stopping().load(Ordering::SeqCst) && std::time::Instant::now() < stop_deadline {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    start_at_generation(preferred, stop_generation())
+}
+
+fn start_at_generation(preferred: Option<u16>, generation: u64) -> Result<u16, String> {
+    const CANCELLED: &str = "启动已取消：收到停止请求";
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let guard = loop {
+        if startup_cancelled(generation) {
+            return Err(CANCELLED.into());
         }
-        let g = loop {
-            if let Ok(g) = lifecycle_lock().try_lock() {
+        if std::time::Instant::now() >= deadline {
+            return Err(
+                "启动超时：上一次启停操作仍在进行（共享目录可能暂不可达），请稍后重试".into(),
+            );
+        }
+        let lifecycle = match lifecycle_lock().try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(g) = lifecycle {
+            if pending_stop().load(Ordering::SeqCst) {
+                drop(g);
+                stop();
+                continue;
+            }
+            let slot = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+            if startup_cancelled(generation) {
+                return Err(CANCELLED.into());
+            }
+            if !LIFECYCLE.teardown_in_progress() {
+                LIFECYCLE.starting.store(slot.is_none(), Ordering::SeqCst);
                 break g;
             }
-            if std::time::Instant::now() >= lock_deadline {
-                return Err("启动超时：上一次启停操作仍在进行（共享目录可能暂不可达），请稍后重试".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        if pending_stop().swap(false, Ordering::SeqCst) {
-            // 上一次 stop 因生命周期锁被占而超时挂起: 用户"停止"意图不能丢,
-            // 拿到锁后先执行真实停止再继续本次启动(遍2 P2-3)。
-            drop(g);
-            // 超时分支特意保持 stop_in_flight=true(挂起语义), 手动放行本次真实停止
-            stop_in_flight().store(false, Ordering::SeqCst);
-            stop();
-            continue;
         }
-        if !stopping().load(Ordering::SeqCst) {
-            break g;
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let result = start_locked(preferred, generation);
+    LIFECYCLE.starting.store(false, Ordering::SeqCst);
+    drop(guard);
+    // A Stop that timed out on this startup must not need another user action.
+    if pending_stop().load(Ordering::SeqCst) {
+        stop();
+    }
+    if startup_cancelled(generation) {
+        Err(CANCELLED.into())
+    } else {
+        result
+    }
+}
+
+fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> {
+    let check = || {
+        if startup_cancelled(generation) {
+            Err("启动已取消：收到停止请求".to_string())
+        } else {
+            Ok(())
         }
-        drop(g); // stop 正持锁做 take/shutdown, 让路后重来
     };
     if let Some(p) = preferred {
         LIFECYCLE.last_preferred_port.store(p, Ordering::Relaxed);
@@ -197,6 +322,7 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
     }
     let share = share_dir();
     std::fs::create_dir_all(&share).map_err(|e| format!("共享目录不可用: {e}"))?;
+    check()?;
     if is_dangerous_share_dir(&share) {
         push_log_warn(
             "警告: 当前共享目录是家目录/其上级或磁盘根，整个目录会对局域网开放".to_string(),
@@ -206,7 +332,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         // Do not recover legacy uploads or expire staging files under an active writer.
         {
             let _op = file_op_lock().lock().await;
-            // 仍有在途上传时跳过破坏性清理: stop() 的 3s 等待不是硬保证。
+            check()?;
+            // Also protect stages belonging to local operations, not just the previous run.
             if active_uploads()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -216,7 +343,7 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 // 崩溃恢复自检(P5): 运行标记残留 = 上次未正常退出(崩溃/被杀/断电)
                 if running_mark_file().exists() {
                     push_log_warn(
-                        "上次可能未正常退出，部分上传临时文件已自动清理；如有异常请检查共享目录"
+                        "上次可能未正常退出；直接上传、本地导入或录制导出的暂存文件可能残留，无法确认归属的文件不会自动清理"
                             .into(),
                     );
                 }
@@ -225,6 +352,20 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 push_log_warn("仍有在途上传，本次启动跳过残留清理".into());
             }
         }
+        let want_lan = open_lan();
+        if want_lan {
+            restore_cached_devices();
+        }
+        // Prewarm persistence before binding, so slow disk reads don't hold a port.
+        let _ = crate::server::chat::chat_log();
+        let _ = crate::server::chat::file_events();
+        let _ = crate::server::clipboard::shared_clip();
+        let _ = crate::server::discovery::upload_results();
+        let _ = crate::server::discovery::favorites();
+        let n = std::fs::read_dir(&share).map(|it| it.count()).unwrap_or(0);
+        let ip = lan_ip();
+        check()?;
+
         let mut candidates: Vec<u16> = Vec::new();
         if let Some(p0) = preferred {
             candidates.push(p0);
@@ -238,8 +379,8 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
         let mut picked: Option<(tokio::net::TcpListener, u16)> = None;
         let mut tried = std::collections::HashSet::new();
         // 本次启动的监听意图固定下来: 绑定期间用户拨动开关只影响下次启动。
-        let want_lan = open_lan();
         for p in candidates {
+            check()?;
             if !tried.insert(p) {
                 continue;
             }
@@ -274,24 +415,15 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             }
         };
 
-        service_port().store(port, Ordering::Relaxed);
-        LAN_ACTIVE.store(want_lan, Ordering::SeqCst);
-        if want_lan {
-            ensure_discovery(); // 局域网多播发现(整个进程只启动一次)
-            restore_cached_devices(); // 恢复上次在线设备(离线标记, 宣告后自动上线)
-        }
-        // 持久化预热: chat/file-events/剪贴板/上传账本/地址簿首次访问在 handler
-        // 里同步读盘(chat-history 可达数 MB), 慢速/网络 HOME 会卡住 tokio worker。
-        // 启动本身在 blocking 线程, 此处统一触发加载(第二轮深检 P3)。
-        // 安全模式(仅回环)同样预热: 首个本地页面请求也命中同一批读盘(二轮 P2-4)。
         {
-            let _ = crate::server::chat::chat_log();
-            let _ = crate::server::chat::file_events();
-            let _ = crate::server::clipboard::shared_clip();
-            let _ = crate::server::discovery::upload_results();
-            let _ = crate::server::discovery::favorites();
+            let _slot = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+            check()?;
+            // Stop can close the socket while startup finishes its disk writes.
+            *LIFECYCLE
+                .pending_listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(listener);
         }
-        start_permit_watermark_watch(); // 并发闸水位巡检(仅启动一次)
         // 绑定成功才落盘偏好, 且写**实际生效端口**(含被占顺延): 重启后回放的就是
         // 手机上还能打开的那个地址, 而不是曾被占用过的首选值
         // 无条件落盘(首次运行也算): 首启 1688 被占顺延到 1689 时, 若只记忆"用户选过"
@@ -302,22 +434,46 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             push_log_warn(format!("端口偏好写盘失败，重启后端口可能漂移: {e}"));
         }
         // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
-        let _ = std::fs::write(running_mark_file(), port.to_string().as_bytes());
-        push_log_ok(format!("服务已启动 端口 {port} 目录 {}", share.display()));
-        if preferred.is_some() && preferred != Some(port) {
-            push_log_warn(format!(
-                "首选端口 {} 被占用，已顺延至 {port}",
-                preferred.unwrap_or(0)
-            ));
-        }
-        let n = std::fs::read_dir(&share).map(|it| it.count()).unwrap_or(0);
-        push_log(format!(
-            "共享目录当前 {n} 个文件 · 访问地址: http://{}:{port}",
-            lan_ip()
-        ));
+        let mark = running_mark_file();
+        let _ = std::fs::write(&mark, port.to_string().as_bytes());
 
         let (tx, rx) = oneshot::channel::<()>();
+        let shown_share = share.clone();
         let app = router(share).into_make_service_with_connect_info::<SocketAddr>();
+        let mut slot = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = check() {
+            drop(slot);
+            // 取消时同步收走已插入的 pending listener: 否则端口被占至下一次生命周期
+            // 操作, 重启一次性端口漂移(2026-12-25 深检 P3-1)
+            if let Some(pending) = LIFECYCLE
+                .pending_listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                drop(pending);
+            }
+            let _ = std::fs::remove_file(&mark);
+            return Err(e);
+        }
+        let listener = LIFECYCLE
+            .pending_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| {
+                // stop 已接管监听: 与上方 check 失败同口径清理运行标记, 否则下一次
+                // 启动会误报"上次可能未正常退出"(2026-12-24 深检复核)
+                let _ = std::fs::remove_file(&mark);
+                "启动监听已取消".to_string()
+            })?;
+        service_port().store(port, Ordering::Relaxed);
+        LAN_ACTIVE.store(want_lan, Ordering::SeqCst);
+        let accept_stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        *LIFECYCLE
+            .accept_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(accept_stop.clone());
         let task = tauri::async_runtime::spawn(async move {
             use hyper_util::rt::{TokioIo, TokioTimer};
             use hyper_util::service::TowerToHyperService;
@@ -347,7 +503,11 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
             let mut conns = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
+                    biased;
                     _ = &mut rx => break,
+                    _ = accept_stop.notified() => break,
+                    // Reap finished tasks even when the listener is continuously ready.
+                    Some(_) = conns.join_next(), if !conns.is_empty() => {}
                     accepted = listener.accept() => {
                         let (stream, addr) = match accepted {
                             Ok(v) => v,
@@ -394,9 +554,9 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                             drop(conn_guard);
                         });
                     }
-                    Some(_) = conns.join_next(), if !conns.is_empty() => {}
                 }
             }
+            drop(listener);
             // 关闭: 给在途请求 1s 收尾, 然后中止, 避免 stop() 后残留连接
             if !conns.is_empty() {
                 let grace = tokio::time::sleep(Duration::from_secs(1));
@@ -411,11 +571,22 @@ pub fn start(preferred: Option<u16>) -> Result<u16, String> {
                 while conns.join_next().await.is_some() {}
             }
         });
-        *running_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(ServerHandle {
+        *slot = Some(ServerHandle {
             port,
             shutdown: tx,
             task,
         });
+        drop(slot);
+        if want_lan {
+            ensure_discovery();
+        }
+        start_permit_watermark_watch();
+        check()?;
+        push_log_ok(format!("服务已启动 端口 {port} 目录 {}", shown_share.display()));
+        if let Some(requested) = preferred.filter(|requested| *requested != port) {
+            push_log_warn(format!("首选端口 {requested} 被占用，已顺延至 {port}"));
+        }
+        push_log(format!("共享目录当前 {n} 个文件 · 访问地址: http://{ip}:{port}"));
         broadcast_event("status:up");
         // 启动即三连发宣告 + 主动探测, 不等 3s 周期; 同网段已有设备会立即回包。
         // 1s 后零确认再自动扫网段(分级发现), 跨子网/组播被过滤时也能找到对方。
@@ -493,7 +664,6 @@ pub(crate) fn clean_stale_parts(share: &Path) {
                 && expired(&md)
                 && p.file_name()
                     .and_then(|s| s.to_str())
-                    // A stage name or a .meta.tmp suffix alone proves nothing after restart.
                     .is_some_and(|name| {
                         let low = name.to_ascii_lowercase();
                         // Keep the ownership record until the corresponding part is gone,
@@ -505,7 +675,11 @@ pub(crate) fn clean_stale_parts(share: &Path) {
                                 return false;
                             }
                         }
-                        is_stage_name(&low) || session_part_meta_matches(&p, &low)
+                        // Direct upload, local import and capture export stages can
+                        // survive a crash; neither their name nor age proves ownership.
+                        // Capture destinations may also be outside this startup scan.
+                        // Only session artifacts with matching metadata can expire.
+                        session_part_meta_matches(&p, &low)
                     })
                 && std::fs::remove_file(&p).is_ok()
             {
@@ -728,12 +902,66 @@ fn running_mark_file() -> std::path::PathBuf {
     std::path::Path::new(&home).join(".ccflash-running-mark")
 }
 
+async fn wait_for_uploads(uploads: &Mutex<HashMap<PathBuf, usize>>) {
+    while !uploads.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn finish_stop_after_uploads(
+    state: &'static LifecycleState,
+    uploads: &'static Mutex<HashMap<PathBuf, usize>>,
+    grace: Duration,
+    flush: impl FnOnce() + Send + 'static,
+) -> bool {
+    let drained = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(grace, wait_for_uploads(uploads))
+            .await
+            .is_ok()
+    });
+    if drained {
+        state.finish_stop(flush);
+        return true;
+    }
+    // Blocking publications can outlive their request. Keep this Stop in charge
+    // of teardown until they finish bookkeeping; don't let a retry or Start
+    // bypass the final flush. 上限 300s: 正常上传/发布秒级完成, 只有网络盘写挂死
+    // 之类的病态场景才会触顶 —— 触顶后照常收尾退出, 不让应用退出/重启被单个
+    // 卡死的磁盘 IO 无限拖延(2026-12-24 深检 P2)。
+    const TEARDOWN_TAIL_CAP: Duration = Duration::from_secs(300);
+    tauri::async_runtime::spawn(async move {
+        if tokio::time::timeout(TEARDOWN_TAIL_CAP, wait_for_uploads(uploads))
+            .await
+            .is_err()
+        {
+            push_log_warn("上传收尾超过 300s 仍未完成，继续执行停止收尾".into());
+        }
+        let _ = tauri::async_runtime::spawn_blocking(move || state.finish_stop(flush)).await;
+    });
+    false
+}
+
 pub fn stop() -> bool {
+    stop_inner(false)
+}
+
+#[cfg(desktop)]
+pub(crate) fn stop_for_app_exit() {
+    let _ = stop_inner(true);
+}
+
+fn stop_inner(for_app_exit: bool) -> bool {
     // end_for_service_stop 已移至 lifecycle 锁成功获取之后(遍4中2):
     // 原先入口处先拆共享桌面, 若随后锁 10s 超时返回 false("停止失败, 服务继续跑"),
     // 正在进行的共享会话已被强制结束——一次"失败"的停止造成不可恢复副作用。
     // 并发 stop: 第二个直接返回, 绝不把 STOPPING 置回 false —— 否则 start 会在
     // 第一个 stop 仍在关闭时拿到锁启动, 出现"已停止但仍运行/端口漂移"
+    let slot = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+    // Keep serving an existing Stop handoff, but don't start another teardown
+    // after the exit coordinator has observed completion.
+    if app_exiting() && !for_app_exit && !pending_stop().load(Ordering::SeqCst) {
+        return false;
+    }
     if stop_in_flight().swap(true, Ordering::SeqCst) {
         // 已有停止在途。挂起中的停止(上次锁超时返回)允许重试 —— 否则用户再点
         // "停止"会被静默吞掉; 普通并发 stop 仍直接拒绝, 绝不把 stopping 提前清掉。
@@ -743,14 +971,26 @@ pub fn stop() -> bool {
     } else {
         // 本次 stop 即将真实执行, 挂起标志作废
         pending_stop().store(false, Ordering::SeqCst);
+        LIFECYCLE.stop_generation.fetch_add(1, Ordering::SeqCst);
     }
     // 入口即置位: 必须先于抢生命周期锁 —— 否则 start 在"检查通过后、stop 开始前"
     // 的空档拿到锁直接 bind, 仍会与在途优雅关闭抢端口(地址漂移窗口没关死)
     stopping().store(true, Ordering::SeqCst);
-    // 发现线程停机协作(P1-3): 置位后两线程在下一个检查点退出; STARTED 清零
-    // 让下次 start 重新 ensure_discovery 拉起。
-    DISCOVERY_CANCEL.store(true, Ordering::SeqCst);
-    DISCOVERY_STARTED.store(false, Ordering::SeqCst);
+    let cancelled_start = LIFECYCLE.starting.load(Ordering::SeqCst);
+    LIFECYCLE
+        .pending_listener
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(accept_stop) = LIFECYCLE
+        .accept_stop
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        accept_stop.notify_one();
+    }
+    drop(slot);
     // 生命周期锁与 start 互斥; running_slot 锁只保护 handle 的接管。
     // start 会在持锁期间扫描共享目录, 网络盘/休眠外接盘上一次 read_dir 可阻塞很久 ——
     // 这里用带超时的 try_lock, 避免托盘/HTTP 控制面跟着永久挂起。
@@ -766,16 +1006,14 @@ pub fn stop() -> bool {
                             "停止服务超时：启动清理仍在等待共享目录响应（可能是已断开的网络盘），停止请求已挂起，稍后自动执行"
                                 .into(),
                         );
-                        // 超时返回=服务继续跑, 但用户"停止"意图不能静默丢弃(遍2 P2-3):
-                        // 落 pending_stop 标志 —— start() 拿到生命周期锁后先执行真实
-                        // 停止, 用户重试 stop() 也放行。stopping/stop_in_flight 保持
-                        // 置位(挂起语义): phase=stopping 拦住新上传是预期行为, 由消费
-                        // 方(重试 stop/start)复位; 两者提前复位会让停止意图凭空消失。
                         pending_stop().store(true, Ordering::SeqCst);
-                        // 服务仍在跑, 发现线程要继续工作: 仅清 CANCEL 不够, 线程早已
-                        // 在 ≤1s 检查点退出且 STARTED 被清 false —— 调 ensure_discovery
-                        // 幂等重启(CANCEL=true 时它会重新 bind 收包/广播线程)。
-                        crate::server::discovery::ensure_discovery();
+                        // Pair with the startup's post-unlock check: either it sees pending,
+                        // or the timed-out Stop observes that the lock has already freed.
+                        if let Ok(g) = lifecycle_lock().try_lock() {
+                            if pending_stop().swap(false, Ordering::SeqCst) {
+                                break g;
+                            }
+                        }
                         return false;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -783,22 +1021,22 @@ pub fn stop() -> bool {
             }
         }
     };
+    crate::server::discovery::stop_discovery_threads();
     #[cfg(all(feature = "share-desktop", desktop))]
     crate::share::end_for_service_stop();
-    let mut lock = running_slot().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(h) = lock.take() {
-        // 条目已 take: 全局锁不再有持有必要, 必须在 bye 前释放。
-        // send_discovery_bye 要逐网卡建 socket 发包, 持 running_slot 做网络 IO 会让
-        // 停服瞬间所有 is_running()/status()/WS 心跳调用方串行卡住(审查 S1)。
-        drop(lock);
+    let handle = running_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let was_running = handle.is_some();
+    drop(lifecycle);
+    if let Some(h) = handle {
         // 正常停止时发 bye, 对端立刻移除; 异常断电仍由设备列表 TTL(DEVICE_TTL_SECS=60s) 兜底。
-        send_discovery_bye();
-        push_log("服务已停止".into());
-        broadcast_event("status:down");
         let _ = ws_kick().send(());
         let _ = h.shutdown.send(());
+        send_discovery_bye();
+        broadcast_event("status:down");
         let task = h.task;
-        drop(lifecycle); // 别持有全局锁等待关闭
         tauri::async_runtime::block_on(async move {
             let mut task = task;
             if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
@@ -812,41 +1050,113 @@ pub fn stop() -> bool {
                 let _ =
                     tokio::time::timeout(std::time::Duration::from_millis(300), &mut task).await;
             }
-            // 等全部在途上传响应停服信号并完成自清理: axum 的连接任务是独立 spawn 的,
-            // abort serve future 不会停掉它们; 不等待的话, 紧接着的 start() 会在
-            // clean_incomplete_uploads 里把旧 handler 仍在写的"在途文件"删掉,
-            // 而旧 handler 继续写完并回 200 —— "停止服务"的撤销语义失效。
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-            loop {
-                let busy = !active_uploads()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_empty();
-                if !busy || tokio::time::Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
         });
-        // 停服是用户可见的"结束": 把 300ms 合并窗口里的最后一条聊天/文件/
-        // 剪贴板记录同步落盘, 避免紧接着退出时丢最后一条。
-        flush_persistents();
-        let _ = std::fs::remove_file(running_mark_file()); // 干净停服: 清运行标记
-        stopping().store(false, Ordering::SeqCst);
-        stop_in_flight().store(false, Ordering::SeqCst);
-        true
-    } else {
-        flush_persistents();
-        stopping().store(false, Ordering::SeqCst);
-        stop_in_flight().store(false, Ordering::SeqCst);
-        false
     }
+    let completed = finish_stop_after_uploads(
+        &LIFECYCLE,
+        active_uploads(),
+        Duration::from_secs(3),
+        move || {
+            flush_persistents();
+            if was_running {
+                let _ = std::fs::remove_file(running_mark_file());
+                push_log("服务已停止".into());
+            }
+        },
+    );
+    if !completed {
+        push_log_warn("停止服务超时：仍有上传在收尾，完成后将自动结束停止操作".into());
+    }
+    completed && (was_running || cancelled_start)
 }
 
 /// 应用启动时自动拉起(失败仅打日志, 不阻断 GUI)。
 /// 回放上次指定的端口: 重启应用后地址不漂移
-pub fn autostart() -> Result<u16, String> {
-    start(last_preferred_port())
+pub(crate) fn autostart_at_generation(generation: u64) -> Result<u16, String> {
+    start_at_generation(last_preferred_port(), generation)
+}
+
+#[cfg(test)]
+#[test]
+fn delayed_autostart_cannot_override_stop() {
+    let generation = stop_generation();
+    let _ = stop();
+    assert!(start_at_generation(None, generation).unwrap_err().contains("已取消"));
+    assert!(!is_running());
+}
+
+#[cfg(test)]
+#[test]
+fn stop_timeout_keeps_start_blocked_until_publication_and_flush_finish() {
+    static STATE: LifecycleState = LifecycleState::new();
+    static UPLOADS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    let uploads = UPLOADS.get_or_init(|| Mutex::new(HashMap::from([(PathBuf::from("stage"), 1)])));
+    STATE.stopping.store(true, Ordering::SeqCst);
+    STATE.stop_in_flight.store(true, Ordering::SeqCst);
+    let (flushing, flush_started) = std::sync::mpsc::channel();
+    let (release_flush, released) = std::sync::mpsc::channel();
+    let watchdog = Duration::from_secs(5);
+
+    assert!(!finish_stop_after_uploads(
+        &STATE,
+        uploads,
+        Duration::ZERO,
+        move || {
+            assert!(uploads.lock().unwrap().is_empty());
+            flushing.send(()).unwrap();
+            released.recv_timeout(watchdog).unwrap();
+        },
+    ));
+    assert!(STATE.teardown_in_progress());
+    assert!(STATE.stop_in_flight.load(Ordering::SeqCst));
+    assert!(!STATE.pending_stop.load(Ordering::SeqCst));
+    assert_eq!(
+        flush_started.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    #[cfg(desktop)]
+    {
+        assert!(STATE.begin_app_exit());
+        assert!(!STATE.begin_app_exit());
+    }
+
+    uploads.lock().unwrap().clear(); // The blocking publication has finished bookkeeping.
+    flush_started.recv_timeout(watchdog).unwrap();
+    assert!(STATE.teardown_in_progress());
+    assert!(STATE.stop_in_flight.load(Ordering::SeqCst));
+    tauri::async_runtime::block_on(async {
+        assert!(tokio::time::timeout(Duration::ZERO, STATE.wait_for_stop_completion())
+            .await
+            .is_err());
+    });
+    release_flush.send(()).unwrap();
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(watchdog, STATE.wait_for_stop_completion())
+            .await
+            .expect("Stop should finish once the flush returns");
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn stop_with_empty_upload_registry_flushes_before_success() {
+    static STATE: LifecycleState = LifecycleState::new();
+    static UPLOADS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    let uploads = UPLOADS.get_or_init(Default::default);
+    STATE.stopping.store(true, Ordering::SeqCst);
+    STATE.stop_in_flight.store(true, Ordering::SeqCst);
+    let (flushed, flush_done) = std::sync::mpsc::channel();
+    assert!(finish_stop_after_uploads(
+        &STATE,
+        uploads,
+        Duration::ZERO,
+        move || {
+            assert!(STATE.teardown_in_progress());
+            flushed.send(()).unwrap();
+        },
+    ));
+    assert_eq!(flush_done.try_recv(), Ok(()));
+    assert!(!STATE.teardown_in_progress());
 }
 
 pub(crate) fn desktop_lan_pref(saved: std::io::Result<String>) -> bool {

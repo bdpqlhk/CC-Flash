@@ -119,7 +119,7 @@ fn run_command_loop(
                     out,
                     &VideoEventMsg::Error {
                         v: VIDEO_PROTOCOL_VERSION,
-                        message: "invalid-json".into(),
+                        message: "控制指令无法解析，请重新开始投屏".into(),
                     },
                 );
                 continue;
@@ -131,13 +131,14 @@ fn run_command_loop(
                 session_id,
                 label,
                 ice_servers,
+                frame_token,
             } => {
                 if v != VIDEO_PROTOCOL_VERSION {
                     let _ = send_event(
                         out,
                         &VideoEventMsg::Error {
                             v: VIDEO_PROTOCOL_VERSION,
-                            message: "version-mismatch".into(),
+                            message: "投屏引擎协议版本不匹配，请升级应用到最新版".into(),
                         },
                     );
                     return "协议版本不匹配".into();
@@ -147,7 +148,7 @@ fn run_command_loop(
                         out,
                         &VideoEventMsg::Error {
                             v: VIDEO_PROTOCOL_VERSION,
-                            message: "session-already-init".into(),
+                            message: "视频会话已初始化，请重启投屏".into(),
                         },
                     );
                     continue;
@@ -156,7 +157,10 @@ fn run_command_loop(
                     Ok((host, listener, mut host_threads)) => {
                         threads.append(&mut host_threads);
                         *state = Some(host);
-                        spawn_frame_accept(listener, state, out.clone(), threads);
+                        // 鉴权 token 随 Init 下发: 非空且长度合法才武装 accept
+                        let init_token = frame_token
+                            .filter(|token| !token.is_empty() && token.len() <= 128);
+                        spawn_frame_accept(listener, state, out.clone(), threads, init_token);
                     }
                     Err(message) => {
                         let _ = send_event(
@@ -290,7 +294,7 @@ fn init_remote(
     v: u8,
 ) -> Result<(), String> {
     if v != VIDEO_PROTOCOL_VERSION {
-        return Err("version-mismatch".into());
+        return Err("投屏引擎协议版本不匹配，请升级应用到最新版".into());
     }
     let Some(host) = state else {
         return Err("session-not-init".into());
@@ -341,7 +345,7 @@ fn forward_answer(
     remote: bool,
 ) -> Result<(), String> {
     if v != VIDEO_PROTOCOL_VERSION {
-        return Err("version-mismatch".into());
+        return Err("投屏引擎协议版本不匹配，请升级应用到最新版".into());
     }
     let Some(host) = state else {
         return Err("session-not-init".into());
@@ -422,6 +426,7 @@ fn spawn_frame_accept(
     state: &mut Option<VideoHostState>,
     out: SharedOut,
     threads: &mut Vec<std::thread::JoinHandle<()>>,
+    frame_token: Option<String>,
 ) {
     let frame_writer = match state.as_ref() {
         Some(host) => host.frame_writer.clone(),
@@ -432,6 +437,8 @@ fn spawn_frame_accept(
             .name("video-host-frames".into())
             .spawn(move || {
                 // accept 用非阻塞轮询(带总超时); 建链后回阻塞模式+读超时(不忙等)。
+                // 鉴权失败不占坑: 断开并继续 accept, 直到总 deadline 或拿到合法连接 ——
+                // 本机恶意进程无法用一次抢先连接把合法帧写端拒之门外。
                 let _ = listener.set_nonblocking(true);
                 let deadline = std::time::Instant::now() + ACCEPT_TIMEOUT;
                 let mut stream: Option<TcpStream> = None;
@@ -440,7 +447,22 @@ fn spawn_frame_accept(
                         break;
                     }
                     match listener.accept() {
-                        Ok((socket, _)) => stream = Some(socket),
+                        Ok((mut socket, _)) => {
+                            let _ = socket.set_nonblocking(false);
+                            if let Some(expected) = frame_token.as_deref() {
+                                if verify_frame_peer(&mut socket, expected).is_err() {
+                                    // 拒绝不发 Error 事件: 主进程 watchdog 对 Error 一律
+                                    // 终止会话, 发了反而给本机恶意进程一条"一次垃圾连接
+                                    // 拆掉整场投屏"的通路(P2-2)。stderr 留痕即可, accept
+                                    // 循环继续等合法连接直到总 deadline。
+                                    eprintln!(
+                                        "[video-host] frame channel rejected unauthorized connection"
+                                    );
+                                    continue;
+                                }
+                            }
+                            stream = Some(socket);
+                        }
                         Err(ref error) if would_block(error) => {
                             std::thread::sleep(Duration::from_millis(20));
                         }
@@ -452,7 +474,7 @@ fn spawn_frame_accept(
                         &out,
                         &VideoEventMsg::Error {
                             v: VIDEO_PROTOCOL_VERSION,
-                            message: "frame-channel-timeout".into(),
+                            message: "画面通道连接超时，请重新开始投屏".into(),
                         },
                     );
                     return;
@@ -461,7 +483,12 @@ fn spawn_frame_accept(
                 let _ = stream.set_read_timeout(Some(FRAME_READ_TIMEOUT));
                 let _ = stream.set_nodelay(true);
                 // 断链/超时/畸形流任一发生即收敛退出(断链事件在循环外统一上报)。
-                while let Ok((duration, data)) = read_frame(&mut stream) {
+                loop {
+                    let frame_deadline =
+                        std::time::Instant::now() + FRAME_READ_TIMEOUT;
+                    let Ok((duration, data)) = read_frame(&mut stream, frame_deadline) else {
+                        break;
+                    };
                     let writer = frame_writer
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -472,12 +499,31 @@ fn spawn_frame_accept(
                     &out,
                     &VideoEventMsg::Error {
                         v: VIDEO_PROTOCOL_VERSION,
-                        message: "frame-channel-closed".into(),
+                        message: "画面通道已断开，请重新开始投屏".into(),
                     },
                 );
             })
             .expect("spawn frame thread"),
     );
+}
+
+/// 帧通道首包鉴权: 连接方必须先发等长 token 字节(常数时间比较)。
+/// stdin 是唯一可信下发通道 —— argv/环境变量同机进程可读, 管道不可读。
+fn verify_frame_peer(stream: &mut TcpStream, expected: &str) -> std::io::Result<()> {
+    // 2s 硬 deadline: 半发停滞的连接不得挂死 accept 循环(P2-1)
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut got = vec![0u8; expected.len()];
+    read_exact(stream, &mut got, deadline)?;
+    let diff = got.iter().zip(expected.as_bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    if diff == 0 && expected.len() >= crate::protocol::video_protocol::FRAME_TOKEN_LEN {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "frame channel token mismatch",
+        ))
+    }
 }
 
 fn would_block(error: &std::io::Error) -> bool {
@@ -488,9 +534,9 @@ fn would_block(error: &std::io::Error) -> bool {
 }
 
 /// 读一帧: 头(total_len/kind/duration) + payload; EOF/超时/畸形头均为 Err(断链)。
-fn read_frame(stream: &mut TcpStream) -> std::io::Result<(Duration, Vec<u8>)> {
+fn read_frame(stream: &mut TcpStream, deadline: std::time::Instant) -> std::io::Result<(Duration, Vec<u8>)> {
     let mut header = [0u8; crate::protocol::video_protocol::FRAME_HEADER_LEN];
-    read_exact(stream, &mut header)?;
+    read_exact(stream, &mut header, deadline)?;
     let total_len =
         u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
     let kind = header[4];
@@ -514,14 +560,22 @@ fn read_frame(stream: &mut TcpStream) -> std::io::Result<(Duration, Vec<u8>)> {
         ));
     }
     let mut data = vec![0u8; total_len - crate::protocol::video_protocol::FRAME_HEADER_LEN];
-    read_exact(stream, &mut data)?;
+    read_exact(stream, &mut data, deadline)?;
     Ok((Duration::from_micros(duration_us), data))
 }
 
-/// 读满 buf; 读满前 EOF/超时 → Err(断链由上层统一处理)。
-fn read_exact(stream: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<()> {
+/// 读满 buf; deadline 内未读满 → Err(断链由上层统一处理)。
+/// WouldBlock(SO_RCVTIMEO 到期)不得无限重试 —— 否则读超时全是死代码,
+/// 半发停滞的连接会把读线程永久挂死(2026-12-25 深检 P2-1)。
+fn read_exact(stream: &mut TcpStream, buf: &mut [u8], deadline: std::time::Instant) -> std::io::Result<()> {
     let mut filled = 0;
     while filled < buf.len() {
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "frame channel read deadline exceeded",
+            ));
+        }
         match stream.read(&mut buf[filled..]) {
             Ok(0) => {
                 return Err(std::io::Error::new(

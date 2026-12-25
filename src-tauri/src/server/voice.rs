@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::Message as TgMessage;
 
 const XF_HOST: &str = "office-api-ast-dx.iflyaisol.com";
 const XF_PATH: &str = "/ast/communicate/v1";
+const VOICE_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const NOT_CONFIGURED_MSG: &str =
     "语音识别未配置：请在电脑端配置讯飞凭证（XFYUN_APP_ID/XFYUN_API_KEY/XFYUN_API_SECRET 或 ~/.ccflash-cloud.json），或设置云端代理（CCFLASH_RELAY_URL/CCFLASH_RELAY_HOST_TOKEN）";
 /// 文件凭证: {"app_id":"..","api_key":"..","api_secret":".."} —— 桌面 App 由
@@ -313,6 +314,7 @@ async fn connect_cloud_ws(cfg: &CloudProxyConfig) -> Result<(TgSink, TgReader), 
 
 /// 讯飞语音转写代理: 浏览器上行二进制帧(16k/16bit/单声道 raw PCM 小端, 二进制直传),
 /// 下行文本帧(JSON: ready/result/end/error)。一个 WS 连接 = 一个讯飞会话。
+/// 上游发送失败回 `error/xf_send`；未录音收尾回 `end/no_audio`；`end/done` 仅随最终结果。
 /// 转发结构: sink 归下行任务独占(音频上行/Pong/关闭都由它发), 讯飞下行经 mpsc
 /// 汇入主循环; 浏览器音频帧经另一 mpsc 转交下行任务。主循环只持有 client 整体句柄。
 pub(crate) async fn voice_ws_handler(
@@ -343,6 +345,34 @@ pub(crate) async fn voice_ws_handler(
         let _voice_peer_slot = voice_peer_slot;
         voice_proxy(socket, peer, kick).await
     })
+}
+
+fn upstream_send_failure() -> String {
+    serde_json::json!({
+        "type": "error",
+        "code": "xf_send",
+        "message": "语音数据未能完整发送至识别服务，请重试"
+    })
+    .to_string()
+}
+
+async fn send_upstream_frame<S>(
+    sink: &mut S,
+    frame: TgMessage,
+    timeout: std::time::Duration,
+) -> bool
+where
+    S: futures_util::Sink<TgMessage> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(timeout, sink.send(frame)).await,
+        Ok(Ok(()))
+    )
+}
+
+fn final_voice_result(v: &serde_json::Value) -> bool {
+    v["msg_type"].as_str() == Some("result")
+        && v.pointer("/data/ls").and_then(|x| x.as_bool()) == Some(true)
 }
 
 async fn voice_proxy(
@@ -381,21 +411,20 @@ async fn voice_proxy(
     // release 为 panic=abort → OOM 直接杀死整个服务(2026-12-07 审查 P2)
     let (to_client, mut from_xf) = tokio::sync::mpsc::channel::<String>(64);
     let (to_xf, from_audio) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    // Option 包装: 连接建立时 take() 一次性移交下行任务(只建立一次连接)
-    let mut from_audio = Some(from_audio);
+    // 移交唯一的发送端，任务退出时主循环才能检测到通道关闭。
+    let mut channels = Some((to_client, from_audio));
     let mut xf_connected = false;
-    let mut session_done = false; // 已收到讯飞最终结果
-    let mut client_closed = false;
+    let mut stop_sent = false;
     let mut last_client_activity = std::time::Instant::now();
     const IDLE_CLIENT_SECS: std::time::Duration = std::time::Duration::from_secs(30);
 
     loop {
         tokio::select! {
-            frame = client.recv(), if !client_closed && !session_done => {
+            frame = client.recv() => {
                 let Some(frame) = frame else { break; };
                 last_client_activity = std::time::Instant::now();
                 match frame {
-                    Ok(AxumMessage::Binary(bytes)) => {
+                    Ok(AxumMessage::Binary(bytes)) if !bytes.is_empty() && !stop_sent => {
                         if !xf_connected {
                             // connect_async 最长 30s: 不与 kick 竞争时, 服务停运/踢出
                             // 必须等连接超时才被处理(遍2 P2-5) —— kick 先到则放弃连接
@@ -419,27 +448,28 @@ async fn voice_proxy(
                                 }
                                 Some(Ok((mut sink, mut rstream))) => {
                                     xf_connected = true;
-                                    let to_client = to_client.clone();
                                     // 下行+上行共用任务: sink 独占(音频/结束/Pong 都由它发)
-                                    // 音频接收端 take() 一次性移交(连接只建立一次)
-                                    let Some(mut audio_rx) = from_audio.take() else { break; };
+                                    let Some((to_client, mut audio_rx)) = channels.take() else { break; };
                                     tokio::spawn(async move {
                                         loop {
-                                            tokio::select! {
+                                            if to_client.is_closed() { break; }
+                                            let frame = tokio::select! {
+                                                _ = to_client.closed() => break,
                                                 msg = rstream.next() => {
                                                     match msg {
                                                         Some(Ok(TgMessage::Text(text))) => {
-                                                            let _ = to_client.send(text).await;
+                                                            if to_client.send(text).await.is_err() { break; }
+                                                            continue;
                                                         }
                                                         Some(Ok(TgMessage::Ping(payload))) => {
                                                             // 讯飞心跳必须回 Pong, 否则网关正常关闭会话
-                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Pong(payload))).await;
+                                                            TgMessage::Pong(payload)
                                                         }
                                                         Some(Ok(TgMessage::Close(_))) => {
                                                             let _ = to_client.send(serde_json::json!({"type": "end", "reason": "xf_closed"}).to_string()).await;
                                                             break;
                                                         }
-                                                        Some(Ok(_)) => {}
+                                                        Some(Ok(_)) => continue,
                                                         Some(Err(e)) => {
                                                             eprintln!("[voice] 讯飞读错误: {e}");
                                                             let _ = to_client.send(serde_json::json!({"type": "end", "reason": "read_err"}).to_string()).await;
@@ -456,18 +486,22 @@ async fn voice_proxy(
                                                         Some(bytes) if bytes.is_empty() => {
                                                             // 结束标识: 发 {"end":true}, 讯飞回最终结果
                                                             let end = serde_json::json!({"end": true}).to_string();
-                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Text(end))).await;
+                                                            TgMessage::Text(end)
                                                         }
-                                                        Some(bytes) => {
-                                                            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(TgMessage::Binary(bytes))).await;
-                                                        }
+                                                        Some(bytes) => TgMessage::Binary(bytes),
                                                         None => break,
                                                     }
                                                 }
+                                            };
+                                            if !send_upstream_frame(&mut sink, frame, VOICE_IO_TIMEOUT).await {
+                                                eprintln!("[voice] 讯飞发送失败或超时");
+                                                let _ = to_client.send(upstream_send_failure()).await;
+                                                break;
                                             }
                                         }
                                         // close 无超时会因讯飞侧 TCP 半开永久挂起(task+TLS 会话泄漏, 遍3中4)
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.close()).await;
+                                        drop(to_client);
+                                        let _ = tokio::time::timeout(VOICE_IO_TIMEOUT, sink.close()).await;
                                     });
                                 }
                                 Some(Err(e)) => {
@@ -489,71 +523,81 @@ async fn voice_proxy(
                                 }
                             }
                         }
-                        // 音频数据帧用 try_send: 讯飞 TCP 挂死时通道满会让 await 永久悬挂,
-                        // 卡死整个事件循环(kick/停止都得不到处理) —— 丢帧(识别短暂断续)
-                        // 远好于悬挂, 逐帧打日志会刷屏故静默; 结束标识(空帧)在 stop
-                        // 分支单独 await 发送, 不可丢
-                        let _ = to_xf.try_send(bytes.to_vec());
+                        // Keep the main loop responsive, but fail the session instead of dropping PCM.
+                        if to_xf.try_send(bytes.to_vec()).is_err() {
+                            let _ = tokio::time::timeout(
+                                VOICE_IO_TIMEOUT,
+                                client.send(AxumMessage::Text(upstream_send_failure())),
+                            ).await;
+                            break;
+                        }
                     }
-                    Ok(AxumMessage::Text(text)) if text == "stop" => {
-                        // 尚未连上讯飞(无下行任务接收空帧): 直接回 end(done) 并结束,
+                    Ok(AxumMessage::Text(text)) if text == "stop" && !stop_sent => {
+                        // 尚未连上讯飞: 直接结束，不伪造识别完成。
                         // 否则客户端要等 8s 兜底才释放麦克风(第三轮深检)
                         if !xf_connected {
                             let _ = tokio::time::timeout(
-                                std::time::Duration::from_secs(5),
+                                VOICE_IO_TIMEOUT,
                                 client.send(AxumMessage::Text(
-                                    serde_json::json!({"type": "end", "reason": "done"}).to_string())),
+                                    serde_json::json!({"type": "end", "reason": "no_audio"}).to_string())),
                             )
                             .await;
                             break;
                         }
-                        // 浏览器主动收尾: 空帧标记 → 下行任务发 {"type":"end"}
-                        // 限时 5s: 讯飞挂死+通道积压时不能卡死整个 voice_proxy(与清理路径同口径)
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
+                        // Queue the end marker after all accepted PCM; no completion until the final result.
+                        if !matches!(tokio::time::timeout(
+                            VOICE_IO_TIMEOUT,
                             to_xf.send(Vec::new()),
-                        )
-                        .await;
+                        ).await, Ok(Ok(()))) {
+                            let _ = tokio::time::timeout(
+                                VOICE_IO_TIMEOUT,
+                                client.send(AxumMessage::Text(upstream_send_failure())),
+                            ).await;
+                            break;
+                        }
+                        stop_sent = true;
                     }
                     Ok(AxumMessage::Close(_)) => break,
                     Ok(_) => {}
                     Err(_) => break,
                 }
             }
-            _ = kick.recv(), if !session_done => {
+            _ = kick.recv() => {
                 eprintln!("[voice] 服务停运/踢出, 关闭语音会话");
                 break;
             }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from(last_client_activity + IDLE_CLIENT_SECS)), if !session_done => {
+            _ = tokio::time::sleep_until(tokio::time::Instant::from(last_client_activity + IDLE_CLIENT_SECS)) => {
                 eprintln!("[voice] 客户端空闲超时, 关闭语音会话");
                 break;
             }
-            line = from_xf.recv(), if !session_done => {
+            line = from_xf.recv(), if xf_connected => {
                 let Some(line) = line else { break; };   // 下行任务结束
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue; };
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.send(AxumMessage::Text(v.to_string()))).await;
+                if !matches!(tokio::time::timeout(VOICE_IO_TIMEOUT, client.send(AxumMessage::Text(v.to_string()))).await, Ok(Ok(()))) {
+                    break;
+                }
                 // 讯飞回最终结果(data.ls=true)后会话即完成: 显式发 end(done) 再停收上行。
                 // 不发的话前端只能靠 ws.onclose 判断, 会把"正常说完"误报为连接中断
                 // (第二轮深检 P2)
-                if v.pointer("/data/ls").and_then(|x| x.as_bool()).unwrap_or(false) {
-                    session_done = true;
-                    client_closed = true;
+                if matches!(v["type"].as_str(), Some("error" | "end")) {
+                    break;
+                }
+                if final_voice_result(&v) {
                     let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
+                        VOICE_IO_TIMEOUT,
                         client.send(AxumMessage::Text(
                             serde_json::json!({"type": "end", "reason": "done"}).to_string(),
                         )),
                     )
                     .await;
+                    break;
                 }
             }
-            else => break,
         }
     }
-    // 收尾(close 在循环外统一调用: axum close 按 by-value 消费 client)
-    // 清理用 end-marker 限时 5s: 客户端/讯飞全挂死时不阻塞服务停止
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), to_xf.send(Vec::new())).await; // 让下行任务退出(若在)
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.close()).await;
+    drop(from_xf);
+    drop(to_xf);
+    let _ = tokio::time::timeout(VOICE_IO_TIMEOUT, client.close()).await;
 }
 
 #[cfg(test)]
@@ -678,6 +722,39 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    #[tokio::test]
+    async fn voice_upstream_write_rejects_error_and_timeout() {
+        let pcm = || TgMessage::Binary(vec![1, 2]);
+        let mut healthy = Box::pin(futures_util::sink::unfold((), |(), frame| async move {
+            assert_eq!(frame, TgMessage::Binary(vec![1, 2]));
+            Ok::<_, std::io::Error>(())
+        }));
+        assert!(send_upstream_frame(&mut healthy, pcm(), VOICE_IO_TIMEOUT).await);
+
+        let mut disconnected = Box::pin(futures_util::sink::unfold((), |(), _| async {
+            Err::<(), _>(std::io::ErrorKind::BrokenPipe)
+        }));
+        assert!(!send_upstream_frame(&mut disconnected, pcm(), VOICE_IO_TIMEOUT).await);
+
+        let mut stalled = Box::pin(futures_util::sink::unfold((), |(), _| {
+            std::future::pending::<Result<(), std::io::Error>>()
+        }));
+        assert!(
+            !send_upstream_frame(&mut stalled, pcm(), std::time::Duration::from_millis(1)).await
+        );
+    }
+
+    #[test]
+    fn voice_done_requires_final_transcription_result() {
+        let frame = |kind, last| serde_json::json!({"msg_type": kind, "data": {"ls": last}});
+        assert!(final_voice_result(&frame("result", true)));
+        assert!(!final_voice_result(&frame("result", false)));
+        assert!(!final_voice_result(&frame("status", true)));
+        let error = serde_json::from_str::<serde_json::Value>(&upstream_send_failure()).unwrap();
+        assert_eq!(error["type"], "error");
+        assert!(!final_voice_result(&error));
+    }
 
     fn cloud_cfg(base: &str) -> CloudProxyConfig {
         CloudProxyConfig::from_parts(base, &"z".repeat(32)).unwrap()

@@ -2,8 +2,9 @@
 // 删除同步、分页与选中清理。上传队列(uploads/XHR)属写侧工作流, 仍归 App.vue(B2 残留)。
 // 与 useChat 同款约定: sessionEpoch 经 getter 注入; 跨域可写 ref 由宿主所有、注入可写引用;
 // knownFileNames(基线快照)是本模块内部状态, 会话重置经 resetFileBaseline() 归零。
-import { nextTick } from "vue";
+import { nextTick, ref } from "vue";
 import { API, REFRESH_SPIN_MS } from "../config.js";
+import { sameFileScope } from "./fileScope.js";
 
 export function useFiles({
   // 环境与网络
@@ -13,7 +14,7 @@ export function useFiles({
   dirEpochOf,                       // () => number  共享目录代际(切目录作废在途)
   clearedTsOf,                      // () => number  清空消息水位(远端卡不得跨清空回插)
   // 数据真源(宿主所有, 本模块写入)
-  allFiles, filesTruncated, remoteFiles, refreshing,
+  allFiles, filesTruncated, remoteFiles, refreshing, fileShareRun,
   currentPage, totalPages, selected,
   loadMeta,                         // 对象 (filesSig 由本模块写)
   // 上传写侧(只读: 自传复核)
@@ -32,6 +33,10 @@ export function useFiles({
   let reloadQueued = false;   // 在途时又收到刷新请求(如删除后) → 本轮结束后补拉一次, 不丢弃
   let reloadQueuedManual = false;
   let knownFileNames = null;   // 上一次文件列表快照; null = 尚未建立基线
+  const listGeneration = ref(0);
+  let spinGeneration = 0;
+  let activeRequest;
+  let publishedScope;
 
   async function loadFiles(manual = false) {
     // 桌面服务已停止: 不再打已关闭的端口(审查 X2-17)
@@ -54,25 +59,39 @@ export function useFiles({
     loadingFiles = true;
     lastFilesLoadAt = Date.now();
     const epoch = sessionEpochOf();   // 旧电脑的迟到响应不得写入新会话
+    const base = apiBase.value;
+    const generation = listGeneration.value;
+    const current = () => generation === listGeneration.value && base === apiBase.value &&
+      epoch === sessionEpochOf() && (!dirEpochOf || dirEpochOf() === dEpoch);
     const reqAt = Date.now();   // 列表请求发起时刻: 判定"删除"时排除请求后才完成的上传
     const spinStart = Date.now();
+    const spin = manual ? ++spinGeneration : spinGeneration;
     if (manual) refreshing.value = true;
     // 超时保护: 与 loadChat 同款 —— 无 AbortController 时单个挂死请求会让 loadingFiles
     // 恒 true, 之后轮询/WS/删除补拉/手动刷新全部只排队不执行, 列表冻结到浏览器底层超时
     const ctl = new AbortController();
+    activeRequest = ctl;
     const timer = setTimeout(() => ctl.abort(), 10000);
     try {
       // 昵称走 URL 参数: 避免 X-Nickname 自定义头触发 CORS 预检, 刷新只需一次往返
-      const r = await apiFetch(apiBase.value + API.files + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal });
+      const r = await apiFetch(base + API.files + "?nick=" + encodeURIComponent(deviceNick()), { signal: ctl.signal, isCurrent: current });
       if (!r.ok) { const err = new Error(`文件列表加载失败 (${r.status})`); err.status = r.status; throw err; }
-      filesRetryMs = 2000;   // 成功即复位
       const d = await r.json();
       // 会话已切换: 迟到响应丢弃。收尾(清 timer/复位 refreshing/排队补拉)统一交给 finally,
       // 此处提前 return 曾跳过它们, 导致手动刷新转圈永久卡住。
-      if (epoch !== sessionEpochOf() || (dirEpochOf && dirEpochOf() !== dEpoch)) return;
+      if (!current()) return;
+      filesRetryMs = 2000;
+      const run = typeof d.shareRun === "string" ? d.shareRun : "";
+      const fileScope = { run, base, session: epoch, dir: dEpoch, generation };
+      if (!sameFileScope(fileScope, publishedScope) || run !== fileShareRun.value) {
+        knownFileNames = null;
+        selected.value = new Set();
+        loadMeta.filesSig = null;
+        remoteFiles.value = [];
+      }
       // 内容没变就不替换 files: 每 5s 轮询都换新数组会让抽屉(乃至整页模板)重渲染,
       // 打断输入框光标的绘制 —— 静默期应零重绘
-      const nextFiles = d.files || [];
+      const nextFiles = (d.files || []).map(f => ({ ...f, fileScope }));
       const truncated = !!d.truncated;   // 服务端只返回前 FILES_LIST_MAX 条: 不能据此判定"已删除"
       const wasTruncated = filesTruncated.value;
       filesTruncated.value = truncated;
@@ -89,7 +108,8 @@ export function useFiles({
       const names = new Set(nextFiles.map(f => f.name));
       if (knownFileNames) {
         const selfNames = new Set(uploads.value
-          .filter(u => u.status === "done" || u.status === "uploading" || u.status === "waiting")
+          .filter(u => sameFileScope(u.fileScope, fileScope) &&
+            (u.status === "done" || u.status === "uploading" || u.status === "waiting"))
           .map(u => uploadName(u)).filter(Boolean));
         // 列表被截断(>5000 文件)时不能做"上一轮没有、这一轮有"的新增判定:
         // 旧文件进入返回窗口会被误报成新消息, 与下方删除判定保持同一 truncated 规则。
@@ -102,17 +122,17 @@ export function useFiles({
           // 1.5s 后按最新队列复核, 避免自己的文件在时间线里再出现一张"远端"卡片
           const clearedAtSchedule = clearedTsOf ? clearedTsOf() : 0;
           setTimeout(() => {
-            if (epoch !== sessionEpochOf() || (dirEpochOf && dirEpochOf() !== dEpoch)) return;   // 期间重启本机服务/重连: 旧会话的 added 不得写进新会话
+            if (!current() || fileShareRun.value !== run) return;
             // 调度后用户点了"清空消息": 旧文件不得以新 ts 重新插回(第三轮深检)
             if (clearedTsOf && clearedTsOf() !== clearedAtSchedule) return;
-            const self = new Set(uploads.value.map(u => uploadName(u)).filter(Boolean));
+            const self = new Set(uploads.value.filter(u => sameFileScope(u.fileScope, fileScope)).map(uploadName));
             // 复核时以"当前列表"为准: 1.5s 内文件可能已被删除, 不能再补一张 404 卡片
-            const current = new Set(allFiles.value.map(f => f.name));
-            const fresh = added.filter(f => !self.has(f.name) && current.has(f.name));
+            const listed = new Set(allFiles.value.map(f => f.name));
+            const fresh = added.filter(f => !self.has(f.name) && listed.has(f.name));
             if (!fresh.length) return;
             const ts = Date.now() / 1000;
             remoteFiles.value = remoteFiles.value
-              .concat(fresh.map(f => ({ key: "rf-" + f.name, name: f.name, size: f.size, modified: f.modified, uploader: f.uploader || "", sender_id: f.sender_id, ts })))
+              .concat(fresh.map(f => ({ ...f, key: "rf-" + f.name, ts })))
               .slice(-REMOTE_CARDS_MAX);
             // 文件消息也进"新消息"胶囊: 用户上翻时新文件不该被静默塞进列表
             if (!atBottom.value) jumpCount.value += fresh.length;
@@ -130,7 +150,7 @@ export function useFiles({
           for (const n of knownFileNames) if (!names.has(n)) vanished.add(n);
           if (vanished.size) {
             const keepUploads = uploads.value.filter(u => {
-              if (u.status !== "done" || !vanished.has(uploadName(u))) return true;
+              if (!sameFileScope(u.fileScope, fileScope) || u.status !== "done" || !vanished.has(uploadName(u))) return true;
               return u.doneAt && u.doneAt >= reqAt;   // 本次拉取发起后才落盘: 列表可能还没看到
             });
             if (keepUploads.length !== uploads.value.length) uploads.value = keepUploads;
@@ -148,7 +168,10 @@ export function useFiles({
         const keep = [...selected.value].filter(n => names.has(n));
         if (keep.length !== selected.value.size) selected.value = new Set(keep);
       }
+      publishedScope = fileScope;
+      fileShareRun.value = run;
     } catch (e) {
+      if (!current()) return;
       console.error(e);
       if (manual) showToast("文件列表加载失败，请检查电脑端服务", "error");
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数(审查 P1)
@@ -156,20 +179,25 @@ export function useFiles({
       // WS 在线时列表轮询被停掉，事件触发的失败必须自己补拉。指数退避封顶 30s。
       filesRetryMs = Math.min(filesRetryMs * 2, 30000);
       const wait = filesRetryMs;
-      setTimeout(() => { if (wsOpen()) loadFiles(false); else filesRetryMs = 2000; }, wait);
+      setTimeout(() => { if (current()) { if (wsOpen()) loadFiles(false); else filesRetryMs = 2000; } }, wait);
     } finally {
       clearTimeout(timer);
       // 只复位本代际的互斥位: 会话重置后新请求在途时, 旧请求收尾不得击穿并发闸
-      if (epoch === sessionEpochOf() && (!dirEpochOf || dirEpochOf() === dEpoch)) loadingFiles = false;
+      if (!current()) return;
+      activeRequest = undefined;
+      loadingFiles = false;
       // 强制动画至少转一圈: 本地请求毫秒级完成, 否则"看起来没刷新"
       if (manual) {
         const wait = Math.max(0, REFRESH_SPIN_MS - (Date.now() - spinStart));
-        setTimeout(() => { refreshing.value = false; }, wait);
+        setTimeout(() => {
+          if (current() && spin === spinGeneration) refreshing.value = false;
+        }, wait);
       }
       if (reloadQueued) {
+        const manual = reloadQueuedManual;
         reloadQueued = false;
-        loadFiles(reloadQueuedManual);
         reloadQueuedManual = false;
+        loadFiles(manual);
       }
     }
   }
@@ -179,11 +207,18 @@ export function useFiles({
 
   // 会话重置钩子: 在途互斥/节流定时器随旧会话一并作废(App.vue:313 悬空引用的根治)
   function resetFilesInflight() {
+    ++listGeneration.value;
+    activeRequest?.abort();
+    activeRequest = undefined;
+    fileShareRun.value = "";
+    refreshing.value = false;
+    lastFilesLoadAt = 0;
+    filesRetryMs = 2000;
     loadingFiles = false;
     reloadQueued = false;
     reloadQueuedManual = false;
     if (filesThrottleTimer) { clearTimeout(filesThrottleTimer); filesThrottleTimer = null; }
   }
 
-  return { loadFiles, resetFileBaseline, resetFilesInflight };
+  return { loadFiles, resetFileBaseline, resetFilesInflight, listGeneration };
 }

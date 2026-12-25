@@ -55,6 +55,13 @@ pub async fn share_create_cmd(
     #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
         use tauri::Manager;
+        let Some(admission) = crate::server::ShareAdmission::capture() else {
+            return json!({
+                "ok": false,
+                "code": "service-stopped",
+                "error": "请先在服务中心启动局域网服务"
+            });
+        };
         match window.app_handle().path().app_data_dir() {
             Ok(dir) => crate::engine_pack::set_data_dir(dir),
             Err(error) => {
@@ -67,7 +74,7 @@ pub async fn share_create_cmd(
             }
         }
         match tauri::async_runtime::spawn_blocking(move || {
-            create_share_session(source, permission, label, source_target, quality)
+            create_share_session(admission, source, permission, label, source_target, quality)
         })
         .await
         {
@@ -96,6 +103,7 @@ fn native_display_size() -> (u32, u32) {
 
 #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 fn create_share_session(
+    admission: crate::server::ShareAdmission,
     source: String,
     permission: String,
     label: Option<String>,
@@ -134,7 +142,7 @@ fn create_share_session(
         }
         _ => MediaQuality::initial(quality_profile),
     };
-    if !crate::server::is_running() {
+    if !admission.is_current() {
         return json!({
             "ok": false,
             "code": "service-stopped",
@@ -161,6 +169,7 @@ fn create_share_session(
     let ui_mode = crate::server::chat::read_ui_pref("ui-mode");
     let appearance = super::supervisor::ShareAppearance { ui_theme, ui_mode };
     match super::supervisor().create_with_target_and_theme(
+        admission,
         source,
         permission,
         label,

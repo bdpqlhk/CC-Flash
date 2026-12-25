@@ -13,10 +13,12 @@ jobs:
         include:
           - os: macos-14
             platform: macos-apple-silicon
-          - os: macos-15-intel
-            platform: macos-intel
+            binary: ccflash-engine
           - os: windows-latest
             platform: windows-x64
+            binary: ccflash-engine.exe
+    # macos-15-intel 已随 GitHub Intel macOS runner 退役(2026-09-23, runner-images#13046)
+    # 移除: 该腿每周分配失败空转; x86_64 基线如需恢复用 arm64 runner 交叉验证或自建。
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -26,11 +28,12 @@ jobs:
         with:
           key: share-perf-${{ matrix.platform }}
       - name: 1080p30 continuous encoder benchmark
+        # 基准测试随能力包拆分移入 engine crate(src-tauri 侧已无此过滤器,
+        # 旧命令恒空转静默通过 —— 2026-12-24 深检修正)
         run: >
           cargo test
-          --manifest-path src-tauri/Cargo.toml
+          --manifest-path engine/Cargo.toml
           --release
-          --features share-v6
           --lib
           hd_1080p30_encode_benchmark
           --
@@ -40,14 +43,14 @@ jobs:
       - name: Build release worker binary
         continue-on-error: true
         shell: bash
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin CC-Flash --features share-v6
+        run: cargo build --manifest-path engine/Cargo.toml --release --bin ccflash-engine
 
       - name: Real screen first-frame benchmark (best effort)
         continue-on-error: true
         shell: bash
         run: >
           python scripts/share-encode-smoke.py
-          --binary target/release/CC-Flash
+          --binary target/release/${{ matrix.binary }}
           --quality hd
           --duration 10
           --max-first-frame-ms 5000

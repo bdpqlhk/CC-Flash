@@ -131,6 +131,7 @@ pub(crate) struct VerifiedConnectStatus {
 #[derive(Clone, Debug)]
 pub(crate) struct PendingConnect {
     generation: u64,
+    admission: crate::server::ShareAdmission,
     request_id: String,
     host_device_id: String,
     requester: PairingDevice,
@@ -146,6 +147,10 @@ pub(crate) struct PendingConnect {
 }
 
 impl PendingConnect {
+    pub(crate) fn admission(&self) -> crate::server::ShareAdmission {
+        self.admission
+    }
+
     pub(crate) fn level(&self) -> ConnectLevel {
         self.level
     }
@@ -628,11 +633,12 @@ pub(crate) fn runtime_generation() -> u64 {
 pub(crate) fn enqueue_pending(
     verified: &VerifiedConnectRequest,
     expected_generation: u64,
+    admission: crate::server::ShareAdmission,
 ) -> Result<serde_json::Value, DeviceIdentityError> {
     let now = Instant::now();
     let mut runtime = runtime();
     cleanup(&mut runtime, now);
-    if runtime.generation != expected_generation {
+    if runtime.generation != expected_generation || !admission.is_current() {
         return Err(DeviceIdentityError::new(
             "connect-runtime-stopped",
             "共享服务已停止，可信连接请求已取消",
@@ -668,6 +674,7 @@ pub(crate) fn enqueue_pending(
     }
     let pending = PendingConnect {
         generation: runtime.generation,
+        admission,
         request_id: verified.request_id.clone(),
         host_device_id: verified.host_device_id.clone(),
         requester: verified.requester.clone(),
@@ -706,6 +713,7 @@ pub(crate) fn pending_json() -> serde_json::Value {
 
 pub(crate) fn begin_pending_decision(
     request_id: &str,
+    admission: crate::server::ShareAdmission,
 ) -> Result<PendingConnect, DeviceIdentityError> {
     if !valid_request_id(request_id) {
         return Err(DeviceIdentityError::new(
@@ -719,6 +727,12 @@ pub(crate) fn begin_pending_decision(
     let pending = runtime.pending.get_mut(request_id).ok_or_else(|| {
         DeviceIdentityError::new("connect-pending-not-found", "待批准可信连接不存在或已过期")
     })?;
+    if pending.admission != admission || !admission.is_current() {
+        return Err(DeviceIdentityError::new(
+            "connect-runtime-stopped",
+            "共享服务已停止，可信连接审批已取消",
+        ));
+    }
     if pending.deciding && !deciding_stuck(pending) {
         return Err(DeviceIdentityError::new(
             "connect-pending-busy",
@@ -744,7 +758,7 @@ pub(crate) fn restore_pending(mut pending: PendingConnect) {
     }
     let mut runtime = runtime();
     cleanup(&mut runtime, now);
-    if runtime.generation != pending.generation {
+    if runtime.generation != pending.generation || !pending.admission.is_current() {
         return;
     }
     pending.deciding = false;
@@ -763,10 +777,7 @@ pub(crate) fn complete_pending(
     let now = Instant::now();
     let mut runtime = runtime();
     cleanup(&mut runtime, now);
-    if runtime.generation != pending.generation {
-        // 代际已切换(服务停止/重启): 确保残留条目一并清除, 不留在队列里
-        // 变成"正在审批中"占位(遍2 中低-6)
-        runtime.pending.remove(&pending.request_id);
+    if runtime.generation != pending.generation || !pending.admission.is_current() {
         return Err(DeviceIdentityError::new(
             "connect-runtime-stopped",
             "共享服务已停止，可信连接审批已取消",
@@ -787,9 +798,7 @@ pub(crate) fn deny_pending(pending: PendingConnect) -> Result<(), DeviceIdentity
     let now = Instant::now();
     let mut runtime = runtime();
     cleanup(&mut runtime, now);
-    if runtime.generation != pending.generation {
-        // 同 complete_pending: 代际切换时确保残留条目被清除(遍2 中低-6)
-        runtime.pending.remove(&pending.request_id);
+    if runtime.generation != pending.generation || !pending.admission.is_current() {
         return Err(DeviceIdentityError::new(
             "connect-runtime-stopped",
             "共享服务已停止，可信连接审批已取消",
@@ -1159,6 +1168,21 @@ mod tests {
 
     static STORE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+    fn enqueue_current_for_test(
+        verified: &VerifiedConnectRequest,
+        generation: u64,
+    ) -> Result<serde_json::Value, DeviceIdentityError> {
+        enqueue_pending(
+            verified,
+            generation,
+            crate::server::ShareAdmission::for_test(),
+        )
+    }
+
+    fn begin_current_for_test(request_id: &str) -> Result<PendingConnect, DeviceIdentityError> {
+        begin_pending_decision(request_id, crate::server::ShareAdmission::for_test())
+    }
+
     fn clear_runtime() {
         end_for_service_stop();
     }
@@ -1402,7 +1426,7 @@ mod tests {
         let (path, store) = store_with_peer(&peer, TrustLevel::View);
         let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
         let verified = verify_request(&host, request.clone(), &store).expect("verify");
-        enqueue_pending(&verified, runtime_generation()).expect("pending");
+        enqueue_current_for_test(&verified, runtime_generation()).expect("pending");
         let status_request =
             create_status_request(&peer, host.device_id(), &request.request_id).expect("status");
         let status = verify_status_request(&host, status_request.clone(), &store).expect("verify");
@@ -1410,7 +1434,7 @@ mod tests {
             status_json(&status).expect("pending status")["state"],
             "pending"
         );
-        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        let pending = begin_current_for_test(&request.request_id).expect("begin");
         assert_eq!(
             status_json(&status).expect("deciding status")["state"],
             "pending"
@@ -1431,10 +1455,10 @@ mod tests {
         let (path, store) = store_with_peer(&peer, TrustLevel::View);
         let first = create_request(&peer, host.device_id(), ConnectLevel::View).expect("first");
         let first = verify_request(&host, first, &store).expect("verify first");
-        enqueue_pending(&first, runtime_generation()).expect("first pending");
+        enqueue_current_for_test(&first, runtime_generation()).expect("first pending");
         let second = create_request(&peer, host.device_id(), ConnectLevel::View).expect("second");
         let second = verify_request(&host, second, &store).expect("verify second");
-        enqueue_pending(&second, runtime_generation()).expect("replacement pending");
+        enqueue_current_for_test(&second, runtime_generation()).expect("replacement pending");
         let pending = pending_json();
         let pending = pending["pending"].as_array().expect("pending list");
         assert_eq!(pending.len(), 1);
@@ -1450,10 +1474,10 @@ mod tests {
         let (path, store) = store_with_peer(&peer, TrustLevel::View);
         let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
         let verified = verify_request(&host, request.clone(), &store).expect("verify");
-        enqueue_pending(&verified, runtime_generation()).expect("pending");
-        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        enqueue_current_for_test(&verified, runtime_generation()).expect("pending");
+        let pending = begin_current_for_test(&request.request_id).expect("begin");
         restore_pending(pending);
-        let pending = begin_pending_decision(&request.request_id).expect("retry begin");
+        let pending = begin_current_for_test(&request.request_id).expect("retry begin");
         deny_pending(pending).expect("deny");
         let _ = std::fs::remove_file(path);
     }
@@ -1466,8 +1490,8 @@ mod tests {
         let (path, store) = store_with_peer(&peer, TrustLevel::View);
         let request = create_request(&peer, host.device_id(), ConnectLevel::View).expect("request");
         let verified = verify_request(&host, request.clone(), &store).expect("verify");
-        enqueue_pending(&verified, runtime_generation()).expect("pending");
-        let pending = begin_pending_decision(&request.request_id).expect("begin");
+        enqueue_current_for_test(&verified, runtime_generation()).expect("pending");
+        let pending = begin_current_for_test(&request.request_id).expect("begin");
         deny_pending(pending).expect("deny");
         let status_request =
             create_status_request(&peer, host.device_id(), &request.request_id).expect("status");
@@ -1504,7 +1528,7 @@ mod tests {
         let generation = runtime_generation();
         end_for_service_stop();
         assert_eq!(
-            enqueue_pending(&verified, generation)
+            enqueue_current_for_test(&verified, generation)
                 .expect_err("late enqueue")
                 .code,
             "connect-runtime-stopped"
@@ -1520,8 +1544,8 @@ mod tests {
         let request =
             create_request(&peer, host.device_id(), ConnectLevel::View).expect("second request");
         let verified = verify_request(&host, request, &store).expect("second verify");
-        enqueue_pending(&verified, runtime_generation()).expect("pending");
-        let pending = begin_pending_decision(&verified.request_id).expect("begin");
+        enqueue_current_for_test(&verified, runtime_generation()).expect("pending");
+        let pending = begin_current_for_test(&verified.request_id).expect("begin");
         end_for_service_stop();
         assert_eq!(
             complete_pending(
@@ -1544,4 +1568,3 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 }
-

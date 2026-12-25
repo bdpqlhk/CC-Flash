@@ -75,7 +75,8 @@ const ENGINE_TARGET: &str = "linux-aarch64";
 const ENGINE_TARGET: &str = "unknown";
 
 /// 引擎包 spec: file 名带版本(编译期与主包版本同步), 升版本 = 换文件名 = 自动重下。
-fn engine_spec() -> ComponentSpec {
+/// 引擎包组件描述(下载安装与诊断状态同源)。
+pub(crate) fn engine_spec() -> ComponentSpec {
     ComponentSpec {
         platform: ENGINE_PLATFORM,
         file: engine_file_name(),
@@ -192,16 +193,30 @@ pub(crate) fn engine_executable(data_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// 确保引擎在位并返回可执行路径(spawn 入口用): 全局 data_dir + ensure + 解析。
+/// 确保引擎在位并返回可执行路径(spawn 入口用): 全局 data_dir + 校验 + 解析。
+/// 手动按需下载模型(2026-12-24): 缺包直接拦下并指引, 不再自动下载。
 pub(crate) fn ensure_engine_resolved() -> Result<PathBuf, String> {
     let data_dir = resolved_data_dir()?;
-    ensure_engine(data_dir)?;
+    require_engine(data_dir)?;
     engine_executable(data_dir).ok_or_else(|| "引擎包安装状态异常, 请重试".to_string())
 }
 
-/// 确保引擎能力包在位: 缺失时下载 + sha256 校验 + 解压 + chmod + 写安装标记。
-/// 下载约 2-3MiB, 同步阻塞 —— 调用方必须在 blocking 线程里跑(先例: phone_mirror 组件下载)。
-pub(crate) fn ensure_engine(data_dir: &Path) -> Result<(), String> {
+/// 引擎能力包校验: 已安装则放行; 缺失/pending 直接报错并指引功能触发下载。
+pub(crate) fn require_engine(data_dir: &Path) -> Result<(), String> {
+    if engine_available(data_dir) && engine_executable(data_dir).is_some() {
+        return Ok(());
+    }
+    if engine_spec().sha256.starts_with("pending") {
+        return Err(format!(
+            "共享能力包尚未支持当前平台({ENGINE_TARGET}): 请等待后续版本发布"
+        ));
+    }
+    Err("未安装「共享能力包」组件：点击功能入口（查看画面/共享桌面），按提示下载后即可使用".into())
+}
+
+/// 从组件仓库安装引擎能力包(仅组件下载命令调用): 下载 + sha256 校验 + 解压 +
+/// chmod + 写安装标记。下载约 2-3MiB, 同步阻塞 —— 调用方必须在 blocking 线程里跑。
+pub(crate) fn install_engine(data_dir: &Path) -> Result<(), String> {
     // 安装互斥(深检 P2-10): 桌面共享(share/worker.rs, 不持 manager operation 锁)与
     // 手机投屏(manager 持锁)可能并发首次触发下载 —— 临时文件按进程 PID 命名, 同进程
     // 并发写同一文件互踩必致 sha256 校验失败。同进程内以静态锁串行化整段安装。
@@ -253,8 +268,12 @@ pub(crate) fn ensure_engine(data_dir: &Path) -> Result<(), String> {
             .map_err(|error| format!("发布引擎二进制失败: {error}"))?;
         let _ = std::fs::remove_file(&pack_path); // 原包用后即弃(省磁盘)
 
-        std::fs::write(installed_marker_path(data_dir), env!("CARGO_PKG_VERSION"))
-            .map_err(|error| format!("写入安装标记失败: {error}"))?;
+        if std::fs::write(installed_marker_path(data_dir), env!("CARGO_PKG_VERSION")).is_err() {
+            // 标记写失败(磁盘满/权限)会让"二进制在而标记不在"的半安装态卡死 require:
+            // 回滚二进制回到干净未安装态, 下次重装自愈(2026-12-25 深检 P3-6)
+            let _ = std::fs::remove_file(&binary);
+            return Err("写入引擎安装标记失败，已回滚；请检查磁盘空间后重试".into());
+        }
         Ok(())
     }
 }

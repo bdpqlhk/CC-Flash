@@ -36,11 +36,11 @@ node --test src/*.test.js scripts/*.test.mjs  # 前端+脚本单测（当前 133
 npx tauri build                  # 当前平台安装包（macOS: .app/.dmg；Windows: NSIS）
 ```
 
-**能力包懒加载发行（2026-12-22 起，取代方案A双形态）**：主包默认精简——桌面共享引擎（采集/编码/WebRTC/输入注入）物理拆入独立 crate `engine/`（`ccflash-engine` 二进制），鸿蒙 hosscrcpy（≈4.3 MB）与 AirPlay 接收器（≈1.7 MB）组件不再嵌入；用户首次使用对应功能时自动从内置组件仓库（Gitee 源 `component_store::DEFAULT_COMPONENT_REPO`，可被环境变量 `CCFLASH_COMPONENT_REPO_URL` 或设置覆盖）下载，sha256 校验 + 原子落盘，一次下载离线可用。macOS 精简 DMG 实测约 3.1 MB。
+**能力包懒加载发行（2026-12-22 起，取代方案A双形态）**：主包默认精简——桌面共享引擎（采集/编码/WebRTC/输入注入）物理拆入独立 crate `engine/`（`ccflash-engine` 二进制），鸿蒙 hosscrcpy（≈4.3 MB）与 AirPlay 接收器（≈1.7 MB）组件不再嵌入；用户点击对应功能入口时弹确认框列出所需组件，确认后从内置组件仓库（Gitee 源 `component_store::DEFAULT_COMPONENT_REPO`，可被环境变量 `CCFLASH_COMPONENT_REPO_URL` 或设置覆盖）下载，sha256 校验 + 原子落盘，一次下载离线可用（2026-12-24 起改为功能触发按需下载，不再首用自动拉取）。macOS 精简 DMG 实测约 3.1 MB。
 
 | 形态 | 命令 | 行为 |
 |---|---|---|
-| 精简（default，发版形态） | `npx tauri build` | 全功能可用：重能力首用自动下载（组件仓库）；鸿蒙/iPhone 无线投屏首用自动下载组件 |
+| 精简（default，发版形态） | `npx tauri build` | 全功能可用：引擎/ADB/HDC/鸿蒙/iPhone 无线组件按功能触发下载（2026-12-24 起：点功能入口弹确认框只装该功能缺的组件；缺组件的功能不可用；adb/hdc 严格只用下载组件，不探测本机环境） |
 | 离线全量（可选） | `npx tauri build --features dist-full` | 额外嵌入鸿蒙/AirPlay 组件（合计 +5.75 MiB），适合无网/私有分发；AirPlay 接收仅 Apple Silicon |
 | 开发调试 | `--features mirror-harmony` / `--features mirror-airplay` | 只嵌单个组件调试；引擎调试用 `CCFLASH_ENGINE_PATH=<本地 ccflash-engine>` 跳过下载 |
 
@@ -69,7 +69,7 @@ bash scripts/verify-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg/CC-Fla
 ```
 
 建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物。
-文字识别（百度通用文字识别）同样配置在统一文件 `baidu_ocr` 段（`{"api_key","secret_key"}`），或环境变量 `BAIDU_OCR_API_KEY`/`BAIDU_OCR_SECRET_KEY`；未配置时扫码仅识别二维码。
+文字识别（百度通用文字识别）同样配置在统一文件 `baidu_ocr` 段（`{"api_key","secret_key"}`），或环境变量 `BAIDU_OCR_API_KEY`/`BAIDU_OCR_SECRET_KEY`。拍照或选图后先在本地识别二维码；未命中时，这张图片只有在用户确认后才会通过本机服务上传做文字识别。
 
 #### 云端 Key 代理（可选回退）
 
@@ -90,7 +90,11 @@ bash scripts/build-all.sh android
 # 或按 Tauri 官方流程 npx tauri android build
 ```
 
+验证 Android 停服：在应用内停止本机服务后，强制停止应用并重新打开；确认后台保活通知和本机监听都没有恢复。再从应用内启动本机服务，确认重新打开应用时两者会恢复。
+
 Windows/Linux：在对应系统上 `npx tauri build`；Windows 安装包使用 WebView2 引导器。CI 的完整矩阵见 [.github/workflows/release.yml](../.github/workflows/release.yml)。
+
+验证桌面退出：有上传在收尾时，从托盘退出或使用系统退出，确认界面仍然响应，上传收尾和数据保存完成后才退出。等待超过 15 秒时应显示提示；重复点击退出不应启动另一轮清理。
 
 ## 4. 签名与密钥（只在 CI/本机环境变量，绝不入库）
 

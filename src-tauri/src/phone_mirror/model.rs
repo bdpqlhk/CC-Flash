@@ -247,7 +247,6 @@ impl AdaptiveGate {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn supported(&self) -> bool {
         self.supported
     }
@@ -278,11 +277,25 @@ impl AdaptiveGate {
         self.good_samples = 0;
     }
 
+    /// 默认网络诱因的入口(单测/闸门语义锁定用); 控制器走 observe_with_cause。
+    #[cfg(test)]
     pub(crate) fn observe(
         &mut self,
         bad: bool,
         good: bool,
         now: Instant,
+    ) -> Option<AdaptiveProfile> {
+        self.observe_with_cause(bad, good, now, AdaptiveCause::Network)
+    }
+
+    /// `cause` 只影响降档原因文案: 网络类信号与"设备编码帧率不足"分开提示,
+    /// 避免用户网络正常时看到"网络波动"的误报。
+    pub(crate) fn observe_with_cause(
+        &mut self,
+        bad: bool,
+        good: bool,
+        now: Instant,
+        cause: AdaptiveCause,
     ) -> Option<AdaptiveProfile> {
         if !self.supported {
             return None;
@@ -304,7 +317,7 @@ impl AdaptiveGate {
                     self.transitions = self.transitions.saturating_add(1);
                     self.cooldown_until = Some(now + ADAPTIVE_COOLDOWN);
                     let profile = self.profile();
-                    self.reason = Some(degrade_reason(profile));
+                    self.reason = Some(degrade_reason(profile, cause));
                     return Some(profile);
                 }
             }
@@ -346,12 +359,24 @@ impl AdaptiveGate {
     }
 }
 
-fn degrade_reason(profile: AdaptiveProfile) -> &'static str {
-    match profile.step() {
-        "frame-rate" => "网络波动，已自动降低帧率",
-        "bitrate" => "网络波动，已自动降低码率",
-        "resolution" => "网络波动，已自动降低分辨率",
-        _ => "网络波动，已自动降低画质",
+/// 降档诱因: 决定给用户看的原因文案。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdaptiveCause {
+    /// 队列/发送/解码/RTT/丢包等传输侧信号。
+    Network,
+    /// 采集侧帧率低于目标档位(手机编码器跟不上), 与网络无关。
+    Capture,
+}
+
+fn degrade_reason(profile: AdaptiveProfile, cause: AdaptiveCause) -> &'static str {
+    match cause {
+        AdaptiveCause::Capture => "手机输出帧率低于目标，已按实际帧率降低档位",
+        AdaptiveCause::Network => match profile.step() {
+            "frame-rate" => "网络波动，已自动降低帧率",
+            "bitrate" => "网络波动，已自动降低码率",
+            "resolution" => "网络波动，已自动降低分辨率",
+            _ => "网络波动，已自动降低画质",
+        },
     }
 }
 
@@ -395,6 +420,17 @@ pub(crate) struct DecodeTelemetry {
     pub(crate) frames_decoded: u64,
     pub(crate) frames_dropped: u64,
     pub(crate) bytes_received: u64,
+    // ---- 网络层(前端 getStats 同次上报; 浏览器不支持的字段恒 0, 控制器据此跳过判定) ----
+    /// inbound-rtp packetsReceived(累计)
+    pub(crate) packets_received: u64,
+    /// inbound-rtp packetsLost(累计, 负值已在前端截断为 0)
+    pub(crate) packets_lost: u64,
+    /// Chromium freezeCount(累计; Safari 无此字段)
+    pub(crate) freezes: u64,
+    /// Chromium totalFreezesDuration 换算毫秒(累计)
+    pub(crate) freeze_ms: u64,
+    /// ICE candidate-pair currentRoundTripTime(毫秒, 瞬时值; 0 = 不可用)
+    pub(crate) rtt_ms: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -403,6 +439,11 @@ pub(crate) struct DecodeSnapshot {
     pub(crate) decoded: u64,
     pub(crate) dropped: u64,
     pub(crate) bytes: u64,
+    pub(crate) packets_received: u64,
+    pub(crate) packets_lost: u64,
+    pub(crate) freezes: u64,
+    pub(crate) freeze_ms: u64,
+    pub(crate) rtt_ms: u32,
     pub(crate) reports: u64,
 }
 
@@ -423,6 +464,11 @@ impl DecodeFeedback {
         snapshot.decoded = telemetry.frames_decoded;
         snapshot.dropped = telemetry.frames_dropped;
         snapshot.bytes = telemetry.bytes_received;
+        snapshot.packets_received = telemetry.packets_received;
+        snapshot.packets_lost = telemetry.packets_lost;
+        snapshot.freezes = telemetry.freezes;
+        snapshot.freeze_ms = telemetry.freeze_ms;
+        snapshot.rtt_ms = telemetry.rtt_ms;
         snapshot.reports = snapshot.reports.saturating_add(1);
     }
 
@@ -432,6 +478,19 @@ impl DecodeFeedback {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// 链路质量(供 UI 展示"延迟/丢包/卡顿", 解释自适应为何降档)。
+/// 由自适应控制器按最近一次浏览器上报刷新; 0 = 浏览器未提供或尚无数据。
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkStatus {
+    /// ICE 往返时延(毫秒)
+    pub(crate) rtt_ms: u32,
+    /// 最近上报周期丢包率(千分比)
+    pub(crate) loss_permille: u16,
+    /// 累计卡顿(冻结)次数, 仅 Chromium 系上报
+    pub(crate) freezes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -495,6 +554,7 @@ pub(crate) struct SessionSnapshot {
     pub(crate) bitrate_bps: u64,
     pub(crate) frame_interval_ms: u32,
     pub(crate) dropped_frames: u64,
+    pub(crate) link: LinkStatus,
     pub(crate) adaptive: AdaptiveStatus,
 }
 
@@ -517,6 +577,8 @@ pub(crate) struct RuntimeStatus {
     pub(crate) frame_interval_ms: u32,
     /// 发送队列累计丢帧
     pub(crate) dropped_frames: u64,
+    /// 链路质量(RTT/丢包/卡顿), 自适应控制器刷新
+    pub(crate) link: LinkStatus,
     pub(crate) adaptive: AdaptiveStatus,
     pub(crate) started_at: Instant,
     pub(crate) fps_window_at: Instant,
@@ -541,6 +603,7 @@ impl RuntimeStatus {
             bitrate_bps: 0,
             frame_interval_ms: 0,
             dropped_frames: 0,
+            link: LinkStatus::default(),
             adaptive: AdaptiveStatus::new(supported, base),
             started_at: now,
             fps_window_at: now,
@@ -549,8 +612,12 @@ impl RuntimeStatus {
         }
     }
 
+    /// 采集线程每交付一帧调用: 帧间隔 EWMA、累计帧数、首帧耗时与 1s 窗口 FPS。
     pub(crate) fn mark_frame(&mut self) {
-        let now = Instant::now();
+        self.mark_frame_at(Instant::now());
+    }
+
+    fn mark_frame_at(&mut self, now: Instant) {
         if let Some(last) = self.last_frame_at {
             let delta_ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
             if delta_ms.is_finite() && delta_ms > 0.0 {
@@ -567,17 +634,40 @@ impl RuntimeStatus {
         self.decoded_frames = self.decoded_frames.saturating_add(1);
         self.fps_window_frames = self.fps_window_frames.saturating_add(1);
         if self.first_frame_ms.is_none() {
-            self.first_frame_ms =
-                Some(self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            self.first_frame_ms = Some(
+                now.saturating_duration_since(self.started_at)
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64,
+            );
             self.state = "streaming".into();
         }
-        if self.fps_window_at.elapsed().as_secs_f64() >= 1.0 {
-            self.fps = (self.fps_window_frames as f64 / self.fps_window_at.elapsed().as_secs_f64())
-                .round()
-                .min(u32::MAX as f64) as u32;
-            self.fps_window_frames = 0;
-            self.fps_window_at = Instant::now();
+        self.refresh_fps(now);
+    }
+
+    /// 结算 1s 窗口的实时 FPS(窗口未满 1s 则不动)。采集线程逐帧调用; 自适应
+    /// 控制器每 tick 兜底调用——scrcpy 画面静止时不出帧, 没有兜底就会一直
+    /// 显示最后一次结算的数字, 用户看到的"实时 FPS"实际是几分钟前的。
+    pub(crate) fn refresh_fps(&mut self, now: Instant) {
+        let elapsed = now
+            .saturating_duration_since(self.fps_window_at)
+            .as_secs_f64();
+        if elapsed < 1.0 {
+            return;
         }
+        self.fps = (self.fps_window_frames as f64 / elapsed)
+            .round()
+            .min(u32::MAX as f64) as u32;
+        self.fps_window_frames = 0;
+        self.fps_window_at = now;
+    }
+
+    /// 采集重启切档后调用: 清掉帧间隔/帧率窗口的跨代基准。否则重启空窗(≈1s)
+    /// 会被当成一个帧间隔样本, 抬高自适应的排队等待阈值并在 UI 上显示假帧间隔。
+    /// 首帧耗时、累计帧数与当前 FPS 不受影响(切换期间由"切换中"徽章解释)。
+    pub(crate) fn reset_stream_timing(&mut self) {
+        self.last_frame_at = None;
+        self.fps_window_frames = 0;
+        self.fps_window_at = Instant::now();
     }
 }
 
@@ -866,6 +956,68 @@ mod tests {
     }
 
     #[test]
+    fn runtime_status_fps_decays_to_zero_when_no_frames_flow() {
+        let mut status = RuntimeStatus::new(true, Quality::Balanced);
+        let start = status.fps_window_at;
+        // 第一个窗口内 31 帧(1.023s, 刚跨过 1s 结算点) → 逐帧路径结算出 30 FPS
+        for frame in 1..=31u32 {
+            status.mark_frame_at(start + Duration::from_millis(33) * frame);
+        }
+        assert_eq!(status.fps, 30);
+        // 窗口刚好 30 帧(990ms)时未满 1s, 不结算——验证结算点确实是 1s
+        let mut early = RuntimeStatus::new(true, Quality::Balanced);
+        let early_start = early.fps_window_at;
+        for frame in 1..=30u32 {
+            early.mark_frame_at(early_start + Duration::from_millis(33) * frame);
+        }
+        assert_eq!(early.fps, 0);
+        assert_eq!(early.fps_window_frames, 30, "未结算的帧留在窗口里");
+
+        // 画面静止: 控制器 500ms 一次兜底结算, 窗口未满 1s 不动
+        let settled = status.fps_window_at;
+        status.refresh_fps(settled + Duration::from_millis(500));
+        assert_eq!(status.fps, 30);
+        // 满 1s 仍无帧 → 0(前端 v-if 随之隐藏 FPS 段, 不再显示陈旧数字)
+        status.refresh_fps(settled + Duration::from_millis(1100));
+        assert_eq!(status.fps, 0);
+        status.refresh_fps(settled + Duration::from_millis(1600));
+        assert_eq!(status.fps, 0);
+
+        // 恢复出帧后由逐帧路径重新结算
+        let resumed = status.fps_window_at;
+        for frame in 1..=31u32 {
+            status.mark_frame_at(resumed + Duration::from_millis(33) * frame);
+        }
+        assert_eq!(status.fps, 30);
+    }
+
+    #[test]
+    fn runtime_status_reset_stream_timing_drops_restart_gap() {
+        let mut status = RuntimeStatus::new(true, Quality::Sharp);
+        let start = status.fps_window_at;
+        status.mark_frame_at(start + Duration::from_millis(100));
+        status.mark_frame_at(start + Duration::from_millis(133));
+        assert_eq!(status.frame_interval_ms, 33);
+
+        // 切档重启: 重启后的首帧不采样帧间隔, EWMA 保持重启前的真实值
+        status.reset_stream_timing();
+        assert_eq!(
+            status.fps_window_frames, 0,
+            "帧率窗口从零开始, 不继承重启前的帧"
+        );
+        let restarted = status.fps_window_at;
+        status.mark_frame_at(restarted + Duration::from_millis(33));
+        assert_eq!(status.frame_interval_ms, 33);
+        status.mark_frame_at(restarted + Duration::from_millis(66));
+        assert_eq!(status.frame_interval_ms, 33);
+
+        // 首帧耗时、累计帧数与 streaming 状态跨重启保留
+        assert_eq!(status.first_frame_ms, Some(100));
+        assert_eq!(status.decoded_frames, 4);
+        assert_eq!(status.state, "streaming");
+    }
+
+    #[test]
     fn capture_control_round_trips_target_and_keyframe_flag() {
         let control = CaptureControl::new(Quality::Balanced);
         assert_eq!(control.target_level(), 3);
@@ -888,6 +1040,7 @@ mod tests {
             frames_decoded: 118,
             frames_dropped: 2,
             bytes_received: 900_000,
+            ..Default::default()
         });
         let snapshot = feedback.snapshot();
         assert_eq!(snapshot.received, 120);
@@ -895,5 +1048,65 @@ mod tests {
         assert_eq!(snapshot.dropped, 2);
         assert_eq!(snapshot.bytes, 900_000);
         assert_eq!(snapshot.reports, 1);
+        // 网络字段缺省为 0 = 不可用, 不会被当成丢包/高延迟
+        assert_eq!(
+            (snapshot.packets_received, snapshot.packets_lost, snapshot.rtt_ms),
+            (0, 0, 0)
+        );
+
+        feedback.update(DecodeTelemetry {
+            packets_received: 1_000,
+            packets_lost: 40,
+            freezes: 2,
+            freeze_ms: 7_500,
+            rtt_ms: 85,
+            ..Default::default()
+        });
+        let snapshot = feedback.snapshot();
+        assert_eq!(snapshot.reports, 2);
+        assert_eq!(
+            (snapshot.packets_received, snapshot.packets_lost),
+            (1_000, 40)
+        );
+        assert_eq!((snapshot.freezes, snapshot.freeze_ms), (2, 7_500));
+        assert_eq!(snapshot.rtt_ms, 85);
+        // 第二次上报未带帧计数 → 覆盖为 0(同一次上报的快照, 不跨上报拼接)
+        assert_eq!(snapshot.received, 0);
+    }
+
+    #[test]
+    fn degrade_reason_distinguishes_network_from_capture() {
+        let frame_rate_step = ADAPTIVE_PROFILES[1];
+        assert_eq!(frame_rate_step.step(), "frame-rate");
+        assert_eq!(
+            degrade_reason(frame_rate_step, AdaptiveCause::Network),
+            "网络波动，已自动降低帧率"
+        );
+        assert_eq!(degrade_reason(frame_rate_step, AdaptiveCause::Capture),
+            "手机输出帧率低于目标，已按实际帧率降低档位");
+        assert_eq!(
+            degrade_reason(ADAPTIVE_PROFILES[2], AdaptiveCause::Network),
+            "网络波动，已自动降低码率"
+        );
+        assert_eq!(
+            degrade_reason(ADAPTIVE_PROFILES[3], AdaptiveCause::Network),
+            "网络波动，已自动降低分辨率"
+        );
+
+        // 采集侧诱因走同一套滞回/阶梯, 只是原因文案不同
+        let mut gate = AdaptiveGate::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        let mut stepped = None;
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            stepped = gate.observe_with_cause(true, false, now, AdaptiveCause::Capture);
+        }
+        let stepped = stepped.expect("capture-side cause still steps down");
+        assert_eq!(stepped.level, 1);
+        assert_eq!(
+            gate.reason(),
+            Some("手机输出帧率低于目标，已按实际帧率降低档位")
+        );
+        assert!(gate.supported());
     }
 }

@@ -4,6 +4,61 @@
 
 use super::*;
 
+#[derive(Clone)]
+pub(crate) struct ShareRun(pub(crate) String);
+
+pub(crate) const SHARE_RUN_HEADER: &str = "x-cc-share-run";
+
+impl ShareRun {
+    pub(crate) fn matches(&self, value: &str) -> bool {
+        value == self.0
+    }
+
+    pub(crate) fn accepts_optional(&self, headers: &HeaderMap, download_query: Option<&str>) -> bool {
+        headers
+            .get_all(SHARE_RUN_HEADER)
+            .iter()
+            .all(|v| v.to_str().is_ok_and(|v| self.matches(v)))
+            && download_query
+                .into_iter()
+                .flat_map(|q| q.split('&'))
+                .filter_map(|pair| {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    (key == "shareRun").then_some(value)
+                })
+                .all(|v| self.matches(v))
+    }
+}
+
+fn active_upload_ids() -> &'static Mutex<HashSet<String>> {
+    static IDS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    IDS.get_or_init(Default::default)
+}
+
+struct UploadIdLease(String);
+
+impl Drop for UploadIdLease {
+    fn drop(&mut self) {
+        active_upload_ids()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+struct DownloadBodyLease {
+    _alive: DownloadAlive,
+    range: Option<std::sync::Arc<RangeReservation>>,
+}
+
+impl Drop for DownloadBodyLease {
+    fn drop(&mut self) {
+        if let Some(range) = &self.range {
+            range.settle();
+        }
+    }
+}
+
 // ---------------------------------------------------------------- //
 // API 实现
 // ---------------------------------------------------------------- //
@@ -104,6 +159,7 @@ pub(crate) fn collect_files(
 
 pub(crate) async fn files(
     State(share): State<PathBuf>,
+    Extension(run): Extension<ShareRun>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
 ) -> Response {
     let peer = normalize_peer(addr.ip());
@@ -208,13 +264,14 @@ pub(crate) async fn files(
     };
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "files": out, "truncated": truncated })),
+        Json(serde_json::json!({ "files": out, "truncated": truncated, "shareRun": run.0 })),
     )
         .into_response()
 }
 
 pub(crate) async fn download(
     State(share): State<PathBuf>,
+    reservation: Option<Extension<std::sync::Arc<RangeReservation>>>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -389,6 +446,12 @@ pub(crate) async fn download(
     } else {
         false
     };
+    let reservation = reservation.map(|Extension(range)| range);
+    if reservation.as_ref().is_some_and(|range| {
+        !is_partial || start == 0 || range.wanted != end_excl - start || range.etag != etag
+    }) {
+        return err(StatusCode::UNAUTHORIZED, "分享链接的续传范围已失效");
+    }
     let mut tokio_file = tokio::fs::File::from_std(std_file);
     if is_partial {
         if let Err(e) = tokio_file.seek(std::io::SeekFrom::Start(start)).await {
@@ -420,9 +483,12 @@ pub(crate) async fn download(
     let base = futures_util::stream::unfold(
         (
             reader,
-            DownloadAlive {
-                alive: alive.clone(),
-                notify: alive_notify.clone(),
+            DownloadBodyLease {
+                _alive: DownloadAlive {
+                    alive: alive.clone(),
+                    notify: alive_notify.clone(),
+                },
+                range: reservation.clone(),
             },
             false,
             vec![0u8; 64 * 1024],
@@ -440,20 +506,28 @@ pub(crate) async fn download(
                     {
                         Ok(Ok(0)) => None,
                         Ok(Ok(n)) => {
+                            if guard.range.as_ref().is_some_and(|r| !r.charge(n as u64)) {
+                                return None;
+                            }
                             progress.fetch_add(n as u64, Ordering::Relaxed);
                             Some((
                                 Ok(axum::body::Bytes::copy_from_slice(&buf[..n])),
                                 (r, guard, false, buf),
                             ))
                         }
-                        Ok(Err(e)) => Some((Err(e), (r, guard, true, buf))),
-                        Err(_) => Some((
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "download idle timeout",
-                            )),
-                            (r, guard, true, buf),
-                        )),
+                        result => {
+                            if let Some(range) = &guard.range {
+                                range.settle();
+                            }
+                            let e = match result {
+                                Ok(Err(e)) => e,
+                                _ => std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "download idle timeout",
+                                ),
+                            };
+                            Some((Err(e), (r, guard, true, buf)))
+                        }
                     }
                 }
             }
@@ -495,6 +569,9 @@ pub(crate) async fn download(
                 } else if last_at.elapsed() >= std::time::Duration::from_secs(45)
                     || started.elapsed() >= std::time::Duration::from_secs(24 * 3600)
                 {
+                    if let Some(range) = &reservation {
+                        range.settle();
+                    }
                     abort_tx.abort();
                     break;
                 }
@@ -595,13 +672,34 @@ pub(crate) async fn download(
 
 /// 上传 —— 单请求整文件直传(1.1.2 回滚后的形态), 无断点/账本; 同名自动改名 (1)(2)… 绝不覆盖
 /// (1.1.5/1.1.6 改名策略恢复, 见函数内 dedup_rel_name)。
-/// 仅消费 X-Filename / X-File-Size(其余头一律忽略, 遗留客户端多发无害);
+/// X-Upload-Id 可选；已保留回执的标识不能再次发布。
 /// 相对路径支持"选择文件夹"入口(独立保留的 UI 功能), 路径防线沿用 safe_rel_path + canonical 预检。
 pub(crate) async fn upload(
+    state: State<PathBuf>,
+    Extension(run): Extension<ShareRun>,
+    peer: axum::extract::ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    upload_inner(
+        state,
+        run,
+        peer,
+        headers,
+        body,
+        #[cfg(test)]
+        || {},
+    )
+    .await
+}
+
+async fn upload_inner(
     State(share): State<PathBuf>,
+    run: ShareRun,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Body,
+    #[cfg(test)] after_commit: impl FnOnce() + Send + 'static,
 ) -> Response {
     use tokio::io::AsyncWriteExt;
     let peer = normalize_peer(addr.ip());
@@ -716,6 +814,32 @@ pub(crate) async fn upload(
             )
         }
     };
+    let upload_id = if let Some(id) = upload_id {
+        if !active_upload_ids()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone())
+        {
+            return err(
+                StatusCode::CONFLICT,
+                "该上传标识仍在处理中，请查询 /api/upload_status",
+            );
+        }
+        let lease = UploadIdLease(id);
+        if upload_results()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&lease.0)
+        {
+            return err(
+                StatusCode::CONFLICT,
+                "此上传标识已有回执，请查询 /api/upload_status；无法核实时在接收端检查文件，请勿自动重传",
+            );
+        }
+        Some(lease)
+    } else {
+        None
+    };
     if size > 0 {
         if let Some(free) = available_space_async(share.clone()).await {
             // 额外保留 256MB 安全余量: 不让一次上传把系统盘写到几近枯竭
@@ -802,6 +926,15 @@ pub(crate) async fn upload(
         return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，请稍后重试");
     }
     let temp = import_temp_name(path.parent().expect("validated relative filename"));
+    let receipt_root = if upload_id.is_some() {
+        let share = share.clone();
+        tokio::task::spawn_blocking(move || UploadObject::share_root(&share))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let (mut stage, mut file) =
         match tokio::task::spawn_blocking(move || UploadStage::create(temp)).await {
             Ok(Ok((stage, file))) => (stage, tokio::fs::File::from_std(file)),
@@ -813,7 +946,7 @@ pub(crate) async fn upload(
                 return err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("创建临时文件失败: {e}"),
-                )
+                );
             }
             Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "创建临时文件失败"),
         };
@@ -941,6 +1074,10 @@ pub(crate) async fn upload(
             rate_bytes = written;
         }
     }
+    let generation = stop_generation();
+    if stopping().load(Ordering::SeqCst) {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，上传已中止");
+    }
     // 刷盘失败不能回 200: 原实现吞掉错误, 断电/坏盘时调用方会以为文件已安全落盘
     if let Err(e) = file.flush().await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}"));
@@ -954,7 +1091,6 @@ pub(crate) async fn upload(
         }
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("落盘失败: {e}"));
     }
-    drop(file); // Close the staging handle before Windows publication.
     if written != size {
         push_log_warn(format!(
             "上传中止 {name}: 声明 {size} 字节, 实际收到 {written} 字节 ← {peer}"
@@ -971,12 +1107,42 @@ pub(crate) async fn upload(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| share.clone());
+    // Match the delete path's canonical parent, but don't wait for its lock on
+    // a blocking thread; a dropped request must not leave a queued publisher.
+    let canon_dir = match tokio::task::spawn_blocking(move || {
+        std::fs::canonicalize(&dir_key).unwrap_or(dir_key)
+    })
+    .await
+    {
+        Ok(dir) => dir,
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "转正失败"),
+    };
+    let dir_guard = file_dir_lock(&canon_dir).lock().await;
+    if generation != stop_generation() || stopping().load(Ordering::SeqCst) {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "上传发布已中止");
+    }
+    // A running blocking job survives dropping its JoinHandle. Invalidate it on both
+    // request drop and Stop, including when a subsequent Start has cleared `stopping`.
+    struct CancelPublication(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for CancelPublication {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let publication_guard = CancelPublication(Default::default());
+    let cancelled = publication_guard.0.clone();
+    let file = file.into_std().await;
+    let accepted_run = run.0.clone();
     let final_name = match tokio::task::spawn_blocking(move || {
-        // 键与删除路径同口径(canonical 后的父目录): 共享目录内手动建的符号链接
-        // 会让非 canonical 键命中不同分片, 发布与删除互斥失效(2026-12-07 审查 P3)。
-        // canonicalize 失败(新子目录首发)回落原键: 新目录不可能已有符号链接, 两者等价。
-        let canon_dir = std::fs::canonicalize(&dir_key).unwrap_or_else(|_| dir_key.clone());
-        let _op = file_dir_lock(&canon_dir).blocking_lock();
+        let _dir_guard = dir_guard;
+        let check = || {
+            if cancelled.load(Ordering::SeqCst) || generation != stop_generation() {
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         let candidate = dedup_rel_name(&share, &dest_name);
         let dest = share.join(&candidate);
         let base = dest
@@ -999,12 +1165,71 @@ pub(crate) async fn upload(
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }
+        // Keep the staging handle through identity capture, but close it before publishing.
+        #[cfg(any(unix, windows))]
+        let publication = receipt_root.and_then(|root| {
+            let meta = file.metadata().ok()?;
+            #[cfg(unix)]
+            let object = UploadObject::from_metadata(&meta)?;
+            #[cfg(windows)]
+            let object = UploadObject::from_handle(&file, &meta)?;
+            Some(UploadPublication {
+                root,
+                file: object,
+                modified: meta.modified().ok()?,
+            })
+        });
+        #[cfg(not(any(unix, windows)))]
+        let publication = {
+            let _ = receipt_root;
+            None
+        };
+        drop(file);
+        check()?;
         stage.publish(&dest)?;
+        if let Some(uid) = upload_id {
+            // Windows can finalize the write timestamp when the writer closes. Only
+            // read it from the published path if that path still names the writer's object.
+            #[cfg(windows)]
+            let publication = publication.and_then(|mut evidence| {
+                let (meta, object) = UploadObject::read_path(&dest)?;
+                if !meta.is_file() || meta.len() != written || object != evidence.file {
+                    return None;
+                }
+                evidence.modified = meta.modified().ok()?;
+                Some(evidence)
+            });
+            // The blocking job may outlive the request. Record before releasing the ID.
+            record_upload_result(&uid.0, &candidate, written, publication, Some(accepted_run));
+        }
+        let elapsed_ms = started.elapsed().as_millis();
+        #[cfg(test)]
+        after_commit();
+        // Once published, finish notifying even if the request was dropped or
+        // Stop raced with publication. Keep the directory lock through timeline
+        // bookkeeping so a concurrent delete cannot leave behind a stale card.
+        record_file_event(&scope, candidate.clone(), written, uploader, sender_id);
+        let _ = event_bus().send(r#"{"type":"files:changed","action":"uploaded"}"#.into());
+        if log_admit(peer) {
+            push_log_ok(format!(
+                "上传完成 {candidate} ({}，{}ms{}) ← {peer}",
+                humans(written),
+                elapsed_ms,
+                if candidate != dest_name {
+                    format!("，改名自 {dest_name}")
+                } else {
+                    String::new()
+                }
+            ));
+        }
         Ok::<_, std::io::Error>(candidate)
     })
     .await
     {
         Ok(Ok(n)) => n,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "上传发布已中止")
+        }
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             return err(StatusCode::CONFLICT, "同名文件或上传标记已存在")
         }
@@ -1014,40 +1239,119 @@ pub(crate) async fn upload(
         Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("转正失败: {e}")),
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "转正失败"),
     };
-    if log_admit(peer) {
-        push_log_ok(format!(
-            "上传完成 {final_name} ({}，{}ms{}) ← {peer}",
-            humans(written),
-            started.elapsed().as_millis(),
-            if final_name != name {
-                format!("，改名自 {name}")
-            } else {
-                String::new()
-            }
-        ));
-    }
-    // 文件即消息: 持久化一条投递事件(独立上限, 不占文本聊天额度), 刷新/重启后
-    // 时间线仍能看到发送过的文件; 内部会广播 chat:new 让所有端刷新。
-    record_file_event(&scope, final_name.clone(), written, uploader, sender_id);
-    if let Some(uid) = upload_id.as_deref() {
-        record_upload_result(uid, &final_name, written);
-    }
-    // 广播列表变更(审查回归: 整文件直传回滚重写 handler 时丢失) —— WS 在线时前端
-    // 已停掉 5s 列表轮询, 无此广播则手机上传完成后桌面列表永不自动刷新
-    let _ = event_bus().send(
-        serde_json::json!({
-            "type": "files:changed", "action": "uploaded",
-        })
-        .to_string(),
-    );
     // final: 改名后的实际落盘名(相对路径), 前端据此提示"已存为 xxx"
     Json(serde_json::json!({
         "ok": true,
         "name": name,
         "final": final_name,
-        "size": written
+        "size": written,
+        "shareRun": run.0
     }))
     .into_response()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn committed_upload_notifies_after_request_is_dropped() {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 8];
+    getrandom::getrandom(&mut nonce).unwrap();
+    let id = format!("cancel-commit-{:016x}", u64::from_ne_bytes(nonce));
+    let share = Fixture(PathBuf::from(format!(".{id}")));
+    std::fs::create_dir(&share.0).unwrap();
+    let scope = file_scope(&share.0).await;
+    let canonical = std::fs::canonicalize(&share.0).unwrap();
+    let peer = axum::extract::ConnectInfo("192.0.2.19:12345".parse().unwrap());
+    let mut headers = HeaderMap::new();
+    headers.insert("X-Filename", "report.txt".parse().unwrap());
+    headers.insert("X-File-Size", "4".parse().unwrap());
+    headers.insert("X-Upload-Id", id.parse().unwrap());
+    headers.insert("X-Nickname", "sender".parse().unwrap());
+
+    let cards = || {
+        file_events()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.scope == scope)
+            .map(|entry| entry.event.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut events = event_bus().subscribe();
+    let run = ShareRun("fixture-run".into());
+    let short = upload(
+        State(share.0.clone()),
+        Extension(run.clone()),
+        peer,
+        headers.clone(),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+    assert!(!share.0.join("report.txt").exists());
+    assert!(!upload_results().lock().unwrap().contains_key(&id));
+    assert!(cards().is_empty());
+
+    let (committed, wait_commit) = tokio::sync::oneshot::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    let request = tokio::spawn(upload_inner(
+        State(share.0.clone()),
+        run,
+        peer,
+        headers,
+        Body::from("data"),
+        move || {
+            committed.send(()).unwrap();
+            let _ = wait_resume.recv_timeout(std::time::Duration::from_secs(5));
+        },
+    ));
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, wait_commit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(share.0.join("report.txt")).unwrap(), b"data");
+    assert_eq!(upload_results().lock().unwrap()[&id].name, "report.txt");
+    assert!(cards().is_empty());
+    request.abort();
+    assert!(matches!(request.await, Err(e) if e.is_cancelled()));
+    resume.send(()).unwrap();
+
+    // The blocking publisher still owns the directory lock; acquiring it
+    // proves post-commit work finished without the request future resuming.
+    let _finished = tokio::time::timeout(limit, file_dir_lock(&canonical).lock())
+        .await
+        .unwrap();
+    let cards = cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        (&*cards[0].name, &*cards[0].uploader, cards[0].size),
+        ("report.txt", "sender", 4)
+    );
+    assert_eq!(events.try_recv().unwrap(), r#"{"type":"chat:new"}"#);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        r#"{"type":"files:changed","action":"uploaded"}"#
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    upload_results().lock().unwrap().remove(&id);
+    file_events()
+        .lock()
+        .unwrap()
+        .retain(|entry| entry.scope != scope);
+    uploaders()
+        .lock()
+        .unwrap()
+        .remove(&format!("{scope}report.txt"));
 }
 
 /// 断点查询: 返回该文件已有断点字节数(0 = 无断点/不属于本次上传会话, 从头传)。
@@ -1229,8 +1533,11 @@ pub(crate) async fn upload_progress(
 
 /// 上传幂等查询: 客户端超时/响应丢失后, 重试前先确认该 uploadId 是否已完成。
 pub(crate) async fn upload_status(
+    State(share): State<PathBuf>,
+    Extension(run): Extension<ShareRun>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let Ok(_permit) = upload_meta_permits().try_acquire() else {
         return err(StatusCode::TOO_MANY_REQUESTS, "查询过于频繁，请稍后再试");
@@ -1246,46 +1553,39 @@ pub(crate) async fn upload_status(
     if id.is_empty() {
         return err(StatusCode::BAD_REQUEST, "缺少上传标识");
     }
+    let active = active_upload_ids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(id);
     let hit = upload_results()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(id)
         .cloned();
-    match hit {
-        Some(r) => {
-            // 账本命中 ≠ 文件仍在: 记录后文件被任一端删除/同名重传时, 客户端会误判
-            // "已上传/对方已收到"。stat 校验存在且大小一致, 不符则移除账本按未完成返回
-            // (第二轮深检 P3)
-            // stat 走 spawn_blocking: 共享目录可能是 NFS/SMB/休眠盘, async handler
-            // 内同步 IO 会卡住 tokio worker(第二轮深检 P3)
-            let (check_name, check_size) = (r.name.clone(), r.size);
-            let on_disk = tokio::task::spawn_blocking(move || {
-                safe_join_existing(&share_dir(), &check_name)
-                    .map(|p| {
-                        p.is_file()
-                            && std::fs::metadata(&p)
-                                .map(|m| m.len() == check_size)
-                                .unwrap_or(false)
-                    })
-                    .unwrap_or(false)
-            })
+    // Older clients interpret done:false as a definite miss. Omit done when
+    // publication is indeterminate so they cannot discard a pending outcome.
+    let unconfirmed = || serde_json::json!({ "ok": true, "unconfirmed": true });
+    let outcome = match hit {
+        Some(r) => tokio::task::spawn_blocking(move || r.still_published(&share).then_some(r))
             .await
-            .unwrap_or(false);
-            if on_disk {
-                Json(serde_json::json!({
-                    "ok": true, "done": true, "name": r.name, "size": r.size
-                }))
-                .into_response()
-            } else {
-                upload_results()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(id);
-                Json(serde_json::json!({ "ok": true, "done": false })).into_response()
-            }
+            .ok()
+            .flatten()
+            .map_or_else(
+                unconfirmed,
+                |r| {
+                    serde_json::json!({
+                        "ok": true, "done": true, "publicationVerified": true,
+                        "name": r.name, "size": r.size, "shareRun": r.share_run
+                    })
+                },
+            ),
+        None if active => unconfirmed(),
+        None if headers.contains_key(SHARE_RUN_HEADER) => {
+            serde_json::json!({ "ok": true, "done": false, "shareRun": run.0 })
         }
-        None => Json(serde_json::json!({ "ok": true, "done": false })).into_response(),
-    }
+        None => serde_json::json!({ "ok": true, "done": false }),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(outcome)).into_response()
 }
 
 /// 用户取消上传时立即清理断点, 已写入数据不再等 7 天 TTL 白占磁盘。
@@ -1371,9 +1671,28 @@ pub(crate) fn humans(n: u64) -> String {
 
 pub(crate) async fn delete_file(
     State(share): State<PathBuf>,
+    Extension(run): Extension<ShareRun>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
     AxPath(raw): AxPath<String>,
+    headers: HeaderMap,
 ) -> Response {
+    let condition = headers.get(SHARE_RUN_HEADER).and_then(|v| v.to_str().ok());
+    if !condition.is_some_and(|v| run.matches(v)) {
+        let message = if condition.is_none_or(|value| value.is_empty()) {
+            "此客户端未提供共享会话：请刷新网页或升级客户端；API 请先读取 GET /api/files，再用 X-CC-Share-Run 调用 /api/delete-bound"
+        } else {
+            "共享会话已切换，请刷新文件列表后重新确认删除"
+        };
+        return err(StatusCode::PRECONDITION_FAILED, message);
+    }
+    let not_found = || {
+        (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "error": "文件不存在", "shareRun": run.0 })),
+        )
+            .into_response()
+    };
     let peer = normalize_peer(addr.ip());
     let Some(name) = safe_rel_path(raw.trim_start_matches('/'), false) else {
         return err(StatusCode::BAD_REQUEST, "非法的文件名");
@@ -1388,7 +1707,7 @@ pub(crate) async fn delete_file(
             .ok()
             .flatten()
     }) else {
-        return err(StatusCode::NOT_FOUND, "文件不存在");
+        return not_found();
     };
     // Serialize the check and deletion with staging and publication.
     // 分片: 与"同目录"的发布互斥, 不同目录的删除不再全局排队。
@@ -1501,7 +1820,7 @@ pub(crate) async fn delete_file(
                 }
             }
             broadcast_event("files:changed");
-            let resp = Json(serde_json::json!({ "ok": true })).into_response();
+            let resp = Json(serde_json::json!({ "ok": true, "shareRun": run.0 })).into_response();
             // 删除后自底向上剪空目录(锁外, 与上传 create_dir_all 竞争窗口最小)(B2-7)
             if let Some(parent) = victim.parent().map(|p| p.to_path_buf()) {
                 drop(op_guard);
@@ -1514,7 +1833,7 @@ pub(crate) async fn delete_file(
             if e.kind() == std::io::ErrorKind::NotFound {
                 // resolve(锁前)与删除之间文件被并发删除: 按资源不存在回报 404,
                 // 500 会让前端把竞态误判成服务端故障(遍2 P3-7)
-                err(StatusCode::NOT_FOUND, "文件不存在")
+                not_found()
             } else {
                 if log_admit(peer) {
                     push_log_err(format!("删除失败 {name}: {e} ← {}", peer));

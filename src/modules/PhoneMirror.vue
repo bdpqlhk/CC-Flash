@@ -1,7 +1,16 @@
+<script>
+import { reactive } from "vue";
+
+// App.vue shares this state through the lazy mirror import, even after the view unmounts.
+export const captureDraft = reactive({ pending: null, active: false, saving: false, message: "" });
+</script>
+
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useComponents } from "../app/useComponents.js";
+import { translateEngineMessage } from "../app/engineMessages.js";
 
 const props = defineProps({
   previewMirror: { type: Boolean, default: false },
@@ -14,6 +23,56 @@ const previewMode = computed(() => props.previewMirror || !isTauri);
 const loading = ref(true);
 const busy = ref("");
 const error = ref("");
+// 组件区(手动按需下载): 引擎/ADB/HDC/鸿蒙/iPhone 无线五组, 缺组件的功能被后端
+// 拦下并指引到这里; 下载按钮一次点击安装, 之后离线可用。
+const {
+  downloading: componentDownloading,
+  download: downloadComponent,
+  featureRequirements,
+  downloadGroups,
+} = useComponents({ invoke });
+// 功能触发组件确认框(2026-12-24 用户选定): 功能入口被缺组件拦下时弹框,
+// 只列该功能缺的组; 勾选下载完成后自动续做原操作。查询失败不拦功能,
+// 由后端既有的拦截报错兜底。
+const componentGate = ref(null); // { missing, totalBytes, checked, pending }
+const componentGateBusy = ref(false);
+async function ensureFeatureComponents(feature, action) {
+  if (!isTauri) { await action(); return; }
+  let requirements = null;
+  try { requirements = await featureRequirements(feature); } catch (_) { await action(); return; }
+  const missing = (requirements?.missing || []).filter(group => group.supported !== false);
+  if (!missing.length) { await action(); return; }
+  componentGate.value = {
+    missing,
+    totalBytes: requirements.totalBytes || 0,
+    checked: Object.fromEntries(missing.map(group => [group.id, true])),
+    pending: action,
+  };
+}
+const gateDownloadSize = computed(() => {
+  const gate = componentGate.value;
+  if (!gate) return 0;
+  return gate.missing
+    .filter(group => group.supported !== false && gate.checked[group.id])
+    .reduce((sum, group) => sum + (group.totalBytes || 0), 0);
+});
+async function confirmComponentGate() {
+  const gate = componentGate.value;
+  if (!gate || componentGateBusy.value) return;
+  const ids = gate.missing
+    .filter(group => gate.checked[group.id])
+    .map(group => group.id);
+  componentGateBusy.value = true;
+  try {
+    await downloadGroups(ids);
+    componentGate.value = null;
+    await gate.pending();
+  } catch (reason) {
+    toast(`组件下载失败：${reason?.message || reason}。可重试或取消后稍后再试。`, "error");
+  } finally {
+    componentGateBusy.value = false;
+  }
+}
 const startElapsed = ref(0);
 const inventory = ref({
   available: false,
@@ -100,7 +159,8 @@ const airplayPin = ref("");
 const diagnosticsOpen = ref(false);
 const diagnostics = ref(null);
 const mirrorPage = ref(null);
-const openDialogs = [pairingOpen, guideOpen, airplayOpen, harmonyOpen, diagnosticsOpen];
+const componentGateOpen = computed(() => !!componentGate.value);
+const openDialogs = [componentGateOpen, pairingOpen, guideOpen, airplayOpen, harmonyOpen, diagnosticsOpen];
 const hasOpenDialog = computed(() => openDialogs.some((dialog) => dialog.value));
 const video = ref(null);
 const stage = ref(null);
@@ -193,7 +253,6 @@ const phoneTextValue = ref("");
 const phoneTextInput = ref(null);
 const phoneTextAnchor = ref(null);
 const recording = ref(false);
-const recordingStarting = ref(false);
 const recordingStopping = ref(false);
 const recordingSeconds = ref(0);
 const recordingSize = ref(0);
@@ -220,7 +279,6 @@ let recordingStartedAt = 0;
 let recordingTimer = null;
 let recordingLimitTimer = null;
 let recordingFinalizeTimer = null;
-let recordingFinalized = false;
 let inputQueue = [];
 let inputInFlight = false;
 // "繁忙"错误的重试簿记: 按事件对象计数(WeakMap, 事件出队/换会话后自动回收),
@@ -342,6 +400,21 @@ const ADAPTIVE_STEP_LABELS = {
   bitrate: "码率调整",
   resolution: "分辨率调整",
 };
+// 链路质量(浏览器 getStats 同次上报): 解释自适应为何降档; 浏览器不提供的字段不展示。
+// tooltip 给全量(含 0 丢包), 页脚只挑有信息量的(延迟, 以及非零的丢包/卡顿)。
+const linkStatus = computed(() => runtimeStatus.value?.link || session.value?.link || null);
+function linkParts(link, verbose) {
+  const parts = [];
+  const rtt = Number(link?.rttMs) || 0;
+  const loss = Number(link?.lossPermille) || 0;
+  const freezes = Number(link?.freezes) || 0;
+  if (rtt > 0) parts.push(`延迟 ${Math.round(rtt)} ms`);
+  if (verbose || loss > 0) parts.push(`丢包 ${(loss / 10).toFixed(1)}%`);
+  if (freezes > 0) parts.push(`卡顿 ${freezes} 次`);
+  return parts;
+}
+const linkTitle = computed(() => (linkStatus.value ? linkParts(linkStatus.value, true).join(" · ") : ""));
+const linkInline = computed(() => (linkStatus.value ? linkParts(linkStatus.value, false).join(" · ") : ""));
 const adaptiveTitle = computed(() => {
   const adaptive = adaptiveStatus.value;
   if (!adaptive) return "";
@@ -354,12 +427,17 @@ const adaptiveTitle = computed(() => {
     `当前档位：${adaptive.label || "—"}（第 ${level + 1} 档${stepLabel ? ` · ${stepLabel}` : ""}）`,
     `目标帧率：${adaptive.targetFps || 0} FPS`,
     `目标码率：${bitrate || "—"}`,
+    linkTitle.value ? `链路：${linkTitle.value}` : null,
     `原因：${reason}`,
     `关键帧请求：${adaptive.keyframeRequests ?? 0} 次`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 });
+const diagPlatformHint = ref("");
+// 诊断上下文平台: 有活动设备随设备; 无设备时取打开诊断的入口提示(iPhone 卡传 airplay),
+// 都没有则为空 —— 不再默认显示安卓信息(2026-12-24 用户指正)
+const diagPlatform = computed(() => activeDevice.value?.platform || diagPlatformHint.value || providerDiagnostics.value?.platform || "");
 const providerDiagnostics = computed(() => {
-  const platform = activeDevice.value?.platform;
+  const platform = diagPlatform.value;
   return (diagnostics.value?.providers || []).find((provider) => provider.platform === platform)
     || {};
 });
@@ -448,6 +526,30 @@ function deviceCardMetaLabel(device) {
   const status = deviceStatusSuffix(device);
   return status ? `${meta} · ${status}` : meta;
 }
+
+// 诊断上下文平台相关的组件组(与功能触发映射同口径): iPhone 行不出现 ADB/HDC/鸿蒙
+// 与后端功能映射同口径: USB iPhone 采集依赖内嵌资源(iPhone-capture), 不依赖 AirPlay 无线组件
+const diagComponentIds = computed(() => ({
+  android: ["engine", "adb"],
+  ios: ["engine"],
+  airplay: ["engine", "airplay"],
+  harmony: ["engine", "hdc", "harmony"],
+}[diagPlatform.value] || ["engine"]));
+function componentState(id) {
+  const group = (diagnostics.value?.components || []).find(item => item.id === id);
+  if (!group) return "未知";
+  if (group.supported === false) return "当前平台不可用";
+  if (!group.installed) return "未安装（使用功能时按提示下载）";
+  const date = typeof group.installedAt === "string" ? ` · ${group.installedAt.replace(" (UTC)", "")} 下载` : "";
+  return `已安装${date}`;
+}
+const engineDiagText = computed(() => {
+  const engine = diagnostics.value?.engine;
+  if (!engine) return "未知";
+  if (!engine.installed) return "未安装（使用功能时按提示下载）";
+  const date = typeof engine.installedAt === "string" ? ` · ${engine.installedAt.replace(" (UTC)", "")} 下载` : "";
+  return `已安装（v${engine.version}${date}）`;
+});
 
 function providerStatus(platform) {
   return (inventory.value.providers || []).find((provider) => provider.platform === platform);
@@ -671,6 +773,15 @@ function beginStartTimer() {
 async function startMirror(deviceOverride = null) {
   const device = deviceOverride || selectedDevice.value;
   if (disposed || !device || device.status !== "ready" || busy.value) return;
+  // 功能触发组件门控: 缺组件先弹确认框(只列该功能缺的), 装完自动续做
+  const feature = device.platform === "android" ? "mirror-android"
+    : device.platform === "harmony" ? "mirror-harmony" : "mirror-airplay";
+  await ensureFeatureComponents(feature, () => doStartMirror(device));
+}
+
+async function doStartMirror(deviceOverride = null) {
+  const device = deviceOverride || selectedDevice.value;
+  if (disposed || !device || device.status !== "ready" || busy.value) return;
   selectDevice(device);
   if (activeEntry) return;
   const entry = { device, preview: previewMode.value, pendingControlEvents: new Map() };
@@ -805,6 +916,7 @@ async function startPreviewSession(entry) {
     bitrateBps: 6_400_000,
     frameIntervalMs: 36,
     droppedFrames: 0,
+    link: { rttMs: 0, lossPermille: 0, freezes: 0 },
     adaptive: {
       supported: false,
       state: "unsupported",
@@ -887,6 +999,7 @@ async function stopMirror(showMessage = true) {
 
 async function changeQuality(value) {
   if (value === quality.value || busy.value) return;
+  const previous = quality.value;
   quality.value = value;
   saveQuality(value);
   if (!session.value) return;
@@ -896,7 +1009,14 @@ async function changeQuality(value) {
   }
   const device = activeDevice.value;
   const stopped = await stopMirror(false);
-  if (stopped && !disposed && device) await startMirror(device);
+  if (stopped && !disposed && device) {
+    await startMirror(device);
+  } else if (!stopped) {
+    // 停止失败(会话未终结): 回退选择器到实际仍在生效的旧画质,
+    // 否则 UI 与推流错位且再点新档被 "value === quality" 短路(P3-5)
+    quality.value = previous;
+    saveQuality(previous);
+  }
 }
 
 // 壳内(WKWebView)不支持 blob 链接的 download 属性——会以 UUID 裸名落盘且无扩展名;
@@ -905,25 +1025,36 @@ async function saveBlobOnShell(blob, defaultPath, filterName, extensions) {
   const { save } = await import("@tauri-apps/plugin-dialog");
   const path = await save({ title: "保存投屏捕获", defaultPath, filters: [{ name: filterName, extensions }] });
   if (!path) return { ok: false, canceled: true };
-  const bytes = new Uint8Array(await blob.arrayBuffer());
   const CHUNK = 1_572_864;
   const STEP = 0x8000;
-  let first = true;
-  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
-    const slice = bytes.subarray(offset, Math.min(offset + CHUNK, bytes.length));
-    let binary = "";
-    for (let i = 0; i < slice.length; i += STEP) {
-      binary += String.fromCharCode(...slice.subarray(i, Math.min(i + STEP, slice.length)));
-    }
-    const d = await invoke("save_binary_file_cmd", {
+  let exportId = null;
+  const step = async (mode, chunkBase64 = "", expectedBytes = null) => {
+    const result = await invoke("save_binary_file_cmd", {
       path,
-      chunkBase64: btoa(binary),
-      mode: first ? "begin" : "append",
+      chunkBase64,
+      mode,
+      exportId,
+      expectedBytes,
     });
-    if (!d || !d.ok) return { ok: false, error: (d && d.error) || "保存失败" };
-    first = false;
+    if (!result?.ok) throw new Error(result?.error || "保存失败");
+    return result;
+  };
+  try {
+    ({ exportId } = await step("begin", "", blob.size));
+    for (let offset = 0; offset < blob.size; offset += CHUNK) {
+      const slice = new Uint8Array(await blob.slice(offset, offset + CHUNK).arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < slice.length; i += STEP) {
+        binary += String.fromCharCode(...slice.subarray(i, i + STEP));
+      }
+      await step("append", btoa(binary));
+    }
+    await step("commit");
+    exportId = null;
+    return { ok: true, path };
+  } finally {
+    if (exportId != null) await step("abort").catch(() => {});
   }
-  return { ok: true, path };
 }
 
 function inShell() {
@@ -946,10 +1077,8 @@ function screenshot() {
     const name = `CC-Flash-${captureStamp()}.png`;
     if (inShell()) {
       void saveBlobOnShell(blob, name, "PNG 图片", ["png"]).then((r) => {
-        if (r.canceled) return;
         if (r.ok) toast("截图已保存");
-        else toast(r.error || "截图保存失败", "error");
-      }).catch(() => toast("截图保存失败", "error"));
+      }).catch((reason) => toast(`截图保存失败：${reason?.message || reason}`, "error"));
       return;
     }
     const url = URL.createObjectURL(blob);
@@ -1115,11 +1244,12 @@ async function requestMirrorPointerLock() {
     if (result && typeof result.then === "function") await result;
   } catch (e) { /* 不支持/被拒: 退回普通跟随模式 */ }
 }
-document.addEventListener("pointerlockchange", () => {
+const handlePointerLockChange = () => {
   const locked = document.pointerLockElement && document.pointerLockElement === video.value;
   pointerLocked.value = !!locked;
   if (!locked) lastPointerPoint = null; // 解锁后重置增量原点
-});
+};
+document.addEventListener("pointerlockchange", handlePointerLockChange);
 
 function pointerDown(event) {
   if (!controlSupported.value || event.button === 1) return;
@@ -1426,11 +1556,36 @@ function stopTelemetryTimer() {
   telemetryTimer = null;
 }
 
+// 选中的 candidate-pair 的 RTT(getStats 以秒为单位 → 毫秒); 没有可用配对返回 0 = 不可用
+function pickPairRttMs(pairs, transport) {
+  let pair = null;
+  const selected = transport?.selectedCandidatePairId;
+  if (selected) pair = pairs.get(selected) || null;
+  if (!pair) {
+    for (const candidate of pairs.values()) {
+      if (candidate?.state !== "succeeded") continue;
+      if (!pair || (candidate.nominated === true && pair.nominated !== true)) pair = candidate;
+    }
+  }
+  const rtt = Number(pair?.currentRoundTripTime);
+  return Number.isFinite(rtt) && rtt > 0 ? Math.round(rtt * 1000) : 0;
+}
+
 async function collectPeerTelemetry(connection) {
   if (!connection || typeof connection.getStats !== "function") return null;
   const stats = await connection.getStats();
   let report = null;
+  let transport = null;
+  const pairs = new Map();
   stats.forEach((entry) => {
+    if (entry?.type === "candidate-pair") {
+      pairs.set(entry.id, entry);
+      return;
+    }
+    if (entry?.type === "transport") {
+      transport = entry;
+      return;
+    }
     if (entry?.type !== "inbound-rtp") return;
     if (entry.kind !== "video" && entry.mediaType !== "video") return;
     report = entry;
@@ -1442,6 +1597,13 @@ async function collectPeerTelemetry(connection) {
     framesDecoded: num(report.framesDecoded),
     framesDropped: num(report.framesDropped),
     bytesReceived: num(report.bytesReceived),
+    // 网络层: 丢包(规范允许回落, 截 0)/冻结次数与时长(仅 Chromium)/ICE RTT;
+    // 浏览器不提供的字段为 0, 后端按"不可用"跳过对应判定。
+    packetsReceived: num(report.packetsReceived),
+    packetsLost: Math.max(0, Math.round(num(report.packetsLost))),
+    freezes: num(report.freezeCount),
+    freezeMs: Math.round(num(report.totalFreezesDuration) * 1000),
+    rttMs: pickPairRttMs(pairs, transport),
   };
 }
 
@@ -1462,6 +1624,11 @@ async function reportTelemetryTick() {
       framesDecoded: report.framesDecoded,
       framesDropped: report.framesDropped,
       bytesReceived: report.bytesReceived,
+      packetsReceived: report.packetsReceived,
+      packetsLost: report.packetsLost,
+      freezes: report.freezes,
+      freezeMs: report.freezeMs,
+      rttMs: report.rttMs,
     });
   } catch (e) {
     // 遥测仅用于自适应反馈，失败静默且不影响投屏。
@@ -1482,18 +1649,42 @@ function clearRecordingTimers() {
 function resetRecordingState() {
   clearRecordingTimers();
   recording.value = false;
-  recordingStarting.value = false;
   recordingStopping.value = false;
   recordingSeconds.value = 0;
   recordingSize.value = 0;
   recordingStartedAt = 0;
   mediaRecorder = null;
+  captureDraft.active = false;
+}
+
+async function savePendingRecording() {
+  const pending = captureDraft.pending;
+  if (!pending || captureDraft.saving) return;
+  captureDraft.saving = true;
+  captureDraft.message = "";
+  try {
+    const result = await saveBlobOnShell(pending.blob, pending.name, "录屏视频", [pending.extension]);
+    if (result.canceled) {
+      captureDraft.message = "已取消保存，可重试或丢弃。";
+    } else {
+      captureDraft.pending = null;
+      toast(`录屏已保存（${formatBytes(pending.blob.size)}）`);
+    }
+  } catch (reason) {
+    captureDraft.message = `保存失败：${reason?.message || reason}。可重试或丢弃。`;
+  } finally {
+    captureDraft.saving = false;
+  }
+}
+
+function discardPendingRecording() {
+  if (captureDraft.saving) return;
+  captureDraft.pending = null;
+  captureDraft.message = "";
 }
 
 function finalizeRecording() {
-  if (recordingFinalized) return;
-  recordingFinalized = true;
-  clearRecordingTimers();
+  if (!mediaRecorder) return;
   const type = recordingMime.value || recordingChunks[0]?.type || "video/webm";
   const blob = new Blob(recordingChunks, { type });
   recordingChunks = [];
@@ -1505,13 +1696,9 @@ function finalizeRecording() {
   }
   const extension = type.includes("mp4") ? "mp4" : "webm";
   const name = `CC-Flash-Phone-${captureStamp()}.${extension}`;
-  const saveToast = (message, tone) => toast(message, tone);
   if (inShell()) {
-    void saveBlobOnShell(blob, name, "录屏视频", [extension]).then((r) => {
-      if (r.canceled) return;
-      if (r.ok) saveToast(`录屏已保存（${formatBytes(blob.size)}）`);
-      else saveToast(r.error || "录屏保存失败", "error");
-    }).catch(() => saveToast("录屏保存失败", "error"));
+    captureDraft.pending = { blob, name, extension };
+    if (!disposed) void savePendingRecording();
     return;
   }
   const url = URL.createObjectURL(blob);
@@ -1523,11 +1710,11 @@ function finalizeRecording() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
-  saveToast(recordingError.value || `录屏已保存（${formatBytes(blob.size)}）`, recordingError.value ? "info" : "success");
+  toast(recordingError.value || `录屏已保存（${formatBytes(blob.size)}）`, recordingError.value ? "info" : "success");
 }
 
 async function startRecording() {
-  if (recording.value || recordingStarting.value || !recordingSupported.value) {
+  if (captureDraft.pending || captureDraft.active || !recordingSupported.value) {
     if (!recordingSupported.value) {
       toast("当前系统或视频流不支持录屏", "error");
     }
@@ -1538,19 +1725,19 @@ async function startRecording() {
     toast("视频画面尚未就绪，暂时不能录屏", "error");
     return;
   }
-  recordingStarting.value = true;
+  captureDraft.active = true;
   recordingError.value = "";
-  recordingFinalized = false;
   recordingChunks = [];
   recordingSize.value = 0;
   try {
     const preferred = chooseRecordingMime();
-    mediaRecorder = preferred
+    const recorder = preferred
       ? new MediaRecorder(stream, { mimeType: preferred })
       : new MediaRecorder(stream);
-    recordingMime.value = mediaRecorder.mimeType || preferred || "video/webm";
-    mediaRecorder.ondataavailable = (event) => {
-      if (!event.data?.size) return;
+    mediaRecorder = recorder;
+    recordingMime.value = recorder.mimeType || preferred || "video/webm";
+    recorder.ondataavailable = (event) => {
+      if (mediaRecorder !== recorder || !event.data?.size) return;
       recordingChunks.push(event.data);
       recordingSize.value += event.data.size;
       if (recordingSize.value > RECORDING_MAX_BYTES) {
@@ -1558,15 +1745,18 @@ async function startRecording() {
         void stopRecording();
       }
     };
-    mediaRecorder.onerror = (event) => {
+    recorder.onerror = () => {
+      if (mediaRecorder !== recorder) return;
       // event.error.message 是浏览器英文原文, 直接透出像软件坏了: 统一映射为
       // 可读文案; 已录制内容仍由 onstop→finalizeRecording 保存
-      recordingError.value = "录屏组件异常，已自动停止并保存已录制内容";
+      recordingError.value = "录屏组件异常，已停止录屏";
       toast(recordingError.value, "error");
       void stopRecording();
     };
-    mediaRecorder.onstop = finalizeRecording;
-    mediaRecorder.start(1000);
+    recorder.onstop = () => {
+      if (mediaRecorder === recorder) finalizeRecording();
+    };
+    recorder.start(1000);
     recording.value = true;
     recordingStartedAt = Date.now();
     recordingSeconds.value = 0;
@@ -1581,8 +1771,6 @@ async function startRecording() {
     resetRecordingState();
     recordingError.value = reason?.message || String(reason);
     toast(`无法开始录屏：${recordingError.value}`, "error");
-  } finally {
-    recordingStarting.value = false;
   }
 }
 
@@ -1647,6 +1835,10 @@ function openAirplay(mode = "start") {
 }
 
 async function startAirplayReceiver() {
+  await ensureFeatureComponents("mirror-airplay", () => doStartAirplayReceiver());
+}
+
+async function doStartAirplayReceiver() {
   if (disposed || busy.value || airplayStarting.value || !providerAvailable("airplay")) return;
   if (session.value && sessionDevice.value?.transport === "airplay") {
     airplayOpen.value = false;
@@ -1689,10 +1881,14 @@ async function startAirplayReceiver() {
 
 function openAirplayDiagnostics() {
   airplayOpen.value = false;
-  void loadDiagnostics();
+  void loadDiagnostics("airplay");
 }
 
-function openPairing(service = null) {
+async function openPairing(service = null) {
+  await ensureFeatureComponents("android-pair", () => doOpenPairing(service));
+}
+
+function doOpenPairing(service = null) {
   if (service) {
     androidPairMode.value = "code";
     selectPairing(service);
@@ -1904,6 +2100,13 @@ async function disconnectHarmony(address) {
   }
 }
 
+// 鸿蒙连接入口(2026-12-24): 缺 HDC 组件时先弹下载确认框, 装完自动打开连接对话框
+async function openHarmonyConnect() {
+  await ensureFeatureComponents("harmony-connect", () => {
+    harmonyOpen.value = true; harmonyAddress.value = ""; harmonyMessage.value = ""; harmonyFailed.value = false;
+  });
+}
+
 async function submitHarmonyConnect() {
   if (busy.value) return;
   const address = harmonyAddress.value.trim();
@@ -1942,7 +2145,9 @@ async function submitHarmonyConnect() {
   }
 }
 
-async function loadDiagnostics() {
+async function loadDiagnostics(platformHint = "") {
+  if (typeof platformHint !== "string") platformHint = "";
+  diagPlatformHint.value = platformHint;
   diagnosticsOpen.value = true;
   diagnostics.value = null;
   if (previewMode.value) {
@@ -2018,7 +2223,7 @@ function statusFromEvent(payload) {
     if (payload.state === "starting" || payload.state === "capturing") airplayReceiving.value = false;
   }
   if (payload.state === "failed") {
-    failEntry(activeEntry, payload.error || "手机投屏采集已失败");
+    failEntry(activeEntry, translateEngineMessage(payload.error) || "手机投屏采集已失败");
   }
 }
 
@@ -2062,6 +2267,11 @@ function handleKeydown(event) {
     return;
   }
   if (event.key !== "Escape") return;
+  if (componentGate.value) {
+    if (!componentGateBusy.value) componentGate.value = null;
+    event.preventDefault();
+    return;
+  }
   if (phoneTextOpen.value) closePhoneText();
   else if (airplayOpen.value) airplayOpen.value = false;
   else if (guideOpen.value) guideOpen.value = false;
@@ -2137,6 +2347,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", handleKeydown);
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
   document.removeEventListener("fullscreenchange", handleFullscreenChange);
+  document.removeEventListener("pointerlockchange", handlePointerLockChange);
   unlistenFsResize?.();
   unlistenStatus?.();
   stopAndroidQr();
@@ -2162,7 +2373,21 @@ onUnmounted(() => {
       </div>
       <div v-else-if="!loading && !toolAvailable" class="pm-banner warning">
         <span><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.7"/><path d="M8 4.6v4.2M8 11.4h.01"/></svg>{{ toolError }}</span>
-        <button type="button" @click="loadDiagnostics">查看诊断</button>
+        <button type="button" @click="loadDiagnostics()">查看诊断</button>
+      </div>
+
+
+      <div v-if="captureDraft.pending" class="pm-banner warning pm-pending-recording">
+        <span role="status">
+          {{ captureDraft.saving ? "正在保存录屏…" : `录屏待保存（${formatBytes(captureDraft.pending.blob.size)}）` }}
+          {{ captureDraft.message }} 刷新或退出会丢失未保存的录屏。
+        </span>
+        <div>
+          <button type="button" :disabled="captureDraft.saving" @click="savePendingRecording">
+            {{ captureDraft.message ? "重试保存" : "保存录屏" }}
+          </button>
+          <button type="button" :disabled="captureDraft.saving" @click="discardPendingRecording">丢弃录屏</button>
+        </div>
       </div>
 
       <template v-if="!showMirrorPreview">
@@ -2234,7 +2459,7 @@ onUnmounted(() => {
             </div>
             <p>手机与 Mac 连接同一无线网络，通过屏幕镜像连接。</p>
             <div class="pm-method-actions">
-              <button class="pm-method-primary" type="button" :disabled="airplayStarting || !providerAvailable('airplay')" @click="startAirplayReceiver">
+              <button class="pm-method-primary" type="button" :disabled="airplayStarting" @click="startAirplayReceiver">
                 {{ !providerAvailable('airplay') ? "正在检测…" : airplayStarting ? "正在开启…" : airplayReceiving ? "查看画面" : airplayError ? "重试无线接收" : "开启无线接收" }}
               </button>
               <button v-if="providerAvailable('airplay')" class="pm-inline-link" type="button" @click="openAirplay('guide')">指南与帮助</button>
@@ -2266,7 +2491,7 @@ onUnmounted(() => {
             </div>
             <p>使用手机无线调试页面显示的 IP 地址和端口连接。</p>
             <div class="pm-method-actions">
-              <button class="pm-method-secondary" type="button" :disabled="busy === 'harmony-connect' || !providerAvailable('harmony')" @click="harmonyOpen = true; harmonyAddress = ''; harmonyMessage = ''; harmonyFailed = false">
+              <button class="pm-method-secondary" type="button" :disabled="busy === 'harmony-connect'" @click="openHarmonyConnect">
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6.1a7.4 7.4 0 0 1 11 0M4.6 8.4a4.5 4.5 0 0 1 6.8 0M6.7 10.7a1.9 1.9 0 0 1 2.6 0"/><circle cx="8" cy="12.8" r=".65" fill="currentColor" stroke="none"/></svg>
                 连接鸿蒙无线
               </button>
@@ -2277,7 +2502,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.1v4M8 4.9h.01"/></svg>
           <span>设备状态会自动更新</span>
           <i>·</i>
-          <button class="pm-inline-link" type="button" @click="loadDiagnostics">
+          <button class="pm-inline-link" type="button" @click="loadDiagnostics()">
             连接遇到问题？
             <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m3.2 1.8 3.3 3.2-3.3 3.2"/></svg>
           </button>
@@ -2342,10 +2567,10 @@ onUnmounted(() => {
                 <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h-4v4M11.5 2.5h4v4M15.5 11.5v4h-4M6.5 15.5h-4v-4"/></svg>
               </button>
               <button class="pm-rec-btn" :class="{ recording }" type="button"
-                      :title="recording ? '停止并保存录屏' : recordingSupported ? '开始录屏' : '当前画面不支持录屏'"
+                      :title="recording ? '停止并保存录屏' : captureDraft.pending ? '请先保存或丢弃待保存的录屏' : recordingSupported ? '开始录屏' : '当前画面不支持录屏'"
                       :aria-label="recording ? '停止并保存录屏' : '开始录屏'"
                       :aria-pressed="recording"
-                      :disabled="!recording && !recordingSupported" @click="toggleRecording">
+                      :disabled="recordingStopping || (!recording && (!recordingSupported || captureDraft.pending || captureDraft.active))" @click="toggleRecording">
                 <svg viewBox="0 0 18 18" aria-hidden="true">
                   <circle v-if="!recording" class="pm-rec-dot" cx="9" cy="9" r="5.5"/>
                   <rect v-else class="pm-rec-stop" x="5" y="5" width="8" height="8" rx="1.6"/>
@@ -2448,7 +2673,7 @@ onUnmounted(() => {
             <span><i class="pm-dot" :class="streaming ? 'green' : state === 'failed' ? 'red' : 'amber'"></i>{{ streaming ? (controlSupported ? "实时画面 · 可直接操控" : "实时画面 · 仅观看") : statusText }}</span>
             <span v-if="recording" class="pm-recording-status"><i class="pm-dot red"></i>录屏中 {{ recordingClock() }} · {{ formatBytes(recordingSize) }}</span>
             <span v-if="streaming && adaptiveBadge" class="pm-adaptive" :class="'is-' + adaptiveBadge.tone" :title="adaptiveTitle">{{ adaptiveBadge.label }}</span>
-            <span v-if="shownWidth && shownHeight">{{ shownWidth }} × {{ shownHeight }}<template v-if="shownFps"> · {{ shownFps }} FPS</template><template v-if="shownBitrate > 0"> · {{ formatBitrate(shownBitrate) }}</template><template v-if="shownFrameInterval > 0"> · {{ Math.round(shownFrameInterval) }} ms</template><template v-if="firstFrame"> · 首帧 {{ (firstFrame / 1000).toFixed(1) }}s</template></span>
+            <span v-if="shownWidth && shownHeight" :title="linkTitle || null">{{ shownWidth }} × {{ shownHeight }}<template v-if="shownFps"> · {{ shownFps }} FPS</template><template v-if="shownBitrate > 0"> · {{ formatBitrate(shownBitrate) }}</template><template v-if="shownFrameInterval > 0"> · {{ Math.round(shownFrameInterval) }} ms</template><template v-if="firstFrame"> · 首帧 {{ (firstFrame / 1000).toFixed(1) }}s</template><template v-if="linkInline"> · {{ linkInline }}</template></span>
             <span v-else-if="controlSupported">点击、拖动、滚轮和键盘均可操作手机</span>
           </footer>
         </section>
@@ -2591,7 +2816,7 @@ onUnmounted(() => {
               <div><b>iPhone 无线接收</b><small>控制中心 → 屏幕镜像</small></div>
             </div>
             <p>手机和 Mac 连接同一 Wi-Fi。开启接收后，在 iPhone 的“控制中心 → 屏幕镜像”中选择这台 Mac。</p>
-            <button class="pm-method-primary" type="button" :disabled="airplayStarting || !providerAvailable('airplay')" @click="startAirplayReceiver">
+            <button class="pm-method-primary" type="button" :disabled="airplayStarting" @click="startAirplayReceiver">
               {{ !providerAvailable('airplay') ? "组件不可用" : airplayStarting ? "正在开启…" : airplayError ? "重试无线接收" : airplayReceiving ? "查看画面" : "开启无线接收" }}
             </button>
             <div v-if="airplayError" class="pm-inline-notice">
@@ -2609,6 +2834,35 @@ onUnmounted(() => {
         <footer class="pm-arc-dialog-foot">
           <span>关闭窗口后，已开启的接收会继续保持。</span>
           <button class="pm-method-secondary" type="button" @click="airplayOpen = false">完成</button>
+        </footer>
+      </section>
+    </div>
+
+    <!-- 功能触发组件确认框: 只列该功能缺的组, 勾选下载完成后自动续做原操作 -->
+    <div v-if="componentGate" class="pm-overlay" @click.self="componentGateBusy ? null : (componentGate = null)">
+      <section class="pm-dialog pm-gate-dialog" role="dialog" aria-modal="true" aria-labelledby="pm-gate-title">
+        <header class="pm-gate-head">
+          <h2 id="pm-gate-title">需要下载组件</h2>
+          <p>依赖组件未下载的功能不可用；下载一次，之后离线可用。</p>
+          <button class="pm-dialog-close" type="button" aria-label="关闭" :disabled="componentGateBusy" @click="componentGate = null">×</button>
+        </header>
+        <div class="pm-gate-body">
+          <label v-for="group in componentGate.missing" :key="group.id" class="pm-gate-row" :class="{ unsupported: group.supported === false }">
+            <input v-if="componentGate.missing.length > 1 && group.supported !== false" type="checkbox" v-model="componentGate.checked[group.id]" />
+            <span class="pm-gate-name">
+              {{ group.label }}
+              <span v-if="group.supported === false" class="pm-component-tag">当前平台不可用</span>
+            </span>
+            <span class="pm-gate-size">{{ group.supported === false ? "—" : formatBytes(group.totalBytes) }}</span>
+          </label>
+          <p v-if="componentGate.missing.length > 1" class="pm-gate-hint">只下载勾选项；完成后自动继续刚才的操作。</p>
+        </div>
+        <footer class="pm-gate-foot">
+          <span v-if="componentGate.missing.length > 1" class="pm-gate-sum">已选 {{ componentGate.missing.filter(group => componentGate.checked[group.id]).length }}/{{ componentGate.missing.length }} 项 · {{ formatBytes(gateDownloadSize) }}</span>
+          <button class="pm-gate-cancel" type="button" :disabled="componentGateBusy" @click="componentGate = null">取消</button>
+          <button class="pm-method-primary" type="button" :disabled="componentGateBusy || !componentGate.missing.some(group => group.supported !== false && (componentGate.missing.length === 1 || componentGate.checked[group.id]))" @click="confirmComponentGate">
+            {{ componentGateBusy ? "下载中…" : "下载并继续" }}
+          </button>
         </footer>
       </section>
     </div>
@@ -2654,36 +2908,43 @@ onUnmounted(() => {
         </header>
         <div v-if="!diagnostics" class="pm-diag-loading"><span class="pm-spinner"></span>正在读取诊断…</div>
         <template v-else>
-          <div class="pm-diag-row"><span>平台</span><b>{{ diagnostics.platform || providerDiagnostics.platform || "android" }}</b></div>
+          <div class="pm-diag-row"><span>平台</span><b>{{ diagPlatform ? { android: "Android", ios: "iPhone", harmony: "鸿蒙", airplay: "iPhone 无线（AirPlay）" }[diagPlatform] || diagPlatform : "未连接" }}</b></div>
           <div class="pm-diag-row"><span>电脑操控</span><b>{{ controlSupported ? "可用" : controlDetail }}</b></div>
           <div class="pm-diag-row"><span>电脑录屏</span><b>{{ recordingSupported ? "可用" : streaming ? "当前系统不支持" : "开始投屏后可用" }}</b></div>
-          <template v-if="providerDiagnostics.platform === 'android' || !activeDevice">
+          <template v-if="diagPlatform === 'android'">
             <div class="pm-diag-row"><span>ADB</span><b>{{ providerDiagnostics.adbPath || inventory.adbPath || "未检测到" }}</b></div>
             <div class="pm-diag-row"><span>ADB 服务端口</span><b>{{ providerDiagnostics.managedPort || 5037 }}</b></div>
             <div class="pm-diag-row"><span>scrcpy</span><b>{{ providerDiagnostics.scrcpy?.version || "4.0" }}{{ providerDiagnostics.scrcpy?.bundled ? " · 随应用提供" : "" }}</b></div>
           </template>
-          <template v-else-if="providerDiagnostics.platform === 'ios'">
+          <template v-else-if="diagPlatform === 'ios'">
             <div class="pm-diag-row"><span>采集协议</span><b>{{ providerDiagnostics.capture?.protocol || "AVFoundation/CoreMediaIO" }}</b></div>
             <div class="pm-diag-row"><span>传输</span><b>USB 有线</b></div>
           </template>
-          <template v-else-if="providerDiagnostics.platform === 'harmony'">
+          <template v-else-if="diagPlatform === 'harmony'">
             <div class="pm-diag-row"><span>HDC</span><b>{{ providerDiagnostics.hdc || "已随系统发现" }}</b></div>
             <div class="pm-diag-row"><span>HDC 端口</span><b>{{ providerDiagnostics.hdcPort || 8710 }}</b></div>
             <div class="pm-diag-row"><span>Java</span><b>{{ providerDiagnostics.java || "已检测" }}</b></div>
             <div class="pm-diag-row"><span>采集链路</span><b>{{ providerDiagnostics.capture?.mode || "hosScrcpy" }} · {{ providerDiagnostics.capture?.bridge || "VideoToolbox" }}</b></div>
           </template>
-          <template v-else-if="providerDiagnostics.platform === 'airplay'">
+          <template v-else-if="diagPlatform === 'airplay'">
             <div class="pm-diag-row"><span>接收器</span><b>{{ providerDiagnostics.receiver || "UxPlay 1.73.6" }}</b></div>
             <div class="pm-diag-row"><span>传输</span><b>AirPlay 无线 · Bonjour</b></div>
             <div class="pm-diag-row"><span>视频桥</span><b>{{ providerDiagnostics.video || "H.264 + VideoToolbox" }}</b></div>
           </template>
+          <template v-for="id in diagComponentIds" :key="id">
+            <div v-if="id !== 'engine'" class="pm-diag-row">
+              <span>{{ (diagnostics.components || []).find(item => item.id === id)?.label || id }}</span>
+              <b>{{ componentState(id) }}{{ id === "adb" && diagnostics.adbComponentPath ? " · " + diagnostics.adbComponentPath : "" }}{{ id === "hdc" && diagnostics.hdcComponentPath ? " · " + diagnostics.hdcComponentPath : "" }}</b>
+            </div>
+          </template>
+          <div class="pm-diag-row"><span>引擎</span><b>{{ engineDiagText }}</b></div>
           <div class="pm-diag-row"><span>设备</span><b>{{ activeDevice?.name || "无" }}</b></div>
           <div class="pm-diag-row"><span>会话</span><b>{{ session?.sessionId || "无活动会话" }}</b></div>
           <div class="pm-diag-row"><span>状态</span><b>{{ diagnostics.session?.state || statusText }}</b></div>
           <div v-if="diagnostics.session?.error" class="pm-banner danger">{{ diagnostics.session.error }}</div>
           <div v-if="diagnostics.error" class="pm-banner danger">{{ diagnostics.error }}</div>
         </template>
-        <footer><button class="pm-btn" type="button" @click="loadDiagnostics">刷新</button><button class="pm-btn primary" type="button" @click="diagnosticsOpen = false">关闭</button></footer>
+        <footer><button class="pm-btn primary" type="button" @click="diagnosticsOpen = false">关闭</button></footer>
       </section>
     </div>
   </section>

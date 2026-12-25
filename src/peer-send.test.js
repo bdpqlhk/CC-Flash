@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { discoveredPeer, checkReceiver, deliverPeers, fileReceipt, uploadPeerFile } from "./peer-send.js";
+import { discoveredPeer, checkReceiver, deliverPeers, fileReceipt, uploadStatusReceipt, uploadPeerFile } from "./peer-send.js";
 
 const peer = { id: "p1", ip: "192.168.1.11", port: 1688, online: true };
 
@@ -44,7 +44,18 @@ test("identity sends only the receiver header; no cache, redirects, cookies or r
 test("direct and recovered receipts require exact bytes and a stored relative path", () => {
   const good = { ok: true, final: "dir/a (1).txt", size: 0 };
   assert.equal(fileReceipt(good, 0), good.final);
-  assert.equal(fileReceipt({ ok: true, done: true, name: good.final, size: 0 }, 0, true), good.final);
+  const status = { ok: true, done: true, name: good.final, size: 0 };
+  assert.equal(uploadStatusReceipt({ ...status, publicationVerified: true }, 0), good.final);
+  // 本机链路(默认严格): 字段缺失也不得当作完成(不变量, verifyReceiptRun 在前)
+  assert.throws(() => uploadStatusReceipt(status, 0));
+  // 直发对端链路(legacyTolerant): 旧接收端(≤1.3.3.1)无该字段但自带 stat 校验, 接受
+  assert.equal(uploadStatusReceipt(status, 0, true), good.final);
+  // 字段存在但为 false: 两种模式都不得当作完成
+  assert.throws(() => uploadStatusReceipt({ ...status, publicationVerified: false }, 0));
+  assert.throws(() => uploadStatusReceipt({ ...status, publicationVerified: false }, 0, true));
+  assert.throws(() => uploadStatusReceipt({ ok: true, unconfirmed: true }, 0));
+  assert.throws(() => uploadStatusReceipt({ ok: true, done: false, unconfirmed: true }, 0));
+  assert.equal(uploadStatusReceipt({ ok: true, done: false }, 0), null);
   for (const delta of [{ ok: false }, { size: 1 }, { size: "0" }, { final: null }, { final: "" },
     { final: "../a" }, { final: "/a" }, { final: "a\\b" }]) assert.throws(() => fileReceipt({ ...good, ...delta }, 0));
   assert.throws(() => fileReceipt(good, 0, true));

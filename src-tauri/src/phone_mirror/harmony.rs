@@ -11,18 +11,17 @@ use super::provider::{
 use crate::media::h264::contains_idr;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "mirror-harmony")]
 #[cfg(feature = "mirror-harmony")]
 const HOSCRCPY_PACK_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hosscrcpy.pack.zst"));
 const HOSCRCPY_JAR_SHA256: &str =
@@ -94,7 +93,6 @@ fn component_missing(specs: &[&'static str]) -> ComponentResourceError {
 }
 
 pub(crate) struct HarmonyProvider {
-    hdc: PathBuf,
     hdc_port: u16,
     java: PathBuf,
     data_dir: PathBuf,
@@ -155,12 +153,6 @@ impl HarmonyProvider {
             None => parse_hdc_port(None)?,
         };
         Ok(Self {
-            hdc: match find_hdc() {
-                Some(path) => path,
-                // 系统无 hdc → 组件仓库按需下载(2026-12-23 中改): 鸿蒙仅 macOS
-                // 门控, mac arm64 组件已产包; 其余平台明确报错不静默。
-                None => ensure_hdc_component(data_dir)?,
-            },
             hdc_port,
             java: find_java()
                 .ok_or_else(|| "未找到 Java 运行环境，请安装 Java 8 或更高版本".to_string())?,
@@ -168,8 +160,20 @@ impl HarmonyProvider {
         })
     }
 
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.hdc);
+    /// hdc 组件路径(使用时懒解析): 构造不因缺 hdc 失败, 功能入口保持可点,
+    /// 由功能触发确认框引导下载(2026-12-24 用户指令)。
+    fn hdc_path(&self) -> Result<PathBuf, String> {
+        component_hdc_binary(&self.data_dir).ok_or_else(|| {
+            if super::component_store::hdc_tool_spec().sha256 == "pending" {
+                "当前平台的鸿蒙 HDC 组件待发布。请安装 DevEco Studio 或配置 HDC 路径后重试".to_string()
+            } else {
+                "未安装「鸿蒙 HDC 工具」组件：点击「连接鸿蒙无线」，按提示下载后即可使用".to_string()
+            }
+        })
+    }
+
+    fn command(&self) -> Result<Command, String> {
+        let mut command = Command::new(self.hdc_path()?);
         let server = format!("127.0.0.1:{}", self.hdc_port);
         command
             .args(["-s", server.as_str()])
@@ -179,11 +183,11 @@ impl HarmonyProvider {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command
+        Ok(command)
     }
 
     fn output(&self, args: &[&str], timeout: Duration) -> Result<String, String> {
-        let mut command = self.command();
+        let mut command = self.command()?;
         command.args(args);
         let output = run_with_timeout(command, timeout, "鸿蒙 HDC 命令等待超时")?;
         if !output.success || output.stdout.starts_with("[Fail]") {
@@ -277,22 +281,28 @@ impl HarmonyProvider {
             .map_err(|error| error.to_string())?;
         let bridge = materialize_harmony_bridge(&self.data_dir, &dir)
             .map_err(|error| error.to_string())?;
-        // 视频桥 Rust 化(2026-12-23): 引擎二进制以 harmony-bridge 文件名放入会话目录,
-        // Java 编排器按原约定拉起(argv[0] 基名分发进 --harmony-bridge 模式);
-        // Swift 二进制与 swiftc 构建链退役。CCFLASH_HARMONY_BRIDGE=swift 可回退 A/B。
-        let engine = crate::engine_pack::ensure_engine_resolved()
-            .map_err(|error| format!("鸿蒙引擎能力包未就绪: {error}"))?;
-        // sha256 哈希命名防并发覆盖(2026-12-23 深挖 P2: 固定名在并发会话/双实例
-        // 下 open-for-write 会 ETXTBSY/sharing violation; 与同文件 886 行 jar
-        // 的内容哈希命名模式对齐)
+        // macOS 上 Java 按路径直接启动 Rust 引擎，argv[0] 的基名选择视频桥模式。
+        // 手动按需模型: 错误文案自带组件区指引, 直接透传不再包"未就绪"壳
+        let engine = crate::engine_pack::ensure_engine_resolved()?;
+        // 按内容哈希命名，避免引擎更新时覆盖仍在运行的视频桥。
         let engine_data = std::fs::read(&engine)
             .map_err(|error| format!("读取引擎二进制失败: {error}"))?;
-        let digest = format!("{:x}", sha2::Sha256::digest(&engine_data));
-        let short_hash = &digest[..12];
-        let video = dir.join(format!("harmony-bridge-{short_hash}"));
+        let video = dir.join(rust_video_bridge_name(&engine_data));
         if !video.exists() {
             std::fs::copy(&engine, &video)
                 .map_err(|error| format!("复制引擎为鸿蒙视频桥失败: {error}"))?;
+        }
+        // 旧哈希副本清理: 每次引擎更新都会新增约 6MB 的 harmony-bridge-<hash>,
+        // 只保留当前在用的, 其余删除(运行中的旧进程持有已打开句柄, unix 下删除安全)
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let current_name = rust_video_bridge_name(&engine_data);
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let lossy = name.to_string_lossy();
+                if lossy.starts_with("harmony-bridge-") && lossy != current_name {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
         }
         #[cfg(unix)]
         {
@@ -302,6 +312,11 @@ impl HarmonyProvider {
         }
         Ok((hosscrcpy, bridge, video))
     }
+}
+
+fn rust_video_bridge_name(engine_data: &[u8]) -> String {
+    let digest = format!("{:x}", Sha256::digest(engine_data));
+    format!("harmony-bridge-{}", &digest[..12])
 }
 
 fn clean_harmony_value(value: &str) -> Option<String> {
@@ -443,6 +458,10 @@ impl MirrorProvider for HarmonyProvider {
             .map(|_| ())
     }
 
+    fn check_components(&self) -> Result<(), String> {
+        super::component_store::require_components(&self.data_dir, &super::component_store::harmony_specs())
+    }
+
     fn prepare(
         &self,
         serial: &str,
@@ -458,39 +477,11 @@ impl MirrorProvider for HarmonyProvider {
             session_id,
             control: capture_control,
             input: _input_slot,
+            ..
         } = capture;
-        // 组件按需下载：缺失时自动拉取（进度经 status.progress_text 透出，
-        // 前端 startProgressText 优先显示）；取消 = 用户停止会话。
-        let harmony_specs = super::component_store::harmony_specs();
-        let missing = super::component_store::missing_specs(&self.data_dir, &harmony_specs);
-        if !missing.is_empty() {
-            let events_for_download = Arc::clone(&events);
-            let status_for_download = Arc::clone(&status);
-            let session_for_download = session_id.clone();
-            let serial_for_download = serial.to_string();
-            let stop_for_download = Arc::clone(&stop);
-            super::component_store::download_all(
-                &self.data_dir,
-                &missing,
-                &|done, total| {
-                    super::events::update_and_emit(
-                        &events_for_download,
-                        &session_for_download,
-                        &serial_for_download,
-                        &status_for_download,
-                        |state| {
-                            state.progress_text = Some(format!(
-                                "正在下载鸿蒙投屏组件 {:.1}/{:.1} MiB",
-                                done as f64 / 1048576.0,
-                                total as f64 / 1048576.0,
-                            ));
-                        },
-                    );
-                },
-                &|| stop_for_download.load(Ordering::Acquire),
-            )
-            .map_err(|error| format!("鸿蒙投屏组件下载失败：{error}"))?;
-        }
+        // 手动按需下载模型: 缺组件直接拦下(指引到组件区), 不再自动下载。
+        // check_components 在 start 入口已验过, 此处兜底极罕见的"校验后被删"窗口。
+        super::component_store::require_components(&self.data_dir, &super::component_store::harmony_specs())?;
         let (hosscrcpy, bridge, video_bridge) = self.resources()?;
         let temp_dir = SessionDirectory::create(&self.data_dir, &session_id)?;
         let classpath = format!("{}:{}", hosscrcpy.display(), bridge.display());
@@ -515,9 +506,10 @@ impl MirrorProvider for HarmonyProvider {
             }
         };
         let stderr = child.stderr.take();
+        let hdc = self.hdc_path()?;
         let init = json!({
             "serial": serial,
-            "hdc": self.hdc,
+            "hdc": hdc,
             "hdcPort": self.hdc_port.to_string(),
             "videoBridge": video_bridge,
             "tempDir": temp_dir.path(),
@@ -618,7 +610,9 @@ impl MirrorProvider for HarmonyProvider {
     fn diagnostics(&self) -> Value {
         json!({
             "platform": "harmony",
-            "hdc": self.hdc.display().to_string(),
+            "hdc": component_hdc_binary(&self.data_dir)
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "未安装（点击功能入口按提示下载）".into()),
             "hdcPort": self.hdc_port,
             "java": self.java.display().to_string(),
             "capture": {
@@ -860,7 +854,10 @@ fn write_resource(
 ) -> Result<PathBuf, String> {
     let path = dir.join(name);
     if std::fs::read(&path).unwrap_or_default() != bytes {
-        let temp = dir.join(format!(".{name}-{}.tmp", std::process::id()));
+        // 唯一后缀: 同 pid 的并发 prepare(切档重启不经全局锁)会互踩同名 .tmp
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = dir.join(format!(".{name}-{}-{seq}.tmp", std::process::id()));
         std::fs::write(&temp, bytes)
             .map_err(|error| format!("写入鸿蒙组件 {name} 失败: {error}"))?;
         std::fs::rename(&temp, &path).map_err(|error| {
@@ -1014,9 +1011,18 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 }
 
 
-/// 系统无 hdc 时从组件仓库拉取(阻塞; 调用方在 blocking 语境)。mac arm64 已产包;
-/// 其余平台 pending → 带安装指引的明确报错。
-fn ensure_hdc_component(data_dir: &Path) -> Result<PathBuf, String> {
+/// 组件目录中已就绪的 hdc 可执行。
+pub(crate) fn component_hdc_binary(data_dir: &Path) -> Option<std::path::PathBuf> {
+    let spec = super::component_store::hdc_tool_spec();
+    if spec.sha256 == "pending" {
+        return None;
+    }
+    let path = super::component_store::component_dir(data_dir, spec.platform).join(spec.file);
+    path.is_file().then_some(path)
+}
+
+/// 从组件仓库安装 HDC(仅组件区下载命令调用)。阻塞下载+chmod。
+pub(crate) fn install_hdc_component(data_dir: &Path) -> Result<(), String> {
     let spec = super::component_store::hdc_tool_spec();
     if spec.sha256 == "pending" {
         return Err(
@@ -1031,57 +1037,18 @@ fn ensure_hdc_component(data_dir: &Path) -> Result<PathBuf, String> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("设置 HDC 执行权限失败: {error}"))?;
     }
-    Ok(path)
+    Ok(())
 }
 
-fn find_hdc() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("HDC") {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&paths).map(|path| path.join(exe("hdc"))));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(&home).join("tools_2/hmos/hdc"));
-        candidates.push(PathBuf::from(&home).join("Library/Huawei/Sdk/openharmony/toolchains/hdc"));
-        let objects = PathBuf::from(home)
-            .join("Library/Application Support/Arcflow Connect/components/objects");
-        if let Ok(entries) = std::fs::read_dir(objects) {
-            for entry in entries.flatten().take(512) {
-                let candidate = entry.path().join("Hdc.app/Contents/MacOS/hdc");
-                if candidate.is_file() {
-                    candidates.push(candidate);
-                }
-            }
-        }
-    }
-    // Windows: DevEco Studio 默认 SDK 路径 + OpenHarmony SDK 全局安装目录
-    #[cfg(target_os = "windows")]
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        let home = PathBuf::from(home);
-        candidates.push(home.join("AppData/Local/OpenHarmony/Sdk/toolchains/hdc.exe"));
-        candidates.push(home.join("AppData/Local/Huawei/Sdk/openharmony/toolchains/hdc.exe"));
-        candidates.push(PathBuf::from("C:/Program Files/Huawei/DevEco Studio/sdk/openharmony/toolchains/hdc.exe"));
-    }
-    if let Some(sdk) = std::env::var_os("OHOS_SDK_HOME") {
-        candidates.push(PathBuf::from(sdk).join("toolchains").join(exe("hdc")));
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.is_file() && hdc_usable(path))
-}
 
-fn hdc_usable(path: &Path) -> bool {
-    let mut command = Command::new(path);
-    command
-        .arg("-v")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    run_with_timeout(command, Duration::from_secs(3), "HDC 版本检测超时")
-        .is_ok_and(|output| output.success)
+
+/// 可执行文件名按平台补后缀(仅 Java 运行时探测用; adb/hdc 已严格组件化)。
+fn exe(name: &str) -> OsString {
+    if cfg!(windows) {
+        format!("{name}.exe").into()
+    } else {
+        name.into()
+    }
 }
 
 fn find_java() -> Option<PathBuf> {
@@ -1154,13 +1121,6 @@ fn java_usable(path: &Path) -> bool {
         .is_ok_and(|output| output.success)
 }
 
-fn exe(name: &str) -> OsString {
-    if cfg!(windows) {
-        format!("{name}.exe").into()
-    } else {
-        name.into()
-    }
-}
 
 fn classify(stderr: &str, stdout: &str) -> String {
     let text = format!("{stderr}\n{stdout}").to_ascii_lowercase();
@@ -1201,11 +1161,13 @@ mod tests {
         assert!(unpack200.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]));
         let bridge = decode_zstd(HARMONY_BRIDGE_JAR_ZST).expect("harmony bridge decode");
         assert!(bridge.starts_with(b"PK"));
-        assert!(VIDEO_BRIDGE.len() > 64 * 1024);
-        assert!(
-            VIDEO_BRIDGE.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-                || VIDEO_BRIDGE.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
-        );
+    }
+
+    #[test]
+    fn materialized_video_bridge_name_selects_engine_bridge_mode() {
+        let name = rust_video_bridge_name(b"test engine");
+        assert!(crate::protocol::is_harmony_bridge(Path::new(&name)));
+        assert_ne!(name, rust_video_bridge_name(b"updated test engine"));
     }
 
     #[cfg(feature = "mirror-harmony")]

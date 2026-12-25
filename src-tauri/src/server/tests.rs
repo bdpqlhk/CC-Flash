@@ -320,6 +320,7 @@ fn notification_events_cover_upload_delete_and_full_chat() {
     rt.block_on(async {
         let response = super::upload(
             State(share.clone()),
+            Extension(ShareRun("fixture-run".into())),
             axum::extract::ConnectInfo(peer),
             HeaderMap::new(),
             Body::empty(),
@@ -333,6 +334,7 @@ fn notification_events_cover_upload_delete_and_full_chat() {
         headers.insert("X-File-Size", "5".parse().unwrap());
         let response = super::upload(
             State(share.clone()),
+            Extension(ShareRun("fixture-run".into())),
             axum::extract::ConnectInfo(peer),
             headers,
             Body::from("hello"),
@@ -349,10 +351,15 @@ fn notification_events_cover_upload_delete_and_full_chat() {
             serde_json::json!({ "type": "files:changed", "action": "uploaded" })
         );
 
+        let run = ShareRun("test".into());
+        let mut delete_headers = HeaderMap::new();
+        delete_headers.insert("x-cc-share-run", HeaderValue::from_static("test"));
         let response = delete_file(
             State(share.clone()),
+            Extension(run),
             axum::extract::ConnectInfo(peer),
             AxPath("phone.txt".into()),
+            delete_headers,
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1724,7 +1731,14 @@ fn file_history_isolated_across_upload_list_chat_and_delete() {
             headers.insert("X-File-Size", "4".parse().unwrap());
             headers.insert("X-Nickname", nick.parse().unwrap());
             headers.insert("X-Sender-Id", nick.parse().unwrap());
-            let resp = super::upload(State(dir.clone()), peer(), headers, Body::from("data")).await;
+            let resp = super::upload(
+                State(dir.clone()),
+                Extension(ShareRun("fixture-run".into())),
+                peer(),
+                headers,
+                Body::from("data"),
+            )
+            .await;
             assert_eq!(json(resp).await["final"], "same.txt");
         }
         {
@@ -1747,11 +1761,13 @@ fn file_history_isolated_across_upload_list_chat_and_delete() {
                     uploaders().lock().unwrap().remove(&key);
                     uploader_senders().lock().unwrap().remove(&key);
                 }
-                let list = json(files(state.clone(), peer()).await).await;
+                let list = json(files(state.clone(), Extension(ShareRun("test".into())), peer()).await).await;
                 assert_eq!(list["files"][0]["uploader"], nick);
                 assert_eq!(list["files"][0]["sender_id"], nick);
             }
-            let resp = delete_file(state.clone(), peer(), AxPath("same.txt".into())).await;
+            let mut headers = HeaderMap::new();
+            headers.insert("x-cc-share-run", HeaderValue::from_static("test"));
+            let resp = delete_file(state.clone(), Extension(ShareRun("test".into())), peer(), AxPath("same.txt".into()), headers).await;
             assert_eq!(resp.status(), StatusCode::OK);
             let chat = json(chat_get(state, peer()).await).await;
             assert_eq!(chat["files"], serde_json::json!([]));
@@ -1817,6 +1833,7 @@ fn publication_http_preserves_existing_marker() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let response = rt.block_on(super::upload(
         State(fixture.0.clone()),
+        Extension(ShareRun("fixture-run".into())),
         axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
         headers,
         Body::from("data"),
@@ -1895,10 +1912,14 @@ fn publication_explicit_delete_leaves_ok_sibling() {
     std::fs::write(&marker, b"ok").unwrap();
     std::fs::write(fixture.0.join("note"), b"note").unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-cc-share-run", HeaderValue::from_static("test"));
     let response = rt.block_on(delete_file(
         State(fixture.0.clone()),
+        Extension(ShareRun("test".into())),
         axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
         AxPath("note".to_owned()),
+        headers,
     ));
     assert!(response.status().is_success());
     assert!(!fixture.0.join("note").exists());
@@ -1928,7 +1949,7 @@ fn publication_cancel_requires_matching_session() {
 }
 
 #[test]
-fn publication_stale_cleanup_removes_owned_and_stage_files() {
+fn publication_stale_cleanup_removes_owned_and_preserves_unowned_files() {
     let fixture = PublicationFixture::new("expiry");
     let dir = &fixture.0;
     let id = "fixture-session";
@@ -1936,6 +1957,9 @@ fn publication_stale_cleanup_removes_owned_and_stage_files() {
     let tmp = dir.join(format!("pending.{}.ccpart.meta.tmp", session_hash(id)));
     let unrelated = dir.join(format!("personal.{}.ccpart.meta.tmp", session_hash(id)));
     let stage = dir.join(".ccimport-123-45.ccpart");
+    let other_stage = dir.join(".CCIMPORT-123-46.CCPART");
+    let (unowned, wrong_meta) = session_part_path(dir, "unowned", id);
+    let (fresh, fresh_meta) = session_part_path(dir, "fresh", id);
     let plain = dir.join("personal.ccpart.meta.tmp");
     for (path, data) in [
         (&part, "part"),
@@ -1943,6 +1967,10 @@ fn publication_stale_cleanup_removes_owned_and_stage_files() {
         (&tmp, id),
         (&unrelated, "notes"),
         (&stage, "stage-like"),
+        (&other_stage, "also stage-like"),
+        (&unowned, "personal data"),
+        (&wrong_meta, "wrong session"),
+        (&fresh_meta, id),
         (&plain, "personal"),
     ] {
         std::fs::write(path, data).unwrap();
@@ -1953,12 +1981,93 @@ fn publication_stale_cleanup_removes_owned_and_stage_files() {
             .set_modified(SystemTime::UNIX_EPOCH)
             .unwrap();
     }
+    std::fs::write(&fresh, b"still resumable").unwrap();
     clean_stale_parts(dir);
     clean_stale_parts(dir); // metadata may have been visited before the part
     assert!(!part.exists() && !meta.exists() && !tmp.exists());
     assert_eq!(std::fs::read(unrelated).unwrap(), b"notes");
-    assert!(!stage.exists(), "过期的 .ccimport stage 必须清理");
+    assert_eq!(std::fs::read(stage).unwrap(), b"stage-like");
+    assert_eq!(std::fs::read(other_stage).unwrap(), b"also stage-like");
+    assert_eq!(std::fs::read(unowned).unwrap(), b"personal data");
+    assert_eq!(std::fs::read(wrong_meta).unwrap(), b"wrong session");
+    assert_eq!(std::fs::read(fresh).unwrap(), b"still resumable");
+    assert_eq!(std::fs::read(fresh_meta).unwrap(), id.as_bytes());
     assert_eq!(std::fs::read(plain).unwrap(), b"personal");
+}
+
+#[test]
+fn publication_capture_export_preserves_previous_file_until_commit() {
+    let fixture = PublicationFixture::new("capture-export");
+    let dest = fixture.0.join("recording.webm");
+    let path = dest.to_str().unwrap();
+    let step = super::capture_export_step;
+    let begin = || {
+        step(path, "", "begin", None, Some(6)).unwrap()["exportId"]
+            .as_u64()
+            .unwrap() as u32
+    };
+    let assert_old = || assert_eq!(std::fs::read(&dest).unwrap(), b"previous recording");
+    let assert_no_stage = || assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+    std::fs::write(&dest, b"previous recording").unwrap();
+
+    let id = begin();
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    assert_old();
+    let mut listed = Vec::new();
+    collect_files(&fixture.0, &fixture.0, 0, &mut listed, &mut 0);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "recording.webm");
+    step(path, "", "abort", Some(id), None).unwrap();
+    assert_old();
+    assert_no_stage();
+
+    let id = begin();
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    assert!(step(path, "", "commit", Some(id), None).is_err());
+    assert_old();
+    assert_no_stage();
+
+    let id = begin();
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    assert!(step(path, "YWJjZA==", "append", Some(id), None).is_err());
+    assert_old();
+    assert_no_stage();
+
+    let id = begin();
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    step(path, "ZGVm", "append", Some(id), None).unwrap();
+    assert_old();
+    step(path, "", "commit", Some(id), None).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"abcdef");
+    assert_no_stage();
+}
+
+#[test]
+fn publication_capture_export_cleans_stage_on_failed_publish() {
+    let fixture = PublicationFixture::new("capture-publish-failure");
+    let dest = fixture.0.join("capture.png");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("keep"), b"keep").unwrap();
+    let path = dest.to_str().unwrap();
+    let step = super::capture_export_step;
+    let id = step(path, "", "begin", None, Some(3)).unwrap()["exportId"]
+        .as_u64()
+        .unwrap() as u32;
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    assert!(step(path, "", "commit", Some(id), None).is_err());
+    assert_eq!(std::fs::read(dest.join("keep")).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+
+    let dest = fixture.0.join("new.png");
+    let path = dest.to_str().unwrap();
+    let id = step(path, "", "begin", None, Some(3)).unwrap()["exportId"]
+        .as_u64()
+        .unwrap() as u32;
+    step(path, "YWJj", "append", Some(id), None).unwrap();
+    assert!(!dest.exists());
+    step(path, "", "commit", Some(id), None).unwrap();
+    assert_eq!(std::fs::read(dest).unwrap(), b"abc");
+    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 2);
 }
 
 #[test]
@@ -2206,7 +2315,7 @@ fn peer_binding_allows_same_ip_token_rotation() {
 
 #[test]
 fn upload_results_roundtrip() {
-    super::record_upload_result("uid-test-1", "report.pdf", 1234);
+    super::record_upload_result("uid-test-1", "report.pdf", 1234, None, None);
     let r = super::upload_results()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -2219,6 +2328,283 @@ fn upload_results_roundtrip() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove("uid-test-1");
+}
+
+#[test]
+fn durable_upload_receipt_requires_original_file_and_root() {
+    let fixture = PublicationFixture::new("receipt");
+    let other = PublicationFixture::new("receipt-other");
+    let original = fixture.0.join("report.txt");
+    std::fs::write(&original, b"old").unwrap();
+    std::fs::write(other.0.join("report.txt"), b"new").unwrap();
+    let publication = UploadObject::share_root(&fixture.0)
+        .zip(UploadObject::read_path(&original))
+        .map(|(root, (meta, file))| UploadPublication {
+            root,
+            file,
+            modified: meta.modified().unwrap(),
+        });
+    let can_verify = publication.is_some();
+    #[cfg(windows)]
+    assert!(can_verify, "Windows fixture volume must provide file IDs");
+    let receipt: UploadDone = serde_json::from_value(serde_json::json!({
+        "name": "report.txt", "size": 3, "ts": 1.0, "publication": publication,
+    }))
+    .unwrap();
+    let receipt: UploadDone =
+        serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(receipt.still_published(&fixture.0), can_verify);
+    assert!(!receipt.still_published(&other.0));
+    std::fs::rename(&original, fixture.0.join("kept-original")).unwrap();
+    std::fs::write(&original, b"new").unwrap();
+    assert!(!receipt.still_published(&fixture.0));
+    let legacy: UploadDone =
+        serde_json::from_str(r#"{"name":"report.txt","size":3,"ts":1.0}"#).unwrap();
+    assert!(!legacy.still_published(&fixture.0));
+}
+
+#[test]
+fn upload_receipt_status_prevents_republishing_known_id() {
+    use tower::ServiceExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = PublicationFixture::new("upload-status");
+    let router = router(fixture.0.clone());
+    let request = |method, path| {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1")
+            .extension(axum::extract::ConnectInfo(
+                "127.0.0.1:19284".parse::<SocketAddr>().unwrap(),
+            ))
+    };
+    let status_path = "/api/upload_status?id=receipt-fixture";
+    let post = || {
+        request("POST", "/api/upload")
+            .header("x-upload-id", "receipt-fixture")
+            .header("x-filename", "note.txt")
+            .header("x-file-size", "3")
+            .body(Body::from("abc"))
+            .unwrap()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let query = || async {
+            let res = router
+                .clone()
+                .oneshot(request("GET", status_path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        assert_eq!(
+            query().await,
+            serde_json::json!({"ok": true, "done": false})
+        );
+        let res = router.clone().oneshot(post()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let path = fixture.0.join("note.txt");
+        let status = query().await;
+        if UploadObject::share_root(&fixture.0).is_some()
+            && UploadObject::read_path(&path).is_some()
+        {
+            assert_eq!(status["publicationVerified"], true);
+            assert_eq!(status["done"], true);
+            assert_eq!(status["name"], "note.txt");
+            assert_eq!(status["size"], 3);
+        }
+        std::fs::rename(&path, fixture.0.join("retained.txt")).unwrap();
+        assert_eq!(
+            query().await,
+            serde_json::json!({"ok": true, "unconfirmed": true})
+        );
+        let res = router.clone().oneshot(post()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(fixture.0.join("retained.txt")).unwrap(),
+            b"abc"
+        );
+        upload_results()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove("receipt-fixture");
+    });
+}
+
+#[test]
+fn scoped_upload_card_router_contract() {
+    use tower::ServiceExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = PublicationFixture::new("upload-card");
+    let service = router(fixture.0.clone());
+    let request = |method: &str, path: &str, run: Option<&str>, body| {
+        let mut req = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1")
+            .extension(axum::extract::ConnectInfo("127.0.0.1:19285".parse::<SocketAddr>().unwrap()));
+        if let Some(run) = run {
+            req = req.header(SHARE_RUN_HEADER, run);
+        }
+        req.body(body).unwrap()
+    };
+    let json = |res: Response| async move {
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let send = |req| service.clone().oneshot(req);
+        let list = json(
+            send(request("GET", "/api/files", None, Body::empty()))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let run = list["shareRun"].as_str().unwrap();
+        let post = |condition| {
+            let mut req = request("POST", "/api/upload", condition, Body::from("note"));
+            for (key, value) in [
+                ("x-filename", "note.txt"),
+                ("x-file-size", "4"),
+                ("x-upload-id", "upload-card-contract"),
+            ] {
+                req.headers_mut().insert(key, value.parse().unwrap());
+            }
+            req
+        };
+        let res = send(post(Some("other-run"))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+        assert!(!fixture.0.join("note.txt").exists());
+        let res = send(post(Some(run))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json(res).await["shareRun"], run);
+
+        let status = "/api/upload_status?id=upload-card-contract";
+        let res = send(request("GET", status, Some("other-run"), Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+        let res = send(request("GET", status, Some(run), Body::empty()))
+            .await
+            .unwrap();
+        let receipt = json(res).await;
+        if receipt["publicationVerified"] == true {
+            assert_eq!(receipt["shareRun"], run);
+            assert_eq!(receipt["name"], "note.txt");
+            // A lookup's router does not relabel an already published receipt.
+            let lookup = router(fixture.0.clone());
+            let res = lookup
+                .oneshot(request("GET", status, None, Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(json(res).await["shareRun"], run);
+        } else {
+            assert_eq!(receipt["unconfirmed"], true);
+        }
+
+        let path = "/api/download/note.txt";
+        let native_url = format!("{path}?inline=1&shareRun={run}");
+        for method in ["HEAD", "GET"] {
+            for (url, condition, expected) in [
+                (path, Some("other-run"), StatusCode::PRECONDITION_FAILED),
+                (
+                    "/api/download/note.txt?shareRun=other-run",
+                    None,
+                    StatusCode::PRECONDITION_FAILED,
+                ),
+                (
+                    native_url.as_str(),
+                    Some("other-run"),
+                    StatusCode::PRECONDITION_FAILED,
+                ),
+                (native_url.as_str(), None, StatusCode::OK),
+                (path, Some(run), StatusCode::OK),
+                (path, None, StatusCode::OK),
+            ] {
+                let res = send(request(method, url, condition, Body::empty()))
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), expected);
+                if method == "GET" && expected == StatusCode::OK {
+                    assert_eq!(axum::body::to_bytes(res.into_body(), 16).await.unwrap(), "note");
+                }
+            }
+        }
+        upload_results()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove("upload-card-contract");
+    });
+}
+
+#[test]
+fn unbound_delete_returns_migration_instructions() {
+    use tower::ServiceExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = PublicationFixture::new("delete-migration");
+    let router = router(fixture.0.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for path in ["/api/delete/absent", "/api/delete-bound/absent"] {
+            let req = axum::http::Request::builder()
+                .method("DELETE")
+                .uri(path)
+                .header("host", "127.0.0.1")
+                .extension(axum::extract::ConnectInfo(
+                    "127.0.0.1:19284".parse::<SocketAddr>().unwrap(),
+                ))
+                .body(Body::empty())
+                .unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+            let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains("GET /api/files") && error.contains("X-CC-Share-Run"));
+        }
+    });
+}
+
+#[test]
+fn file_delete_requires_the_listing_router_run() {
+    use tower::ServiceExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = PublicationFixture::new("delete-run");
+    std::fs::write(fixture.0.join("note"), b"note").unwrap();
+    let old = router(fixture.0.clone());
+    let new = router(fixture.0.clone());
+    let request = |method, path, run: Option<&str>| {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1")
+            .extension(axum::extract::ConnectInfo("127.0.0.1:19283".parse::<SocketAddr>().unwrap()));
+        if let Some(run) = run {
+            builder = builder.header("x-cc-share-run", run);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let res = old.oneshot(request("GET", "/api/files", None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let old_run = list["shareRun"].as_str().unwrap();
+        for condition in [None, Some(old_run)] {
+            let res = new.clone().oneshot(request("DELETE", "/api/delete-bound/note", condition)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+        }
+        assert!(fixture.0.join("note").exists());
+        let res = new.clone().oneshot(request("GET", "/api/files", None)).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let new_run = list["shareRun"].as_str().unwrap();
+        let res = new.oneshot(request("DELETE", "/api/delete-bound/note", Some(new_run))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(!fixture.0.join("note").exists());
+    });
 }
 
 // ---- 发现增强: 回拨可达性 / 短代码 / 网段推断 / 地址簿校验 ---- //

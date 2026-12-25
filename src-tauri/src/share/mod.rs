@@ -59,8 +59,8 @@ pub(crate) fn end_for_service_stop() {
     // supervisor/worker 模块在安卓缺席(2026-12-22 android-check 实锤 E0433)
     #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
     {
-        supervisor().end_for_service_stop();
         worker::stop_all();
+        supervisor().end_for_service_stop();
     }
 }
 

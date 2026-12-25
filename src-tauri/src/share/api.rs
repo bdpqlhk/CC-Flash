@@ -229,6 +229,12 @@ async fn local_connect_request(
     Json(body): Json<Value>,
 ) -> Response {
     if let Err(response) = lan_only(addr) { return response; }
+    let Some(admission) = crate::server::ShareAdmission::capture() else {
+        return local_result(Err((
+            503,
+            serde_json::json!({"ok": false, "code": "service-stopped", "error": "共享服务已停止"}),
+        )));
+    };
     if body.get("authorization").and_then(Value::as_str) == Some("control-code") {
         let identity = match super::device_identity::load_shared_identity() {
             Ok(identity) => identity,
@@ -239,7 +245,11 @@ async fn local_connect_request(
             return (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"ok": false, "code": "code-rate-limited", "error": "连接码尝试过于频繁，请稍后重试"}))).into_response();
         }
     }
-    match tokio::task::spawn_blocking(move || super::local_connect::handle_connect_request(body)).await {
+    match tokio::task::spawn_blocking(move || {
+        super::local_connect::handle_connect_request(body, admission)
+    })
+    .await
+    {
         Ok(result) => local_result(result),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

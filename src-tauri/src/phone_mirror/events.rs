@@ -56,6 +56,7 @@ pub(crate) fn emit_status(
         "bitrateBps": state.bitrate_bps,
         "frameIntervalMs": state.frame_interval_ms,
         "droppedFrames": state.dropped_frames,
+        "link": state.link,
         "adaptive": state.adaptive
     }));
 }

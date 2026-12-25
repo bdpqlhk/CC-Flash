@@ -50,7 +50,7 @@ export const API = {
   uploadCancel: (id, name) =>
     `/api/upload_cancel?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`,
   uploadStatus: (id) => `/api/upload_status?id=${encodeURIComponent(id)}`,
-  del: (name) => `/api/delete/${encPath(name)}`,
+  del: (name) => `/api/delete-bound/${encPath(name)}`,
   ocrBaidu: "/api/ocr/baidu",
   chat: "/api/chat",
   chatDelete: (id) => `/api/chat/${encodeURIComponent(id)}`,

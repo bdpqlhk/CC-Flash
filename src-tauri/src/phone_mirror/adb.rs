@@ -1,6 +1,5 @@
 use super::model::{validate_private_address, MirrorDevice, MirrorInventory, WirelessService};
 use super::process::{run_with_timeout, CommandOutput};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -29,19 +28,21 @@ impl AdbRuntime {
             let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
         }
         home = home.canonicalize().unwrap_or(home);
-        // 组件目录前置检查(2026-12-23 深挖: 无此检查则每次扫描重复下载 4-9MB)
-        let component_dir = data_dir.join("phone-mirror").join("components").join("android-tools");
-        let component_adb = if cfg!(target_os = "windows") {
-            component_dir.join("adb.exe")
-        } else {
-            component_dir.join("adb")
-        };
-        let path = match find_adb_binary() {
-            Some(path) => path,
-            None if component_adb.is_file() => component_adb,
-            // 系统无 adb → 组件仓库按需下载(2026-12-23 中改): platform-tools
-            // 纳入组件体系, 全新设备开箱即用。阻塞下载, 调用方在 blocking 语境。
-            None => Self::ensure_adb_component(data_dir)?,
+        // 手动按需模型 + 严格组件口径(2026-12-24 用户指令): 只使用下载的 adb 组件,
+        // 不调用本机自带的 SDK/PATH adb(版本不可控, 路径含空格等环境差异易翻车)。
+        // 未安装 → 拦下并指引到投屏页组件区。
+        let path = Self::component_adb_binary(data_dir);
+        let Some(path) = path else {
+            let spec = crate::phone_mirror::component_store::adb_tool_spec();
+            if spec.sha256 == "pending" {
+                return Err(format!(
+                    "共享组件尚未支持当前平台({}): 请安装 Android SDK Platform-Tools 后重试",
+                    spec.platform
+                ));
+            }
+            return Err(
+                "未安装「Android ADB 工具」组件：点击功能入口（如设置无线配对），按提示下载后即可使用".into(),
+            );
         };
         Ok(Self {
             path,
@@ -50,44 +51,61 @@ impl AdbRuntime {
         })
     }
 
-    
-/// 系统无 adb 时从组件仓库拉取(2026-12-23 中改)。阻塞下载+落盘校验;
-/// macOS 单文件直接 chmod, Windows zip 三件套经系统 tar 解压(adb.exe 必须与
-/// AdbWin 两个运行库同目录)。
-fn ensure_adb_component(data_dir: &Path) -> Result<PathBuf, String> {
-    use super::component_store;
-    let spec = component_store::adb_tool_spec();
-    if spec.sha256 == "pending" {
-        return Err(format!(
-            "共享组件尚未支持当前平台({}): 请安装 Android SDK Platform-Tools 后重试",
-            spec.platform
-        ));
+    /// 组件目录中已就绪的 adb 可执行(mac=下载的组件文件本体, windows=zip 解包出的 adb.exe)。
+    /// 注意 unix 组件文件名是规格里的 adb-macos-*: 旧代码此处曾按 "adb" 找文件,
+    /// 名字从不匹配, 靠 download_component 的已落盘短路掩盖(2026-12-24 深检修正)。
+    pub(crate) fn component_adb_binary(data_dir: &Path) -> Option<std::path::PathBuf> {
+        if cfg!(target_os = "windows") {
+            let dir = data_dir.join("phone-mirror").join("components").join("android-tools");
+            let binary = dir.join("adb.exe");
+            return binary.is_file().then_some(binary);
+        }
+        let spec = crate::phone_mirror::component_store::adb_tool_spec();
+        if spec.sha256 == "pending" {
+            return None;
+        }
+        let path = crate::phone_mirror::component_store::component_dir(data_dir, spec.platform)
+            .join(spec.file);
+        path.is_file().then_some(path)
     }
-    component_store::download_component(data_dir, &spec, &|_| {}, &|| false)?;
-    let dir = component_store::component_dir(data_dir, spec.platform);
-    let target = if cfg!(target_os = "windows") {
-        let status = std::process::Command::new(if cfg!(target_os = "windows") { "C:\\Windows\\System32\\tar.exe" } else { "tar" })
-            .arg("-xf")
-            .arg(component_store::component_path(data_dir, &spec))
-            .current_dir(&dir)
-            .status()
-            .map_err(|error| format!("解压 ADB 组件失败: {error}"))?;
-        if !status.success() {
-            return Err(format!("解压 ADB 组件失败(tar 退出码 {:?})", status.code()));
+
+    /// 从组件仓库安装 ADB(仅组件区下载命令调用)。阻塞下载+落盘校验;
+    /// macOS 单文件直接 chmod, Windows zip 三件套经系统 tar 解压(adb.exe 必须与
+    /// AdbWin 两个运行库同目录)。
+    pub(crate) fn install_adb_component(data_dir: &Path) -> Result<(), String> {
+        use super::component_store;
+        let spec = component_store::adb_tool_spec();
+        if spec.sha256 == "pending" {
+            return Err(format!(
+                "共享组件尚未支持当前平台({}): 请安装 Android SDK Platform-Tools 后重试",
+                spec.platform
+            ));
         }
-        dir.join("adb.exe")
-    } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let p = component_store::component_path(data_dir, &spec);
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
-                .map_err(|error| format!("设置 ADB 执行权限失败: {error}"))?;
+        component_store::download_component(data_dir, &spec, &|_| {}, &|| false)?;
+        let dir = component_store::component_dir(data_dir, spec.platform);
+        if cfg!(target_os = "windows") {
+            let status = std::process::Command::new("C:\\Windows\\System32\\tar.exe")
+                .arg("-xf")
+                .arg(component_store::component_path(data_dir, &spec))
+                .current_dir(&dir)
+                .status()
+                .map_err(|error| format!("解压 ADB 组件失败: {error}"))?;
+            if !status.success() {
+                return Err(format!("解压 ADB 组件失败(tar 退出码 {:?})", status.code()));
+            }
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let p = component_store::component_path(data_dir, &spec);
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|error| format!("设置 ADB 执行权限失败: {error}"))?;
+            }
         }
-        component_store::component_path(data_dir, &spec)
-    };
-    Ok(target)
-}
+        Self::component_adb_binary(data_dir)
+            .map(|_| ())
+            .ok_or_else(|| "ADB 组件安装状态异常，请重试".into())
+    }
 
 pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -345,74 +363,8 @@ fn configured_adb_port() -> u16 {
         .unwrap_or(DEFAULT_ADB_SERVER_PORT)
 }
 
-fn find_adb_binary() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("ADB") {
-        candidates.push(PathBuf::from(path));
-    }
-    for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Some(root) = std::env::var_os(key) {
-            candidates.push(PathBuf::from(root).join("platform-tools").join(exe("adb")));
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&paths).map(|path| path.join(exe("adb"))));
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(&home)
-                .join("Library/Android/sdk/platform-tools")
-                .join(exe("adb")),
-        );
-        candidates.push(
-            PathBuf::from(&home)
-                .join("Android/Sdk/platform-tools")
-                .join(exe("adb")),
-        );
-        // 本机自定义 SDK 布局(与 harmony.rs 的 ~/tools_2/hmos/hdc 同款收尾);
-        // GUI 启动无 shell PATH/ANDROID_HOME, 缺这条会在本机报"未找到 ADB"(2026-12-21 实锤)
-        // platform-tools-latest(37.x) 优先于旧 33.x: 旧版 TLS 配对与新手机握手停滞(2026-12-21 配对卡死)
-        candidates.push(
-            PathBuf::from(&home)
-                .join("tools_2/android-sdk/platform-tools-latest")
-                .join(exe("adb")),
-        );
-        candidates.push(
-            PathBuf::from(&home)
-                .join("tools_2/android-sdk/platform-tools")
-                .join(exe("adb")),
-        );
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(local)
-                .join("Android/Sdk/platform-tools")
-                .join("adb.exe"),
-        );
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.is_file() && adb_usable(path))
-}
 
-fn adb_usable(path: &Path) -> bool {
-    let mut command = Command::new(path);
-    command
-        .arg("version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    run_with_timeout(command, Duration::from_secs(3), "ADB 版本检测超时")
-        .is_ok_and(|output| output.success)
-}
 
-fn exe(name: &str) -> OsString {
-    if cfg!(windows) {
-        format!("{name}.exe").into()
-    } else {
-        name.into()
-    }
-}
 
 pub(crate) fn parse_devices(text: &str) -> Vec<MirrorDevice> {
     let mut devices = Vec::new();
@@ -763,7 +715,7 @@ mod adb_component_tests {
 
     /// ADB 组件下载端到端(#[ignore]: 需网络, 手动跑):
     ///   cargo test -p wlan-flash-transfer-tauri --lib adb_component_downloads_and_runs -- --ignored --nocapture
-    /// 覆盖: 组件下载 → sha256 校验 → chmod → adb --version 可执行。
+    /// 覆盖: 手动安装(组件区下载命令路径) → sha256 校验 → chmod → adb --version 可执行。
     #[test]
     #[ignore]
     fn adb_component_downloads_and_runs() {
@@ -782,7 +734,11 @@ mod adb_component_tests {
                 }
             }),
         );
-        let path = AdbRuntime::ensure_adb_component(&dir).expect("ensure adb 组件");
+        // 手动按需模型: 安装走 install_adb_component(组件区命令路径),
+        // 安装前 component_adb_binary 必须为 None(缺组件=功能不可用)。
+        assert!(AdbRuntime::component_adb_binary(&dir).is_none(), "未安装时不应有组件 adb");
+        AdbRuntime::install_adb_component(&dir).expect("安装 adb 组件");
+        let path = AdbRuntime::component_adb_binary(&dir).expect("安装后组件 adb 应就绪");
         assert!(ticks.load(std::sync::atomic::Ordering::Relaxed) >= 2, "进度汇点应至少触发(轮询+完成)");
         assert!(path.is_file(), "adb 应落盘: {path:?}");
         let out = std::process::Command::new(&path)
@@ -793,6 +749,31 @@ mod adb_component_tests {
         let stdout = String::from_utf8_lossy(&out.stdout);
         println!("adb --version → {}", stdout.trim());
         assert!(stdout.contains("Android Debug Bridge"), "输出应含版本标识");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 手动按需模型口径(2026-12-24): require_components 对"系统已装或已下载"
+    /// 放行, 对缺失组拦截并给出组件区指引 —— 依赖链(扫描/连接/投屏)都经此语义。
+    #[test]
+    fn require_components_blocks_missing_and_admits_present() {
+        let dir = std::env::temp_dir().join(format!("ccflash-req-comp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let spec = crate::phone_mirror::component_store::adb_tool_spec();
+        if spec.sha256 == "pending" {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // 当前平台未产包: require 不做下载语义断言(仅产包平台)
+        }
+        let err = crate::phone_mirror::component_store::require_components(&dir, &[spec.clone()])
+            .expect_err("缺组件必须报错");
+        assert!(err.contains("按提示下载"), "错误应含功能入口指引: {err}");
+        assert!(err.contains(spec.label), "错误应点名组件: {err}");
+        // 落盘同尺寸文件 = 已安装(快速判存口径与 is_present 一致)
+        let path = crate::phone_mirror::component_store::component_path(&dir, &spec);
+        std::fs::create_dir_all(path.parent().expect("component dir")).unwrap();
+        std::fs::write(&path, vec![0u8; spec.size as usize]).unwrap();
+        crate::phone_mirror::component_store::require_components(&dir, &[spec])
+            .expect("已落盘组件应放行");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

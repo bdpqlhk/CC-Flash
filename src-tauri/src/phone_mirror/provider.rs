@@ -146,6 +146,11 @@ impl CaptureGuard {
 
 pub(crate) trait MirrorProvider: Send + Sync {
     fn platform(&self) -> &'static str;
+    /// 校验组件已安装(手动按需下载模型, 2026-12-24): 缺失即报错并指引到
+    /// 投屏页, 由功能触发确认框引导下载; 不再自动下载。默认无组件要求(安卓 scrcpy-server 内嵌)。
+    fn check_components(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn scan(&self) -> MirrorInventory;
     fn pair(
         &self,

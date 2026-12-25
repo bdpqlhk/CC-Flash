@@ -19,7 +19,25 @@ CI 的 `prepare` job 会校验 tag 与上述版本；四段 tag 前三位必须�
 bash scripts/release.sh 1.3.2 "本次变更摘要"
 ```
 
-脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），顺带部署官网，触发 `.github/workflows/release.yml`；发版后后台监控 CI（只监控不发布——发布唯一入口是 workflow 的 publish 作业）。注意：`README.md`、`docs/README.md`、`docs/site/官网页面.html` 三个文件必须先处理完未暂存修改，否则脚本拒绝执行（回滚机制会按整文件还原）。网络异常时可使用项目兜底：
+脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），触发 `.github/workflows/release.yml`；发版后后台监控 CI（只监控不发布——发布唯一入口是 workflow 的 publish 作业）。注意：`README.md`、`docs/README.md`、`docs/site/官网页面.html` 三个文件必须先处理完未暂存修改，否则脚本拒绝执行（回滚机制会按整文件还原）。
+
+### 2.1 引擎包分相发版（engine/ 或 protocol/ 有源码变更时必须）
+
+能力包懒加载后，应用二进制在编译期钉住引擎包文件名与 sha256（`src-tauri/src/engine_pack.rs` 常量）。tag 树必须包含 engine-pack.yml 的指纹回填提交，否则发出去的桌面版首用共享/投屏时按新文件名下载 404、回填后 sha256 不符拒装（常量编译期钉死，发布后无法补救）。`release.sh` 对此有门禁：检测到引擎侧变更且未按分相执行时中止并给出相 1 命令。
+
+```bash
+# 相 1：升版本 + 提交 + 推 main，不打 tag
+RELEASE_NO_TAG=1 bash scripts/release.sh <版本> "本次变更摘要"
+# 等 engine-pack.yml 跑完（构建三平台引擎包 → 回填 engine_pack.rs 常量 → 推 Gitee）
+# 相 2 打 tag 前先跑回填确认门禁（校验回填提交在 origin/main、指纹版本匹配、本地/远端一致）：
+bash scripts/confirm-engine-backfill.sh
+# 确认通过后手动执行相 2：
+git tag v<版本> && git push origin v<版本>
+```
+
+纯文档/前端/主 crate 修复（engine/ 与 protocol/ 无变更）不受影响，单相直发即可。
+
+网络异常时可使用项目兜底：
 
 ```bash
 bash scripts/api-push.sh <标签名>
@@ -37,9 +55,11 @@ bash scripts/api-push.sh <标签名>
 
 **组件仓库（能力包懒加载）随版本同步**：引擎能力包（`ccflash-engine` zst，`scripts/engine-pack.sh` 产出）与鸿蒙/AirPlay 组件如有更新，必须先上传组件仓库（Gitee `ccflash-components`，引擎放 `desktop-engine/`）并把新指纹回填 `src-tauri/src/engine_pack.rs` / `component_store.rs` 的 spec 常量——file 名含版本号（`engine-<ver>-<平台>.zst`），升版本自动触发重下；指纹不回填 = 用户下载校验失败。Windows/Linux 引擎包指纹发布后由 CI 产出回填（未回填平台下载前被 pending 哨兵拒绝）。
 
-CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`、`WINDOWS_CERTIFICATE`、`WINDOWS_CERTIFICATE_PASSWORD`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`GITHUB_TOKEN`。**不要把值写进仓库、脚本、日志或 Release 说明。**
+CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`、`WINDOWS_CERTIFICATE`、`WINDOWS_CERTIFICATE_PASSWORD`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`GITEE_TOKEN`。**不要把值写进仓库、脚本、日志或 Release 说明。**
 
-未签名 Release 会触发 macOS Gatekeeper / Windows SmartScreen；Release 说明必须明确提示，不要暗示已签名/公证。
+另有仓库 **Variable**（Settings → Secrets and variables → Actions → Variables，非 Secret）：`ANDROID_RELEASE_CERT_SHA256` —— Android 发布门禁必需（缺失即 android leg 失败），值为 64 位十六进制（无冒号）的 Signer #1 证书 SHA-256 指纹；从历史可信安装包读取（`keytool -printcert -jarfile <apk>`），不要从本次构建取值；更换签名证书时必须同步更新。
+
+Release 说明按安装包的实际校验结果自动标注：macOS Apple Silicon 和 Intel 分别报告最终 DMG/应用签名、公证与票据装订，Windows x64 报告 Authenticode。macOS 可选校验失败或结果缺失、以及 Windows 未配置证书时，仍可按正式版发布，但必须提示未验证项及 Gatekeeper / SmartScreen 风险；全部通过时移除旧提示。已配置 Windows 证书但签名校验失败，或 Windows 校验结果缺失，Release 保持草稿。最终 DMG 结构校验、Android 发布签名和资产清单仍是硬门禁。
 
 ## 4. 发版前
 
@@ -59,7 +79,7 @@ CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWOR
 
 - 跟进 CI 各平台构建、Release 是否草稿、资产是否齐全（aarch64/x64 dmg、exe、apk）。
 - 失败要查明原因并重跑；不把“已推送”当作“已发版”。
-- 核对 Release 说明基于该 tag 的实际 diff，首段突出最大变化；补写未签名/预发布提示。
+- 核对 Release 说明基于该 tag 的实际 diff，首段突出最大变化；核对自动生成的各架构安装包验证提示。
 - 确认本地与远端 `main` 一致（必要时 `git fetch` 后核对 SHA）。
 - 不擅自删除 Release/tag；合并或撤销版本先询问。
 

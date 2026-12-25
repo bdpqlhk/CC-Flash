@@ -1329,16 +1329,16 @@ pub async fn share_connect_decide_cmd(
     {
         use super::active_connect::{begin_pending_decision, deny_pending};
 
-        if !crate::server::is_running() {
+        let Some(admission) = crate::server::ShareAdmission::capture() else {
             return error_value("service-stopped", "请先启动局域网服务");
-        }
+        };
         let deny = match decision.as_str() {
             "approve" => false,
             "deny" => true,
             _ => return error_value("connect-decision-invalid", "可信连接审批动作无效"),
         };
         return tauri::async_runtime::spawn_blocking(move || {
-            let pending = match begin_pending_decision(&request_id) {
+            let pending = match begin_pending_decision(&request_id, admission) {
                 Ok(pending) => pending,
                 Err(error) => return error_value(error.code, error.message),
             };
@@ -1382,10 +1382,13 @@ pub async fn share_connect_decide_cmd(
     feature = "share-device-id",
     not(any(target_os = "android", target_os = "ios"))
 ))]
-pub(crate) fn approve_pending_connect_blocking(request_id: String) -> Value {
+pub(crate) fn approve_pending_connect_blocking(
+    request_id: String,
+    admission: crate::server::ShareAdmission,
+) -> Value {
     use super::active_connect::begin_pending_decision;
 
-    let pending = match begin_pending_decision(&request_id) {
+    let pending = match begin_pending_decision(&request_id, admission) {
         Ok(pending) => pending,
         Err(error) => return error_value(error.code, error.message),
     };
@@ -1467,6 +1470,7 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         PermissionMode::ViewOnly
     };
     let created = match super::supervisor().create_trusted_with_target(
+        pending.admission(),
         ShareSource::Screen,
         permission,
         Some(if pending.code_authorized() {
@@ -1841,4 +1845,3 @@ mod tests {
         );
     }
 }
-

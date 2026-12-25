@@ -49,13 +49,6 @@ pub(crate) const HARMONY_UNPACK200_ARM: ComponentSpec = ComponentSpec {
     sha256: "95c90993a4274a8034950e46caba050f0c77d942457f73e4c0f1ddbed0171c87",
     label: "鸿蒙投屏组件",
 };
-pub(crate) const HARMONY_VIDEO_BRIDGE: ComponentSpec = ComponentSpec {
-    platform: "harmony",
-    file: "harmony-video-bridge.zst",
-    size: 44_256,
-    sha256: "bd30caa422f2e607533bfc848fa36aa4f017f7c5452fb1cba25622581ec52bf3",
-    label: "鸿蒙投屏组件",
-};
 pub(crate) const HARMONY_UNPACK200_X64: ComponentSpec = ComponentSpec {
     platform: "harmony",
     file: "unpack200-x86_64.zst",
@@ -107,17 +100,14 @@ pub(crate) fn is_present(data_dir: &Path, spec: &ComponentSpec) -> bool {
 }
 
 /// 鸿蒙投屏组件全集（unpack200 按宿主架构选择）。
+/// 视频桥已 Rust 化(引擎 --harmony-bridge 子命令), Swift harmony-video-bridge
+/// 组件退役 —— 不再下发 44KB 白下载(2026-12-24 深检: 契约与实现对齐)。
 pub(crate) fn harmony_specs() -> Vec<ComponentSpec> {
     #[cfg(target_arch = "aarch64")]
     let unpack = HARMONY_UNPACK200_ARM;
     #[cfg(target_arch = "x86_64")]
     let unpack = HARMONY_UNPACK200_X64;
-    vec![
-        HARMONY_PACK,
-        HARMONY_BRIDGE,
-        HARMONY_VIDEO_BRIDGE,
-        unpack,
-    ]
+    vec![HARMONY_PACK, HARMONY_BRIDGE, unpack]
 }
 
 
@@ -423,6 +413,23 @@ pub(crate) fn download_all(
         done += spec.size;
     }
     Ok(())
+}
+
+/// 组件组缺失时的统一报错口径(2026-12-24 模型改为手动按需下载):
+/// 不再自动下载, 依赖组件的功能直接拦下, 由功能触发确认框引导下载补齐。
+pub(crate) fn require_components(
+    data_dir: &Path,
+    specs: &[ComponentSpec],
+) -> Result<(), String> {
+    let missing = missing_specs(data_dir, specs);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let labels: Vec<&str> = missing.iter().map(|spec| spec.label).collect();
+    Err(format!(
+        "未安装「{}」组件：重新点击功能入口，按提示下载后即可使用",
+        labels.join("、")
+    ))
 }
 
 /// 组件文件内容读取（Embedded/ComponentFile 双源中的"已落盘"路径）。

@@ -13,14 +13,14 @@ flowchart LR
   S <-->|UDP 多播/广播| N[同网段其他 CC Flash 节点]
   A --> T[托盘 / 悬浮码 / 原生目录框]
   S <-->|stdio JSON 行协议<br/>+ 127.0.0.1 TCP 帧通道| E[ccflash-engine 子进程<br/>采集/编码/WebRTC/输入注入]
-  E -.->|首用自动下载<br/>内置组件仓库| D[(Gitee 组件仓库)]
+  E -.->|投屏页组件区手动下载<br/>内置组件仓库| D[(Gitee 组件仓库)]
 ```
 
 - **桌面壳**：Tauri 2 + WKWebView（macOS）/ WebView2（Windows）；侧栏、托盘、悬浮码、原生目录选择、开机自启。
 - **移动 App**：Tauri Android 壳；本机也运行文件服务与聊天，可被同网段设备发现。
 - **浏览器端**：直接访问本机 HTTP 服务；电脑浏览器为顶部栏 + 文件抽屉，手机浏览器为单列时间线。
 - **服务端**：Rust + axum（HTTP/1.1）+ WebSocket + UDP 发现；无云依赖。
-- **能力引擎（2026-12-22 能力包懒加载）**：桌面共享（屏幕采集 → H.264 编码 → WebRTC 推流 → 输入注入）与手机投屏的视频推流在独立子进程 `ccflash-engine`（独立 crate `engine/`，不链 Tauri/axum）；主程序经仓库根 `protocol/` 共享线协议驱动（stdio 控制行 + 127.0.0.1 TCP 帧）；引擎二进制首用自动从内置组件仓库下载（sha256 校验 + 原子落盘），主包保持精简（macOS DMG 约 3.1 MB）。进程隔离：引擎崩溃不影响主程序与会话状态机。
+- **能力引擎（2026-12-22 能力包懒加载）**：桌面共享（屏幕采集 → H.264 编码 → WebRTC 推流 → 输入注入）与手机投屏的视频推流在独立子进程 `ccflash-engine`（独立 crate `engine/`，不链 Tauri/axum）；主程序经仓库根 `protocol/` 共享线协议驱动（stdio 控制行 + 127.0.0.1 TCP 帧）；引擎二进制首用按功能提示从内置组件仓库下载（sha256 校验 + 原子落盘），主包保持精简（macOS DMG 约 3.1 MB）。进程隔离：引擎崩溃不影响主程序与会话状态机。
 
 ## 2. 代码地图
 
@@ -78,7 +78,7 @@ engine/                # ccflash-engine 引擎 crate(独立二进制, 能力包�
                        #   src/media/  手机投屏 WebRTC 视频推流(本机+remote 扇出)
                        #   src/video_host.rs  --video-host 进程外壳(视频桥)
                        #   三种模式: --share-host / --video-host / --list-sources
-src-tauri/src/engine_pack.rs   # 引擎能力包管理(路径解析/首用下载/安装标记/dev 覆盖)
+src-tauri/src/engine_pack.rs   # 引擎能力包管理(路径解析/按需安装/安装标记/dev 覆盖)
 src-tauri/src/share/worker.rs   # 桌面共享控制面+worker 客户端(spawn 引擎/事件桥)
 src-tauri/src/media/webrtc_video.rs # 手机投屏视频桥(同名 API 驱动引擎)
 scripts/               # 发版/构建/DMG/站点/许可证生成/engine-pack 打包

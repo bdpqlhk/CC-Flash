@@ -1,8 +1,9 @@
 use super::events::{emit_status, MirrorEventSink};
 use super::input::{ControlCapabilities, InputEvent, InputHandle};
 use super::model::{
-    validate_serial, AdaptiveGate, CaptureControl, DecodeFeedback, DecodeTelemetry, MirrorDevice,
-    MirrorInventory, ProviderStatus, Quality, RuntimeStatus, SessionSnapshot,
+    validate_serial, AdaptiveCause, AdaptiveGate, CaptureControl, DecodeFeedback,
+    DecodeTelemetry, LinkStatus, MirrorDevice, MirrorInventory, ProviderStatus, Quality,
+    RuntimeStatus, SessionSnapshot,
 };
 use super::process::{lock_recover, terminate_child};
 use super::provider::{
@@ -37,6 +38,26 @@ const ADAPTIVE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const ADAPTIVE_BAD_LATCH: Duration = Duration::from_millis(1500);
 const ADAPTIVE_QUEUE_WAIT_MIN_US: u64 = 150_000;
 const ADAPTIVE_SEND_TIME_LIMIT_US: u64 = 150_000;
+// 网络层阈值(借鉴 DD-Remote 的"按延迟/卡顿降档"): 浏览器 getStats 1s 上报一次,
+// 控制器按上报周期算增量。以下信号都要求周期内引擎确实发了 ≥ 15 帧(画面在动),
+// 静态画面几乎不产帧时不判定 —— 我们没发东西, 降档无济于事还会白重启一次采集。
+/// ICE 往返时延 ≥ 120ms 判延迟恶化(局域网正常 1–20ms, 弱 Wi-Fi 50ms+, 拥塞 100ms+)
+const ADAPTIVE_RTT_LIMIT_MS: u32 = 120;
+/// 周期丢包率 ≥ 5%(千分比 50)判丢包: NACK 重传后仍丢说明链路已过载
+const ADAPTIVE_LOSS_PERMILLE_LIMIT: u64 = 50;
+/// 引擎已发但浏览器未收到的帧 ≥ 40% 判传输卡顿 —— 不依赖浏览器是否支持
+/// 丢包字段(WebKit 也能用), 包丢失导致帧拼不完整时 framesReceived 不增长
+const ADAPTIVE_FRAME_GAP_MIN_SENT: u64 = 15;
+const ADAPTIVE_FRAME_GAP_PCT: u64 = 40;
+/// Chromium freezeCount 增量或 totalFreezesDuration 增量 ≥ 100ms 判卡顿
+const ADAPTIVE_FREEZE_MS: u64 = 100;
+// 采集侧帧率瓶颈: 画面确实在持续动(帧间隔 EWMA ≤ 100ms)但 fps 不足目标 60%,
+/// 说明手机编码器跟不上, 与网络无关 —— 只降档、不请求关键帧(没丢帧, 请求 IDR
+/// 只会多黑一下)。静态画面帧间隔飙到秒级, 天然被门控挡住。
+const ADAPTIVE_FPS_SHORTFALL_PCT: u64 = 60;
+const ADAPTIVE_FPS_INTERVAL_MAX_MS: u32 = 100;
+/// 20fps 流畅档已是低帧率, 不再做帧率瓶颈判定
+const ADAPTIVE_FPS_JUDGE_MIN_TARGET: u32 = 30;
 
 struct ActiveSession {
     remote: RemoteSlot,
@@ -116,6 +137,7 @@ impl ActiveSession {
             bitrate_bps: status.bitrate_bps,
             frame_interval_ms: status.frame_interval_ms,
             dropped_frames: status.dropped_frames,
+            link: status.link,
             adaptive: status.adaptive.clone(),
         }
     }
@@ -269,8 +291,17 @@ pub(crate) fn start(
     if SHUTTING_DOWN.load(Ordering::Acquire) {
         return Err("应用正在退出，不能开始新的手机投屏".into());
     }
-    let _operation = operation();
     validate_serial(serial)?;
+    let provider = provider_for_platform(platform, app_data_dir)?;
+    remember_provider(&provider);
+    // 手动按需下载模型(2026-12-24): 缺组件在入口即拦下(快查, 不持锁不下载),
+    // 指引重新点击功能入口按提示下载; 不下载则该链路功能不可用。
+    provider.check_components()?;
+    let session_id = crate::server::random_token();
+    let supported = platform == "android";
+    let status = Arc::new(Mutex::new(RuntimeStatus::new(supported, quality)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let _operation = operation();
     let _lifecycle = lifecycle()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -289,12 +320,6 @@ pub(crate) fn start(
         }
     }
 
-    let provider = provider_for_platform(platform, app_data_dir)?;
-    remember_provider(&provider);
-    let session_id = crate::server::random_token();
-    let supported = platform == "android";
-    let status = Arc::new(Mutex::new(RuntimeStatus::new(supported, quality)));
-    let stop = Arc::new(AtomicBool::new(false));
     let capture_control = Arc::new(CaptureControl::new(quality));
     let decode_feedback = Arc::new(DecodeFeedback::default());
     let input_slot: InputSlot = Arc::new(Mutex::new(None));
@@ -946,7 +971,15 @@ struct AdaptiveTracker {
     decode_received: u64,
     decode_decoded: u64,
     decode_dropped: u64,
+    decode_packets_received: u64,
+    decode_packets_lost: u64,
+    decode_freezes: u64,
+    decode_freeze_ms: u64,
     decode_stall_reports: u8,
+    /// 自上次浏览器上报以来引擎实际发出的帧数(与 framesReceived 增量对比)
+    sent_since_decode_report: u64,
+    /// 最近一次上报周期的链路质量(RTT/丢包/卡顿), 供 UI 展示
+    link: LinkStatus,
     last_bad_at: Option<Instant>,
 }
 
@@ -967,7 +1000,16 @@ impl AdaptiveController {
     }
 
     fn tick(&mut self, ctx: &AdaptiveContext, elapsed: Duration, now: Instant) {
-        let frame_interval_ms = lock_recover(&ctx.status).frame_interval_ms;
+        // 同一把状态锁读齐采集侧指标, 避免下方多次加锁读到不同时刻的快照。
+        let (frame_interval_ms, capture_fps, target_fps, switching) = {
+            let state = lock_recover(&ctx.status);
+            (
+                state.frame_interval_ms,
+                state.fps,
+                state.adaptive.target_fps,
+                state.adaptive.switching,
+            )
+        };
         let wait_threshold_us = ADAPTIVE_QUEUE_WAIT_MIN_US
             .max(u64::from(frame_interval_ms.clamp(1, 120)) * 2_500);
 
@@ -977,6 +1019,7 @@ impl AdaptiveController {
         let mut dropped_delta = 0u64;
         let mut errors_delta = 0u64;
         let mut local_bytes_delta = 0u64;
+        let mut local_sent_delta = 0u64;
         let mut congested = false;
         let mut write_slow = false;
 
@@ -999,6 +1042,8 @@ impl AdaptiveController {
             errors_delta = errors_delta.saturating_add(errors);
             if index == 0 {
                 local_bytes_delta = bytes;
+                // 浏览器上报的是本机 sink 的接收侧, 发送-接收缺口只对本机 sink 计数
+                local_sent_delta = sent;
             }
             // 队列等待/发送耗时仅在窗口内确实发过帧时判定，避免静态画面下
             // EWMA 残留把样本永久判坏、画质再也回不来。
@@ -1015,51 +1060,118 @@ impl AdaptiveController {
             }
         }
 
+        self.tracker.sent_since_decode_report = self
+            .tracker
+            .sent_since_decode_report
+            .saturating_add(local_sent_delta);
+
+        // ---- 浏览器解码/网络反馈(前端 getStats, 1s 一次) ----
         let decode = ctx.decode.snapshot();
         let mut decode_bad = false;
         if decode.reports != self.tracker.decode_reports {
-            let rewind = decode.received < self.tracker.decode_received
-                || decode.decoded < self.tracker.decode_decoded
-                || decode.dropped < self.tracker.decode_dropped;
+            let tracker = &mut self.tracker;
+            // 周期内引擎确实在持续发帧才判定网络信号(静态画面不产帧, 降档无意义)
+            let sent_window = tracker.sent_since_decode_report;
+            let active = sent_window >= ADAPTIVE_FRAME_GAP_MIN_SENT;
+            // PeerConnection 重建后计数归零，不把回退误判成丢帧/丢包。
+            let rewind = decode.received < tracker.decode_received
+                || decode.decoded < tracker.decode_decoded
+                || decode.dropped < tracker.decode_dropped
+                || decode.packets_received < tracker.decode_packets_received;
             if rewind {
-                // PeerConnection 重建后计数归零，不把回退误判成丢帧。
-                self.tracker.decode_stall_reports = 0;
+                tracker.decode_stall_reports = 0;
             } else {
-                let received = decode.received - self.tracker.decode_received;
-                let decoded = decode.decoded - self.tracker.decode_decoded;
-                let dropped = decode.dropped - self.tracker.decode_dropped;
+                let received = decode.received - tracker.decode_received;
+                let decoded = decode.decoded - tracker.decode_decoded;
+                let dropped = decode.dropped - tracker.decode_dropped;
                 if dropped >= 2 {
                     decode_bad = true;
                 }
                 // 连续两个上报周期"有帧到达但解码数不增"才算停滞，避免单次抖动误报。
                 if received > 0 && decoded == 0 {
-                    self.tracker.decode_stall_reports =
-                        self.tracker.decode_stall_reports.saturating_add(1);
-                    if self.tracker.decode_stall_reports >= 2 {
+                    tracker.decode_stall_reports = tracker.decode_stall_reports.saturating_add(1);
+                    if tracker.decode_stall_reports >= 2 {
                         decode_bad = true;
-                        self.tracker.decode_stall_reports = 0;
+                        tracker.decode_stall_reports = 0;
                     }
                 } else {
-                    self.tracker.decode_stall_reports = 0;
+                    tracker.decode_stall_reports = 0;
                 }
+                // 丢包率(千分比): packetsLost 规范上可回落(迟到包补记), 用饱和减法
+                let packets = decode
+                    .packets_received
+                    .saturating_sub(tracker.decode_packets_received);
+                let lost = decode
+                    .packets_lost
+                    .saturating_sub(tracker.decode_packets_lost);
+                let loss_permille = loss_permille(packets, lost);
+                if active {
+                    if packets.saturating_add(lost) > 0
+                        && u64::from(loss_permille) >= ADAPTIVE_LOSS_PERMILLE_LIMIT
+                    {
+                        decode_bad = true;
+                    }
+                    let freeze_ms = decode
+                        .freeze_ms
+                        .saturating_sub(tracker.decode_freeze_ms);
+                    if decode.freezes > tracker.decode_freezes || freeze_ms >= ADAPTIVE_FREEZE_MS {
+                        decode_bad = true;
+                    }
+                    // 发了却没收到: 帧在链路上丢了(包丢失拼不完整, framesReceived 不计)
+                    if received.saturating_mul(100)
+                        < sent_window.saturating_mul(ADAPTIVE_FRAME_GAP_PCT)
+                    {
+                        decode_bad = true;
+                    }
+                }
+                tracker.link.loss_permille = loss_permille;
+                tracker.link.freezes = decode.freezes;
             }
-            self.tracker.decode_reports = decode.reports;
-            self.tracker.decode_received = decode.received;
-            self.tracker.decode_decoded = decode.decoded;
-            self.tracker.decode_dropped = decode.dropped;
+            // RTT 是瞬时量, 与累计计数回退无关
+            tracker.link.rtt_ms = decode.rtt_ms;
+            if active && decode.rtt_ms >= ADAPTIVE_RTT_LIMIT_MS {
+                decode_bad = true;
+            }
+            tracker.decode_reports = decode.reports;
+            tracker.decode_received = decode.received;
+            tracker.decode_decoded = decode.decoded;
+            tracker.decode_dropped = decode.dropped;
+            tracker.decode_packets_received = decode.packets_received;
+            tracker.decode_packets_lost = decode.packets_lost;
+            tracker.decode_freezes = decode.freezes;
+            tracker.decode_freeze_ms = decode.freeze_ms;
+            tracker.sent_since_decode_report = 0;
         }
 
-        let instant_bad =
+        // ---- 传输侧坏信号(队列/发送/解码/RTT/丢包): 降档 + 请求关键帧 ----
+        let transport_bad =
             dropped_delta > 0 || errors_delta > 0 || congested || write_slow || decode_bad;
-        if instant_bad {
+        if transport_bad {
             self.tracker.last_bad_at = Some(now);
         }
         let latched_bad = self
             .tracker
             .last_bad_at
             .is_some_and(|at| now.saturating_duration_since(at) < ADAPTIVE_BAD_LATCH);
-        let bad = instant_bad || latched_bad;
+        // ---- 采集侧帧率瓶颈(仅支持切档的 Android): 只降档, 不请求关键帧 ----
+        let fps_shortfall = self.gate.supported()
+            && !switching
+            && flowing
+            && sent_delta > 0
+            && capture_fps > 0
+            && target_fps >= ADAPTIVE_FPS_JUDGE_MIN_TARGET
+            && frame_interval_ms > 0
+            && frame_interval_ms <= ADAPTIVE_FPS_INTERVAL_MAX_MS
+            && u64::from(capture_fps) * 100
+                < u64::from(target_fps) * ADAPTIVE_FPS_SHORTFALL_PCT;
+        let network_bad = transport_bad || latched_bad;
+        let bad = network_bad || fps_shortfall;
         let good = flowing && !bad && sent_delta > 0;
+        let cause = if network_bad {
+            AdaptiveCause::Network
+        } else {
+            AdaptiveCause::Capture
+        };
 
         let elapsed_secs = elapsed.as_secs_f64();
         let bitrate_bps = if elapsed_secs > 0.0 {
@@ -1070,24 +1182,28 @@ impl AdaptiveController {
             0
         };
 
-        let switching = lock_recover(&ctx.status).adaptive.switching;
         let next_profile = if switching {
             // 重启采集期间没有有效帧，重置连续计数以免把切换空窗算进坏/好样本。
             self.gate.reset_streak();
             None
         } else {
-            self.gate.observe(flowing && bad, good, now)
+            self.gate
+                .observe_with_cause(flowing && bad, good, now, cause)
         };
+        // 关键帧请求只服务传输侧卡顿(丢帧后等 IDR 恢复画面); 帧率瓶颈没丢帧, 不请求。
         let request_keyframe = !switching
             && next_profile.is_none()
             && flowing
-            && bad
+            && network_bad
             && self.gate.allow_keyframe_request(now);
 
         {
             let mut state = lock_recover(&ctx.status);
+            // 画面静止时采集线程不出帧, 实时 FPS 由这里兜底结算(否则停在旧值)
+            state.refresh_fps(now);
             state.bitrate_bps = bitrate_bps;
             state.dropped_frames = dropped_total;
+            state.link = self.tracker.link;
             if let Some(profile) = next_profile {
                 // 同一把状态锁内先下发采集目标，再更新展示并进入切换态，
                 // 保证前端看到的档位就是采集线程即将准备的新档位。
@@ -1105,6 +1221,15 @@ impl AdaptiveController {
         }
         emit_status(&ctx.events, &ctx.session_id, &ctx.serial, &ctx.status);
     }
+}
+
+/// 丢包率千分比(分母 = 收到 + 丢失); 分母为 0 视为无样本 → 0。u128 中间量避免饱和失真。
+fn loss_permille(received: u64, lost: u64) -> u16 {
+    let total = u128::from(received) + u128::from(lost);
+    if total == 0 {
+        return 0;
+    }
+    ((u128::from(lost) * 1000) / total).min(u128::from(u16::MAX)) as u16
 }
 
 fn spawn_adaptive_controller(
@@ -1258,9 +1383,30 @@ mod tests {
         }
 
         fn send_frame(&self, bytes: usize) {
+            self.send_frames(1, bytes);
+        }
+
+        /// 模拟一个采样周期内引擎发出 `count` 帧(自适应以"周期内 ≥ 15 帧"判定画面在动)。
+        fn send_frames(&self, count: usize, bytes: usize) {
             self.feedback.set_flowing(true);
-            self.feedback.record_sent(bytes);
+            for _ in 0..count {
+                self.feedback.record_sent(bytes);
+            }
             lock_recover(&self.status).frame_interval_ms = 33;
+        }
+
+        /// 模拟采集侧最近 1s 结算出的 FPS 与帧间隔; 窗口起点对齐到 tick 时刻,
+        /// 避免控制器的 refresh_fps 兜底在 tick 时把手工值结算掉。
+        fn set_capture_fps(&self, now: Instant, fps: u32, interval_ms: u32) {
+            let mut state = lock_recover(&self.status);
+            state.fps = fps;
+            state.frame_interval_ms = interval_ms;
+            state.fps_window_frames = 0;
+            state.fps_window_at = now;
+        }
+
+        fn clear_switching(&self) {
+            lock_recover(&self.status).adaptive.switching = false;
         }
 
         fn tick(&mut self, now: Instant) {
@@ -1362,6 +1508,7 @@ mod tests {
                     frames_decoded: decoded,
                     frames_dropped: dropped,
                     bytes_received: received * 50_000,
+                    ..Default::default()
                 });
             }
             harness.tick(now);
@@ -1417,6 +1564,7 @@ mod tests {
             frames_decoded: 30,
             frames_dropped: 0,
             bytes_received: 300_000,
+            ..Default::default()
         });
         harness.tick(now);
         assert!(!harness.control.take_keyframe_request());
@@ -1429,6 +1577,7 @@ mod tests {
             frames_decoded: 30,
             frames_dropped: 0,
             bytes_received: 600_000,
+            ..Default::default()
         });
         harness.tick(now);
         assert!(!harness.control.take_keyframe_request());
@@ -1441,10 +1590,302 @@ mod tests {
             frames_decoded: 30,
             frames_dropped: 0,
             bytes_received: 900_000,
+            ..Default::default()
         });
         harness.tick(now);
         assert!(harness.control.take_keyframe_request());
         assert_eq!(lock_recover(&harness.status).adaptive.level, 0);
+    }
+
+    /// 借鉴 DD-Remote "按延迟降档": 浏览器 getStats 的 ICE RTT 持续 ≥ 120ms → 降档,
+    /// 期间未切档的坏样本照常请求关键帧; 链路指标经 link 字段透出给 UI。
+    #[test]
+    fn adaptive_controller_degrades_on_round_trip_time() {
+        let mut harness = ControllerHarness::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        let mut keyframe_requests = 0u32;
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            // 帧全部送达(排除丢帧/缺口信号), 只有 RTT 恶化
+            harness.send_frames(40, 5_000);
+            harness.decode.update(DecodeTelemetry {
+                frames_received: 40 * (step as u64 + 1),
+                frames_decoded: 40 * (step as u64 + 1),
+                packets_received: 400 * (step as u64 + 1),
+                rtt_ms: 220,
+                ..Default::default()
+            });
+            harness.tick(now);
+            if harness.control.take_keyframe_request() {
+                keyframe_requests += 1;
+            }
+            if step + 1 < ADAPTIVE_BAD_SAMPLE_LIMIT {
+                let state = lock_recover(&harness.status);
+                assert_eq!(state.adaptive.level, 0);
+                assert_eq!(state.link.rtt_ms, 220, "链路 RTT 应实时透出");
+                assert_eq!(state.link.loss_permille, 0);
+            }
+        }
+        {
+            let state = lock_recover(&harness.status);
+            assert_eq!(state.adaptive.level, 1);
+            assert_eq!(state.adaptive.step, "frame-rate");
+            assert_eq!(state.adaptive.state, "degraded");
+            assert_eq!(state.adaptive.reason, Some("网络波动，已自动降低帧率"));
+        }
+        assert_eq!(harness.control.target_level(), 1);
+        assert!(keyframe_requests >= 1, "传输侧卡顿应触发关键帧请求");
+        assert_eq!(harness.events.last()["link"]["rttMs"], 220);
+
+        // 静态画面(周期只发 2 帧)下 RTT 再高也不降档: 我们几乎没发数据, 降档无济于事
+        let mut quiet = ControllerHarness::new(true, Quality::Sharp);
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            quiet.send_frames(2, 5_000);
+            quiet.decode.update(DecodeTelemetry {
+                frames_received: 2 * (step as u64 + 1),
+                frames_decoded: 2 * (step as u64 + 1),
+                rtt_ms: 220,
+                ..Default::default()
+            });
+            quiet.tick(now);
+        }
+        let state = lock_recover(&quiet.status);
+        assert_eq!(state.adaptive.level, 0, "低流量不判定网络信号");
+        assert_eq!(state.adaptive.state, "steady");
+        assert_eq!(state.link.rtt_ms, 220, "RTT 展示值仍刷新");
+    }
+
+    #[test]
+    fn adaptive_controller_degrades_on_packet_loss_and_freezes() {
+        // 周期丢包 10/110 ≈ 9%(千分比 90 ≥ 50): 帧计数全部正常, 只有 packetsLost 在涨
+        let mut harness = ControllerHarness::new(true, Quality::Balanced);
+        let mut now = Instant::now();
+        let (mut frames, mut packets, mut lost) = (0u64, 0u64, 0u64);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            harness.send_frames(30, 4_000);
+            frames += 30;
+            packets += 100;
+            lost += 10;
+            harness.decode.update(DecodeTelemetry {
+                frames_received: frames,
+                frames_decoded: frames,
+                packets_received: packets,
+                packets_lost: lost,
+                ..Default::default()
+            });
+            harness.tick(now);
+        }
+        let state = lock_recover(&harness.status);
+        assert_eq!(state.adaptive.level, 4);
+        assert_eq!(state.adaptive.step, "frame-rate");
+        assert_eq!(state.link.loss_permille, 90);
+        drop(state);
+        assert_eq!(harness.control.target_level(), 4);
+
+        // 1% 丢包(千分比 10 < 50)不触发
+        let mut tolerable = ControllerHarness::new(true, Quality::Balanced);
+        let (mut frames, mut packets, mut lost) = (0u64, 0u64, 0u64);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            tolerable.send_frames(30, 4_000);
+            frames += 30;
+            packets += 100;
+            lost += 1;
+            tolerable.decode.update(DecodeTelemetry {
+                frames_received: frames,
+                frames_decoded: frames,
+                packets_received: packets,
+                packets_lost: lost,
+                ..Default::default()
+            });
+            tolerable.tick(now);
+        }
+        assert_eq!(lock_recover(&tolerable.status).adaptive.level, 3);
+
+        // Chromium freezeCount 增量 = 可见卡顿 → 降档, 累计次数透出到 link
+        let mut frozen = ControllerHarness::new(true, Quality::Sharp);
+        let mut frames = 0u64;
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            frozen.send_frames(30, 4_000);
+            frames += 30;
+            frozen.decode.update(DecodeTelemetry {
+                frames_received: frames,
+                frames_decoded: frames,
+                freezes: step as u64 + 1,
+                ..Default::default()
+            });
+            frozen.tick(now);
+        }
+        let state = lock_recover(&frozen.status);
+        assert_eq!(state.adaptive.level, 1);
+        assert_eq!(state.link.freezes, 4);
+    }
+
+    /// 引擎发了、浏览器没收到 = 帧在链路上丢了(包丢失拼不完整, framesReceived 不计)。
+    /// 不依赖浏览器是否支持丢包字段, WebKit 也能用。
+    #[test]
+    fn adaptive_controller_degrades_when_sent_frames_never_arrive() {
+        let mut harness = ControllerHarness::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        let mut received = 0u64;
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            harness.send_frames(40, 5_000);
+            received += 15; // 62% 缺口 ≥ 40%
+            harness.decode.update(DecodeTelemetry {
+                frames_received: received,
+                frames_decoded: received,
+                ..Default::default()
+            });
+            harness.tick(now);
+        }
+        let state = lock_recover(&harness.status);
+        assert_eq!(state.adaptive.level, 1);
+        assert_eq!(state.adaptive.state, "degraded");
+        drop(state);
+        assert_eq!(harness.control.target_level(), 1);
+
+        // 12% 缺口在容忍带内
+        let mut partial = ControllerHarness::new(true, Quality::Sharp);
+        let mut received = 0u64;
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            partial.send_frames(40, 5_000);
+            received += 35;
+            partial.decode.update(DecodeTelemetry {
+                frames_received: received,
+                frames_decoded: received,
+                ..Default::default()
+            });
+            partial.tick(now);
+        }
+        assert_eq!(lock_recover(&partial.status).adaptive.level, 0);
+
+        // 低流量(周期 5 帧全丢)不满足 active 门槛, 不判缺口
+        let mut low = ControllerHarness::new(true, Quality::Sharp);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            low.send_frames(5, 5_000);
+            low.tick(now);
+        }
+        assert_eq!(lock_recover(&low.status).adaptive.level, 0);
+    }
+
+    /// RuntimeStatus.fps 接入策略: 画面确实在持续动但采集帧率不足目标 60%
+    /// → 手机编码器瓶颈 → 降档(先降目标帧率), 但不请求关键帧(没丢帧);
+    /// 静态画面/低目标档/固定画质设备都不判。
+    #[test]
+    fn adaptive_controller_steps_down_on_capture_fps_shortfall_without_keyframes() {
+        let mut harness = ControllerHarness::new(true, Quality::Sharp);
+        let mut now = Instant::now();
+        for step in 0..ADAPTIVE_BAD_SAMPLE_LIMIT {
+            now += Duration::from_millis(500);
+            harness.send_frame(5_000);
+            harness.set_capture_fps(now, 35, 28);
+            harness.tick(now);
+            assert!(
+                !harness.control.take_keyframe_request(),
+                "帧率瓶颈不是丢帧, 不应请求关键帧"
+            );
+            if step + 1 < ADAPTIVE_BAD_SAMPLE_LIMIT {
+                assert_eq!(lock_recover(&harness.status).adaptive.level, 0);
+            }
+        }
+        let state = lock_recover(&harness.status);
+        assert_eq!(state.adaptive.level, 1);
+        assert_eq!(state.adaptive.target_fps, 30);
+        assert_eq!(state.adaptive.step, "frame-rate");
+        assert_eq!(state.adaptive.state, "degraded");
+        assert_eq!(
+            state.adaptive.reason,
+            Some("手机输出帧率低于目标，已按实际帧率降低档位")
+        );
+        drop(state);
+        assert_eq!(harness.control.target_level(), 1);
+        assert_eq!(
+            harness.events.last()["adaptive"]["reason"],
+            "手机输出帧率低于目标，已按实际帧率降低档位"
+        );
+
+        // 切到 30fps 档后 35fps 已达标: 不再判坏, 停在该档不再往下掉
+        harness.clear_switching();
+        for _ in 0..8 {
+            now += Duration::from_millis(500);
+            harness.send_frame(5_000);
+            harness.set_capture_fps(now, 35, 28);
+            harness.tick(now);
+        }
+        assert_eq!(lock_recover(&harness.status).adaptive.level, 1);
+
+        // 边界: 恰好 60%(36/60)不算不足
+        let mut boundary = ControllerHarness::new(true, Quality::Sharp);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            boundary.send_frame(5_000);
+            boundary.set_capture_fps(now, 36, 28);
+            boundary.tick(now);
+        }
+        assert_eq!(lock_recover(&boundary.status).adaptive.level, 0);
+
+        // 静态画面: fps 归零、帧间隔秒级 → 不判
+        let mut idle = ControllerHarness::new(true, Quality::Sharp);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            idle.send_frame(5_000);
+            idle.set_capture_fps(now, 0, 950);
+            idle.tick(now);
+        }
+        assert_eq!(lock_recover(&idle.status).adaptive.level, 0);
+        assert_eq!(lock_recover(&idle.status).adaptive.state, "steady");
+
+        // 流畅档(目标 20fps)低于判定门槛, 不做帧率瓶颈判定
+        let mut speed = ControllerHarness::new(true, Quality::Speed);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            speed.send_frame(5_000);
+            speed.set_capture_fps(now, 5, 28);
+            speed.tick(now);
+        }
+        assert_eq!(lock_recover(&speed.status).adaptive.level, 6);
+
+        // 固定画质设备(iPhone/鸿蒙): 帧率低也不切档、不请求关键帧
+        let mut fixed = ControllerHarness::new(false, Quality::Sharp);
+        for _ in 0..ADAPTIVE_BAD_SAMPLE_LIMIT * 2 {
+            now += Duration::from_millis(500);
+            fixed.send_frame(5_000);
+            fixed.set_capture_fps(now, 20, 28);
+            fixed.tick(now);
+            assert!(!fixed.control.take_keyframe_request());
+        }
+        let state = lock_recover(&fixed.status);
+        assert_eq!(state.adaptive.level, 0);
+        assert_eq!(state.adaptive.state, "unsupported");
+    }
+
+    #[test]
+    fn loss_permille_handles_zero_denominator_and_total_loss() {
+        assert_eq!(loss_permille(0, 0), 0, "无样本");
+        assert_eq!(loss_permille(990, 10), 10);
+        assert_eq!(loss_permille(0, 500), 1000, "全丢");
+        assert_eq!(loss_permille(u64::MAX, u64::MAX), 500, "不溢出");
+    }
+
+    #[test]
+    fn adaptive_controller_settles_stale_fps_when_screen_goes_static() {
+        let mut harness = ControllerHarness::new(true, Quality::Balanced);
+        let now = Instant::now();
+        // 采集侧已结算出 30 FPS, 之后画面静止(不再有帧到达, 也就没有 mark_frame)
+        lock_recover(&harness.status).fps = 30;
+
+        harness.tick(now + Duration::from_millis(500));
+        assert_eq!(lock_recover(&harness.status).fps, 30, "窗口未满 1s 不改写");
+
+        harness.tick(now + Duration::from_millis(1100));
+        assert_eq!(lock_recover(&harness.status).fps, 0, "满 1s 无帧结算为 0");
+        assert_eq!(harness.events.last()["fps"], 0);
     }
 
     #[test]

@@ -148,6 +148,10 @@ impl MirrorProvider for AirPlayProvider {
         Err("请关闭 AirPlay 无线接收".into())
     }
 
+    fn check_components(&self) -> Result<(), String> {
+        super::component_store::require_components(&self.data_dir, &super::component_store::airplay_specs())
+    }
+
     fn prepare(
         &self,
         serial: &str,
@@ -157,39 +161,8 @@ impl MirrorProvider for AirPlayProvider {
         if serial != "receiver" && serial != "airplay-receiver" {
             return Err("AirPlay 接收会话标识无效".into());
         }
-        // 组件按需：缺失时自动下载（进度经 capture events 透出）
-        let missing = super::component_store::missing_specs(
-            &self.data_dir,
-            &super::component_store::airplay_specs(),
-        );
-        if !missing.is_empty() {
-            let events_for_download = Arc::clone(&capture.events);
-            let status_for_download = Arc::clone(&capture.status);
-            let session_for_download = capture.session_id.clone();
-            let serial_for_download = serial.to_string();
-            let stop_for_download = Arc::clone(&capture.stop);
-            super::component_store::download_all(
-                &self.data_dir,
-                &missing,
-                &|done, total| {
-                    super::events::update_and_emit(
-                        &events_for_download,
-                        &session_for_download,
-                        &serial_for_download,
-                        &status_for_download,
-                        |state| {
-                            state.progress_text = Some(format!(
-                                "正在下载 iPhone 无线投屏组件 {:.1}/{:.1} MiB",
-                                done as f64 / 1048576.0,
-                                total as f64 / 1048576.0,
-                            ));
-                        },
-                    );
-                },
-                &|| stop_for_download.load(Ordering::Acquire),
-            )
-            .map_err(|error| format!("iPhone 无线投屏组件下载失败：{error}"))?;
-        }
+        // 手动按需下载模型: 缺组件直接拦下(指引重新点功能入口)。start 入口已验过, 此处兜底。
+        super::component_store::require_components(&self.data_dir, &super::component_store::airplay_specs())?;
         let (receiver_path, bridge_path) = self.resources()?;
         let receiver_name = Self::receiver_name();
         let identity = Self::receiver_identity();
@@ -459,7 +432,8 @@ fn spawn_receiver_log_reader(
             } else if trimmed.contains("Address already in use")
                 || trimmed.contains("failed to register")
             {
-                let _ = errors.send("AirPlay 接收端口被占用或 Bonjour 注册失败".into());
+                // try_send: 通道满(重复端口错误刷屏)时丢行, 不反压阻塞 stderr 读线程
+                let _ = errors.try_send("AirPlay 接收端口被占用或 Bonjour 注册失败".into());
             }
             line.clear();
         }

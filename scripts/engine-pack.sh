@@ -15,9 +15,9 @@ TRIPLE="${1:?用法: $0 <target-triple>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${ENGINE_OUT_DIR:-$ROOT/target/engine-pack/$TRIPLE}"
 VERSION="$(cargo metadata --format-version 1 --no-deps --manifest-path src-tauri/Cargo.toml \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+  | python3 -c 'import json,sys; ps=json.load(sys.stdin)["packages"]; print(next(p["version"] for p in ps if p["name"]=="wlan-flash-transfer-tauri"))')"
 
-# 平段标识(与 src-tauri/src/share/engine_pack.rs 的 ENGINE_TARGET 字面量一一对应)
+# 平段标识(与 src-tauri/src/engine_pack.rs 的 ENGINE_TARGET 字面量一一对应)
 case "$TRIPLE" in
   aarch64-apple-darwin)  PLATFORM="darwin-aarch64" ;;
   x86_64-apple-darwin)   PLATFORM="darwin-x86_64" ;;
@@ -48,7 +48,7 @@ SHA="$(shasum -a 256 "$ZST" | awk '{print $1}')"
 echo
 echo "==> 引擎二进制: $(du -h "$BIN" | cut -f1)  能力包: $(du -h "$ZST" | cut -f1)"
 echo "==> 组件服务器上传路径: desktop-engine/engine-$VERSION-$PLATFORM.zst"
-echo "==> 回填 src-tauri/src/share/engine_pack.rs (platform=$PLATFORM version=$VERSION):"
+echo "==> 回填 src-tauri/src/engine_pack.rs (platform=$PLATFORM version=$VERSION):"
 echo "   size:   $SIZE"
 echo "   sha256: $SHA"
 echo

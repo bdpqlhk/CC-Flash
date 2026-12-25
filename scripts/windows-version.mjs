@@ -45,9 +45,15 @@ export function installer(v) {
 
 function main(mode) {
   const base = readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"$/m)[1];
+  if (mode === 'check-template') {
+    // CI 预检(不写任何文件): cli 内置 NSIS 模板漂移时在 main CI 报错, 不拖到发版日
+    installer(versions(base, base));
+    console.log('NSIS template OK');
+    return;
+  }
   const v = versions(base, process.env.CCFLASH_BUILD_VERSION);
   if (mode === 'expected') return console.log(v.fixed);
-  if (mode !== 'prepare') throw new Error('Expected prepare or expected');
+  if (mode !== 'prepare') throw new Error('Expected prepare, expected or check-template');
   const dir = resolve('target/windows-version');
   const template = installer(v);
   mkdirSync(dir, { recursive: true });

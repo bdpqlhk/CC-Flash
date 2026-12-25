@@ -164,7 +164,27 @@ test("phone mirror reports decoder telemetry and renders adaptive quality status
   assert.match(mirror, /原因：/);
   assert.match(mirror, /关键帧请求：\$\{adaptive\.keyframeRequests \?\? 0\} 次/);
   // 预览 fixture 必须补齐新字段，避免模板读取 undefined
-  assert.match(mirror, /bitrateBps: 6_400_000,[\s\S]*?frameIntervalMs: 36,[\s\S]*?droppedFrames: 0,[\s\S]*?adaptive: \{/);
+  assert.match(mirror, /bitrateBps: 6_400_000,[\s\S]*?frameIntervalMs: 36,[\s\S]*?droppedFrames: 0,[\s\S]*?link: \{ rttMs: 0, lossPermille: 0, freezes: 0 \},[\s\S]*?adaptive: \{/);
+
+  // 网络层信号(借鉴 DD-Remote 按延迟/卡顿降档): RTT 取选中 candidate-pair, 丢包/冻结取 inbound-rtp
+  assert.match(mirror, /function pickPairRttMs\(pairs, transport\)/);
+  assert.match(mirror, /entry\?\.type === "candidate-pair"/);
+  assert.match(mirror, /transport\?\.selectedCandidatePairId/);
+  assert.match(mirror, /pair\?\.currentRoundTripTime/);
+  assert.match(mirror, /Math\.round\(rtt \* 1000\) : 0/);
+  assert.match(mirror, /packetsLost: Math\.max\(0, Math\.round\(num\(report\.packetsLost\)\)\)/, "packetsLost 规范允许回落, 必须截 0");
+  assert.match(mirror, /freezes: num\(report\.freezeCount\)/);
+  assert.match(mirror, /freezeMs: Math\.round\(num\(report\.totalFreezesDuration\) \* 1000\)/);
+  assert.match(
+    mirror,
+    /invoke\("phone_mirror_telemetry_cmd",\s*\{[\s\S]*?bytesReceived:[\s\S]*?packetsReceived:[\s\S]*?packetsLost:[\s\S]*?freezes:[\s\S]*?freezeMs:[\s\S]*?rttMs: report\.rttMs/,
+  );
+  // 链路指标展示: tooltip 全量(含 0 丢包), 页脚只挑非零项
+  assert.match(mirror, /const linkInline = computed\(/);
+  assert.match(mirror, /const linkTitle = computed\(/);
+  assert.match(mirror, /`延迟 \$\{Math\.round\(rtt\)\} ms`/);
+  assert.match(mirror, /链路：\$\{linkTitle\.value\}/);
+  assert.match(mirror, /<template v-if="linkInline"> · \{\{ linkInline \}\}<\/template>/);
 });
 
 test("phone mirror adaptive badge uses skin status tokens only", () => {

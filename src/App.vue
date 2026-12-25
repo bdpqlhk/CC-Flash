@@ -1,7 +1,22 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from "vue";
 const RemoteWorkspace = defineAsyncComponent(() => import("./modules/RemoteWorkspace.vue"));
-const PhoneMirror = defineAsyncComponent(() => import("./modules/PhoneMirror.vue"));
+const mirrorCaptureDraft = ref(null);
+const PhoneMirror = defineAsyncComponent(async () => {
+  const { default: component, captureDraft } = await import("./modules/PhoneMirror.vue");
+  mirrorCaptureDraft.value = captureDraft;
+  return component;
+});
+const hasUnsavedMirrorRecording = computed(() => Boolean(mirrorCaptureDraft.value?.active || mirrorCaptureDraft.value?.pending));
+function warnBeforeRecordingLoss(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+watch(hasUnsavedMirrorRecording, (unsaved) => {
+  if (unsaved) window.addEventListener("beforeunload", warnBeforeRecordingLoss);
+  else window.removeEventListener("beforeunload", warnBeforeRecordingLoss);
+});
+onUnmounted(() => window.removeEventListener("beforeunload", warnBeforeRecordingLoss));
 // 二维码库只在需要出码时动态加载: 手机浏览器/聊天首屏不必下载 qrcode 整包,
 // 主 bundle 更小、首屏更快; 真正点二维码/桌面悬浮码时才拉取该 chunk。
 let qrLibPromise = null;
@@ -72,11 +87,12 @@ import {
 } from "./config";
 import { createPetActivityTracker } from "./pet-activity";
 import { checkedCommand, optIntoLan } from "./service-control.js";
+import { translateEngineMessage } from "./app/engineMessages.js";
 import { acquisitionViewCurrent, collectDroppedFiles, endpointKey, pinnedPeerAvailable, sameRoute, sortPeersForDisplay } from "./acquisition.js";
 import { downloadBlob } from "./browser-download.js";
 import { createShareTicketCache } from "./share-ticket-cache.js";
-import { discoveredPeer, checkReceiver, peerPolicy, identityError, fileReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
-import { checkCancellation, interruptUpload } from "./cancellation.js";
+import { discoveredPeer, checkReceiver, peerPolicy, identityError, uploadStatusReceipt, uploadPeerFile, deliverPeers } from "./peer-send.js";
+import { checkCancellation } from "./cancellation.js";
 import { readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
 import { diagTick } from "./diag.js";
@@ -105,6 +121,7 @@ import { useXfyunVoice } from "./app/useXfyunVoice.js";
 import { useChat } from "./app/useChat.js";
 import { useFiles } from "./app/useFiles.js";
 import { useUploads } from "./app/useUploads.js";
+import { sameFileScope, SHARE_RUN_HEADER, withFileAsset, withShareRun } from "./app/fileScope.js";
 import { usePetWindow } from "./app/usePetWindow.js";
 import { isImageFileName, decodeQrFromBlob, decodeQrFromCanvas, decodeFrame } from "./app/qrDecode.js";
 import { defineLayer, createLayerRegistry } from "./app/layers.js";
@@ -280,22 +297,39 @@ async function controlMobile(action) {
   // 停止/重启也要推进会话代际: 旧服务的迟到 loadFiles/loadChat 不能写进新会话。
   if (action !== "start") resetSessionState();
   ++bootGeneration;
+  const bridge = window.CCDevice;
+  const android = /Android/.test(navigator.userAgent);
+  const keepAlive = (method, ...args) => {
+    try { return bridge?.[method]?.(...args); } catch (e) { diagTick("app:catch", e); }
+  };
   try {
     if (action !== "start") {
       await checkedCommand(tauriInvoke, "control_stop_cmd", {}, "停止本机服务失败");
       running.value = false;
-      // Android 保活服务不会因 Rust HTTP 停止而自动结束, 会继续持有 Wake/Wifi/Multicast
-      // 锁。前端通过 WebView JS 接口同步停掉它(仅在 Android App 存在该接口)。
-      try { window.CCDevice?.stopKeepAlive?.(); } catch (e) { diagTick("app:catch", e); }
     }
     serverAddr.value = "";
     offline.value = false;
     mobileBootFailed.value = false;
     mobileStopped.value = action === "stop";
-    if (mobileStopped.value) return true;
+    if (mobileStopped.value) {
+      const saved = keepAlive("stopKeepAlive");
+      if (android && saved !== true) {
+        showToast("本机服务已停止，但未能确认已保存停止设置；下次打开应用时可能自动启动。", "error");
+        return false;
+      }
+      return true;
+    }
+    // Older Android bridges lack the transient API: leave keepalive alone rather than save a stop.
+    if (action === "restart") keepAlive("setKeepAlivePaused", true);
     await checkedCommand(tauriInvoke, "control_start_cmd", {}, "启动本机服务失败");
-    try { window.CCDevice?.startKeepAlive?.(); } catch (e) { diagTick("app:catch", e); }
+    const saved = action === "restart"
+      ? keepAlive("setKeepAlivePaused", false)
+      : keepAlive("startKeepAlive");
     if (!await initMobileLocal()) return false;
+    if (action === "start" && android && saved !== true) {
+      showToast("本机服务已启动，但未能确认已保存启动设置；下次打开应用时可能需要手动启动。", "error");
+      return false;
+    }
     showToast(action === "restart" ? "本机服务已重启" : "本机服务已启动");
     return true;
   } catch (e) {
@@ -315,22 +349,13 @@ let sessionEpoch = 0;   // 每次会话重置/断线重连自增: 旧请求的�
 const dirEpoch = ref(0);              // 共享目录代际: 只作废文件列表在途请求, 不牵连直发 pin
 function resetSessionState() {
   sessionEpoch++;
+  discardStaleUploads();
   uploadPinPaused.value = false;
   resetFilesInflight();
   resetChatInflight();
   statusRefreshing = false;
   statusFail = 0;   // 会话切换不复位会让旧代际失败计数残留(遍A低)
-  // 切换电脑地址前中止在途上传并释放 Blob/句柄, 否则旧连接的上传会继续跑、
-  // 屏幕常亮/保活也不会释放。必须明确告知用户 —— 静默清空会被误认为"已传完"。
-  const abortedUploads = uploads.value.filter(u => u.status === "uploading" || u.status === "waiting").length;
-  for (const u of uploads.value) {
-    if (u.xhr) interruptUpload(u);
-    u.file = null; u.xhr = null;
-  }
-  if (abortedUploads) showToast("连接已切换，上传已停止；已开始的上传请核对回执", "error");
   closePreview();
-  uploads.value = uploads.value.filter(u => u.status === "unknown");
-  updateWakeLock().catch(() => {});   // 清空上传后释放屏幕常亮/静音保活
   remoteFiles.value = [];
   fileEvents.value = [];
   filesTruncated.value = false;
@@ -432,6 +457,8 @@ function syncPinState(d) {
    429 = 配对码连续错进退避锁定 —— 若不当配对信号处理, 页面会静默退化成"已停止/无文件" */
 async function apiFetch(url, opts, timeoutMs = 30000) {
   const o = opts ? { ...opts } : {};
+  const isCurrent = o.isCurrent;
+  delete o.isCurrent;
   const headers = new Headers(o.headers || {});
   const usedPin = accessPin.value;   // 本次请求实际使用的码: 401 时据此判断是否该清除
   if (accessPin.value) headers.set("X-Access-Pin", accessPin.value);
@@ -470,7 +497,7 @@ async function apiFetch(url, opts, timeoutMs = 30000) {
       }
       // 只清除"这次请求所用的码"仍是当前码的情况: submitPin 成功后, 旧的在途请求
       // 迟到 401 不能把刚保存的新码清掉，否则配对成功后立刻又弹配对框
-      if (pinRequired && accessPin.value === usedPin && Date.now() >= pinSnoozeUntil) {
+      if (pinRequired && (!isCurrent || isCurrent()) && accessPin.value === usedPin && Date.now() >= pinSnoozeUntil) {
         dropAccessPin();
         needPin.value = true;
       }
@@ -664,7 +691,7 @@ const {
 
 const nickOpen = ref(false);          // 昵称设置弹框
 const nickDraft = ref("");            // 弹框草稿: 取消时丢弃, 不污染全局昵称
-const fileMenuName = ref("");         // 移动端文件行动作面板
+const fileMenu = ref(null);           // 移动端文件行动作面板
 const locatedName = ref("");          // “定位”高亮的文件
 const expandedGroups = ref({});       // 文件组展开状态
 const atBottom = ref(true);           // 时间线是否贴底
@@ -848,7 +875,12 @@ function saveNickAndClose() {
   saveNick();
   nickOpen.value = false;
 }
-function closeFileMenu() { fileMenuName.value = ""; }
+function closeFileMenu() {
+  if (!fileMenu.value) return;
+  fileMenu.value = null;
+  ++fileQrToken;
+  fileQrData.value = "";
+}
 function toggleGroup(batch) {
   expandedGroups.value = { ...expandedGroups.value, [batch]: !expandedGroups.value[batch] };
 }
@@ -1025,8 +1057,6 @@ async function applyShareDir(path) {
   const dirSwitchedReset = () => {
     resetFileBaseline();
     remoteFiles.value = [];
-    // 旧目录的完成卡按同名指向新目录可能存在的另一份文件: 只保留在途卡
-    uploads.value = uploads.value.filter((u) => u.status === "uploading" || u.status === "waiting");
     // 不用 sessionEpoch: 它会连带作废向其他设备直发/回执核对的 pin
     dirEpoch.value++;
     resetFilesInflight();
@@ -1200,7 +1230,7 @@ async function stopServer() {
    第一下复制、第二下冒泡到行触发打开文件 */
 function rowDblClick(e, f) {
   if (e.target.closest("button, label, .tx-thumb")) return;
-  if (isRealDesktop) openFile(f.name);
+  if (isRealDesktop) runAssetAction(f, openFile);
 }
 /* 问题反馈: 跳第三方收集表单(地址集中配置在 config.js FEEDBACK_URL, 桌面走系统浏览器) */
 function openFeedback() { openExternal(FEEDBACK_URL); }
@@ -1272,6 +1302,7 @@ const fileQrData = ref("");   // 命中的二维码内容; "" = 非图片/未命
    Android Chrome 的 capture=environment 直调后摄; iOS Safari 忽略该属性(给拍照/相册
    选择器, 功能可达但多一步)。相册选图是附赠能力: 截图里的二维码同样可识别。 */
 const qrScanOpen = ref(false);
+const qrCameraUnavailable = ref(false);
 let qrScanStream = null;
 let qrScanRaf = 0;
 
@@ -1286,7 +1317,7 @@ async function openQrScanner() {
     if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
       await openLiveQrScanner();
     } else {
-      pickQrPhoto();
+      pickQrPhoto(true);
     }
   } finally {
     qrScanOpening = false;
@@ -1300,6 +1331,8 @@ async function openLiveQrScanner() {
       video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
     });
   } catch (e) {
+    if (opening !== qrScanGen || document.visibilityState !== "visible") return;
+    qrCameraUnavailable.value = true;
     diagTick?.("app:qr-scan-open", e);
     const n = e && e.name;
     if (n === "NotAllowedError") showToast(/iPhone|iPad|iOS/i.test(navigator.userAgent)
@@ -1316,12 +1349,15 @@ async function openLiveQrScanner() {
     qrScanStream = null;
     return;
   }
+  qrCameraUnavailable.value = false;
   qrScanOpen.value = true;
   await nextTick();
+  if (opening !== qrScanGen) return;
   const video = document.querySelector(".qr-scan-video");
   if (!video) { stopQrScanner(); return; }
   video.srcObject = qrScanStream;
   try { await video.play(); } catch (_) {}
+  if (opening !== qrScanGen) return;
   // 解码循环(rAF 驱动, 每 ~100ms 解一帧); decodeFrame 已静态导入(与 qrDecode 的
   // 静态导出统一, 消除 vite 动态/静态重复 import 告警; jsQR 自身仍按需加载)
 
@@ -1335,8 +1371,8 @@ async function openLiveQrScanner() {
       ctx2d.drawImage(video, 0, 0);
       decodeFrame(ctx2d, canvas.width, canvas.height)
         .then((text) => {
-          if (text && qrScanOpen.value) {
-            qrScanOpen.value = false;
+          if (opening !== qrScanGen) return;
+          if (text) {
             stopQrScanner();
             chatInput.value = text.slice(0, cfg.value.msgMax);
             showToast("二维码内容已填入", "success");
@@ -1346,7 +1382,7 @@ async function openLiveQrScanner() {
         })
         .catch(() => {
           // 解码库动态加载失败(弱网/旧 chunk 404): 停止扫码并提示, 而非摄像头常亮黑屏
-          qrScanOpen.value = false;
+          if (opening !== qrScanGen) return;
           stopQrScanner();
           showToast("识别组件加载失败，请关闭后重试", "error");
         });
@@ -1366,13 +1402,14 @@ function stopQrScanner() {
 }
 
 /* 拍照识别: 系统相机拍一张(capture=environment)或相册选一张 →
-   先二维码(jsQR 多尺度+双极性), 未命中再走云端文字识别(百度通用文字识别, 电脑端配置凭证) → 填入输入框。
+   先在本地识别二维码；未命中时仅在用户确认后才发送图片给百度做云端文字识别。
    取消选择静默返回; 两路都失败提示重拍。原图先等比缩到 1600, 识别耗时与像素线性相关。 */
-function pickQrPhoto() {
+function pickQrPhoto(capture = false) {
+  const generation = ++qrScanGen;
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "image/*";
-  input.capture = "environment";
+  if (capture) input.capture = "environment";
   input.style.display = "none";
   document.body.appendChild(input);
   input.addEventListener("change", () => input.remove(), { once: true });
@@ -1397,11 +1434,13 @@ function pickQrPhoto() {
       cv.height = h;
       cv.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w, h);
       const qrText = await decodeQrFromCanvas(cv);
+      if (generation !== qrScanGen || document.visibilityState !== "visible") return;
       if (qrText) {
         chatInput.value = qrText.slice(0, cfg.value.msgMax);
         showToast("二维码内容已填入", "success");
         return;
       }
+      if (!window.confirm("本地未识别到二维码。是否将这张图片通过本机服务上传到百度云进行文字识别？选择取消不会上传图片。")) return;
       showToast("正在识别中…", "success", { ms: 4000 });
       // OCR 走云端百度通用文字识别: 拍照图(jpeg 1600px)→本机服务→百度→文字回传。
       // decodeQrFromCanvas 会就地缩小传入 canvas(1600→1200→900), 直接拿 cv 上传
@@ -1413,6 +1452,7 @@ function pickQrPhoto() {
       const b64source = await new Promise((resolve, reject) => {
         ocrCv.toBlob((bl) => (bl ? resolve(bl) : reject(new Error("canvas toBlob failed"))), "image/jpeg", 0.9);
       });
+      if (generation !== qrScanGen || document.visibilityState !== "visible") return;
       let r;
       try {
         r = await apiFetch(apiBase.value + API.ocrBaidu, {
@@ -1440,6 +1480,7 @@ function pickQrPhoto() {
         return;
       }
       const d = await r.json();
+      if (generation !== qrScanGen) return;
       if (!d.text) {
         showToast("未识别到文字，请对准后重拍（避免反光/模糊）", "error", { ms: 4000 });
         return;
@@ -1454,7 +1495,7 @@ function pickQrPhoto() {
   input.click();
 }
 let fileQrToken = 0;          // 菜单快速开关/换文件的竞态令牌: 慢解码不得覆盖新菜单
-async function detectFileQr(name) {
+async function detectFileQr(name, current, scope) {
   const token = ++fileQrToken;   // 先作废旧令牌: 非图片早返回也不让旧解码挂到新菜单
   fileQrData.value = "";
   if (!isDesktop || !isImageFileName(name)) return;
@@ -1467,15 +1508,16 @@ async function detectFileQr(name) {
   // 否则 GB 级改名图片会被整包 fetch+解码(第二轮深检 P2)
   if (!meta || meta.size > 20 * 1024 * 1024) return;
   try {
-    const r = await apiFetch(downloadUrl(name));
-    if (!r.ok || token !== fileQrToken) return;
+    const r = await apiFetch(withShareRun(downloadUrl(name), scope), { isCurrent: current });
+    if (!r.ok || token !== fileQrToken || !current()) return;
     const blob = await r.blob();
+    if (!current()) return;
     const data = await decodeQrFromBlob(blob);
-    if (token === fileQrToken && data) fileQrData.value = data;
+    if (token === fileQrToken && current() && data) fileQrData.value = data;
   } catch (_) { /* 静默: 识别不出就不显示菜单项 */ }
 }
 function copyFileQr() {
-  if (!fileQrData.value) return;
+  if (!fileQrData.value || !fileActionCurrent(contextMenu.value?.fileScope)) return;
   copyText(fileQrData.value, "二维码内容已复制");
   closeContextMenu();
   closeFileMenu();
@@ -1630,16 +1672,21 @@ function toggleSel(name) {
   selected.value = s;
 }
 function toggleAll() {
+  if (!pageFiles.value.length || !fileActionCurrent(pageFiles.value[0].fileScope)) return;
   const page = pageFiles.value.map(f => f.name);
   const allOn = page.length > 0 && page.every(n => selected.value.has(n));
   const s = new Set(selected.value);
   page.forEach(n => allOn ? s.delete(n) : s.add(n));
   selected.value = s;
 }
+function activateDrawerRow(f) {
+  if (mobileFileSelect.value) runAssetAction(f, toggleSel);
+  else if (filePanelIsSheet()) runAssetAction(f, openFileMenu);
+}
 
 
 /* ---------- 分享: 全平台统一复制纯链接 ---------- */
-async function shareFile(name) {
+async function shareFile(name, current = () => true, scope) {
   if (serviceDown()) { showToast(S.serviceStoppedShare, "error"); return; }
   if (!lanActive.value) {
     showToast(S.lanOnlyShare, "error");
@@ -1661,6 +1708,7 @@ async function shareFile(name) {
   const pinOn = !!(accessPin.value || pinCode.value || pinEnabled.value);
   if (pinOn) {
     ticket = shareTicketCache.take(name) || await shareTicketCache.issueCurrent(name);
+    if (!current()) return;
     if (!ticket || epoch !== shareTicketEpoch) { showToast("生成分享链接失败", "error"); return; }
     // 用掉缓存的同时后台换新票: 收件人下载会销票, 下次分享不能拿到死链
     prefetchShareTicket(name);
@@ -1669,7 +1717,7 @@ async function shareFile(name) {
     ? `${base}${API.download(name)}?ticket=${encodeURIComponent(ticket)}`
     : `${base}${API.download(name)}`;
   const displayName = name.split("/").pop() || name;
-  copyText(url, S.shareCopied(displayName));
+  copyText(withShareRun(url, scope), S.shareCopied(displayName));
 }
 
 /* 分享票据预取: 指针滑到「分享」按钮上就开票, 点击时命中缓存 → 复制在点击手势内
@@ -1737,25 +1785,30 @@ async function mediaUrl(name, inline = true) {
   return `${apiBase.value}${API.download(name)}?${inline ? "inline=1&" : ""}media=${encodeURIComponent(t)}`;
 }
 const thumbRetryCount = Object.create(null);
-async function loadThumb(name) {
+async function loadThumb(name, current) {
   if (!name || !isThumbable(name) || thumbSrcs.value[name]) return;
   // 移动壳本机服务尚未就绪时 apiBase 为空, 此时生成的相对 URL 必然 404
   if (isDesktop && !apiBase.value) return;
+  const scope = fileActionSnapshot();
+  const epoch = shareTicketEpoch;
+  const isCurrent = () => epoch === shareTicketEpoch && fileActionCurrent(scope) && (!current || current());
+  if (!isCurrent()) return;
   const url = await mediaUrl(name, true);
+  if (!isCurrent()) return;
   if (!url) {
     // 媒体令牌获取失败(瞬时断网/服务重启)后列表不变就不会再触发 loadThumb:
     // 短退避重试 3 次, 避免缩略图永久空白(2026-12-03 深查 P2)。
     const n = (thumbRetryCount[name] || 0) + 1;
     if (n <= 3 && !thumbSrcs.value[name]) {
       thumbRetryCount[name] = n;
-      setTimeout(() => { if (!thumbSrcs.value[name]) loadThumb(name); }, 3000 * n);
+      setTimeout(() => { if (isCurrent()) loadThumb(name, current); }, 3000 * n);
     }
     return;
   }
   delete thumbRetryCount[name];
-  thumbSrcs.value = { ...thumbSrcs.value, [name]: url };
+  thumbSrcs.value = { ...thumbSrcs.value, [name]: withShareRun(url, scope) };
 }
-function retryThumb(name) {
+function retryThumb(name, current) {
   if (!name) return;
   const now = Date.now();
   if (thumbRetryAt[name] && now - thumbRetryAt[name] < 2500) return;
@@ -1767,19 +1820,11 @@ function retryThumb(name) {
   }
   // ensureMediaToken 会在令牌过期时自动换新; 这里不逐张清 token,
   // 否则一批图片同时 401 会连续开很多媒体会话。
-  loadThumb(name);
+  loadThumb(name, current);
 }
 function prefetchShareTicket(name) {
   if (!(accessPin.value || pinCode.value || pinEnabled.value)) return Promise.resolve();
   return shareTicketCache.prefetch(name).catch(() => {});
-}
-function onDocShareHover(e) {
-  // 合并页 DOM: 分享按钮/文件名在 .tx-frow[data-file] 内; 旧 .fb-share/.file-row 已不存在
-  const btn = e.target && e.target.closest && e.target.closest(".tx-share, .tx-fname2");
-  if (!btn) return;
-  const row = btn.closest(".tx-frow");
-  const name = row && row.getAttribute("data-file");
-  if (name) prefetchShareTicket(name);
 }
 /* 当前页票据批量预取: 触屏没有 hover, 冷路径 await 会丢点击激活; 面板/列表加载时
    预先开好前 8 张票, 分享点击才能同步复制 */
@@ -1798,7 +1843,7 @@ function prefetchPageTickets(force = false) {
   // 失败请求一次性打进服务端失败计数, 把本机 IP 锁死 15s+ 指数退避。
   void (async () => {
     for (const f of pageFiles.value.slice(0, 10)) {
-      if (needPin.value || !(accessPin.value || pinCode.value || pinEnabled.value)) break;
+      if (!fileActionCurrent(f.fileScope) || needPin.value || !pinProtected()) break;
       await prefetchShareTicket(f.name);
     }
   })();
@@ -1861,6 +1906,7 @@ const previewErr = ref("");
 const previewLoading = ref(false);
 let previewSeq = 0;              // 预览代际: 迟到的旧文件文本响应不得覆盖新预览
 let previewAbort = null;
+let previewScope;
 let previewRetryAt = 0;
 function previewKindOf(n) {
   const e = extFor(n);
@@ -1874,6 +1920,7 @@ function closePreview() {
   previewSeq++;
   previewAbort?.abort();
   previewAbort = null;
+  previewScope = undefined;
   previewName.value = "";
   previewUrl.value = "";
   previewText.value = "";
@@ -1881,7 +1928,7 @@ function closePreview() {
   previewLoading.value = false;
   previewRetryAt = 0;
 }
-async function previewFileWeb(name) {
+async function previewFileWeb(name, current = () => true, scope) {
   if (serviceDown()) { showToast("服务已停止，无法预览", "error"); return; }
   markFileViewed(name);
   const kind = previewKindOf(name);
@@ -1889,7 +1936,7 @@ async function previewFileWeb(name) {
   // 直接走下载, 不用一个没有错误兜底的 iframe。
   if (!mobileShell && /Android/.test(navigator.userAgent) && kind === "pdf") {
     showToast(S.androidPdfHint, "success");
-    downloadFileWeb(name);
+    downloadFileWeb(name, current, scope);
     return;
   }
   // 移动壳(Android/iOS WebView)没有 PDF 渲染器: 交系统浏览器; 桌面壳的
@@ -1907,13 +1954,15 @@ async function previewFileWeb(name) {
     } else {
       url = await authedPreviewUrl(name);
     }
+    url = withShareRun(url, scope);
+    if (!current()) return;
     if (!url) {
       showToast(S.previewTicketFail, "error");
       return;
     }
     tauriInvoke("open_url_cmd", { url })
-      .then((d) => { if (!d || !d.ok) copyText(url, "已复制一次性预览链接，请在浏览器中打开"); })
-      .catch(() => copyText(url, "已复制一次性预览链接，请在浏览器中打开"));
+      .then((d) => { if (current() && (!d || !d.ok)) copyText(url, "已复制一次性预览链接，请在浏览器中打开"); })
+      .catch(() => { if (current()) copyText(url, "已复制一次性预览链接，请在浏览器中打开"); });
     return;
   }
   const meta = allFiles.value.find(f => f.name === name);
@@ -1927,8 +1976,8 @@ async function previewFileWeb(name) {
   previewAbort?.abort();
   previewAbort = null;
   // 预览/缩略图一律用媒体会话令牌, 不把长期 PIN 拼进 <img>/<video>/<iframe> URL。
-  const url = await authedPreviewUrl(name);
-  if (seq !== previewSeq) return;
+  const url = withShareRun(await authedPreviewUrl(name), scope);
+  if (seq !== previewSeq || !current()) return;
   if (!url) {
     showToast("生成预览链接失败，请重试", "error");
     return;
@@ -1938,7 +1987,7 @@ async function previewFileWeb(name) {
     const htimer = setTimeout(() => hctl.abort(), 10000);
     try {
       const h = await fetch(url, { method: "HEAD", signal: hctl.signal });
-      if (seq !== previewSeq) return;
+      if (seq !== previewSeq || !current()) return;
       if (!h.ok) { showToast(`预览失败：HTTP ${h.status}`, "error"); return; }
       const size = Number(h.headers.get("Content-Length") || 0);
       if (size > 2 * 1024 * 1024) {
@@ -1946,15 +1995,16 @@ async function previewFileWeb(name) {
         return;
       }
     } catch (e) {
-      if (seq === previewSeq) showToast("预览失败：请确认电脑端服务仍在运行", "error");
+      if (seq === previewSeq && current()) showToast("预览失败：请确认电脑端服务仍在运行", "error");
       return;
     } finally {
       clearTimeout(htimer);
     }
   }
-  if (seq !== previewSeq) return;
+  if (seq !== previewSeq || !current()) return;
   document.activeElement?.blur?.();   // 先收软键盘, 否则 100dvh 层会被顶掉一截
   previewName.value = name;
+  previewScope = scope;
   previewKind.value = kind;
   previewUrl.value = url;
   previewText.value = "";
@@ -1983,13 +2033,15 @@ async function retryPreview() {
   previewRetryAt = now;
   const seq = previewSeq;
   const name = previewName.value;
-  const url = await authedPreviewUrl(name);
+  const scope = previewScope;
+  if (scope && !fileActionCurrent(scope)) return;
+  const url = withShareRun(await authedPreviewUrl(name), scope);
   // 期间切到别的文件/关闭预览: 迟到的旧地址不得写进新预览
-  if (seq !== previewSeq || name !== previewName.value) return;
+  if (seq !== previewSeq || name !== previewName.value || (scope && !fileActionCurrent(scope))) return;
   if (url) { previewUrl.value = url; previewErr.value = ""; }
   else previewErr.value = "加载失败";
 }
-async function downloadFileWeb(name) {
+async function downloadFileWeb(name, current = () => true, scope) {
   markFileViewed(name);   // 下载与预览/打开一致: 点击后卡片置灰, 未处理的文件一眼可辨
   // iOS Safari + 访问令牌: 开票是网络 await, 程序化 <a download> 会丢用户激活被
   // 静默拦截。这里在点击手势内同步打开一个空白窗, 拿到票据后再导航它。
@@ -2001,15 +2053,15 @@ async function downloadFileWeb(name) {
   }
   let url = "";
   try {
-    url = await authedDownloadUrl(name);
+    url = withShareRun(await authedDownloadUrl(name), scope);
   } catch (e) {
     try { iosWin?.close(); } catch (_) { diagTick("app:catch", _); }
-    showToast(S.downloadTicketFail, "error");
+    if (current()) showToast(S.downloadTicketFail, "error");
     return;
   }
-  if (!url) {
+  if (!url || !current()) {
     try { iosWin?.close(); } catch (e) { diagTick("app:catch", e); }
-    showToast(S.downloadTicketFail, "error");
+    if (current()) showToast(S.downloadTicketFail, "error");
     return;
   }
   const base = name.split("/").pop() || name;   // download 属性不带子目录路径(部分移动端拒收)
@@ -2027,10 +2079,11 @@ async function downloadFileWeb(name) {
     // 系统浏览器历史/外部 App。
     tauriInvoke("open_url_cmd", { url })
       .then((d) => {
+        if (!current()) return;
         if (d && d.ok) showToast("已在系统浏览器打开下载");
         else copyText(url, "已复制下载链接，请在浏览器中打开");
       })
-      .catch(() => copyText(url, "已复制下载链接，请在浏览器中打开"));
+      .catch(() => { if (current()) copyText(url, "已复制下载链接，请在浏览器中打开"); });
     return;
   }
   // iOS Safari: HEAD 预检与 GET+blob 都会把下载推到 await 之后, 丢失用户激活,
@@ -2058,12 +2111,13 @@ async function downloadFileWeb(name) {
       const timer = setTimeout(() => ctl.abort(), 8000);
       const r = await fetch(url, { method: "HEAD", signal: ctl.signal });
       clearTimeout(timer);
+      if (!current()) return;
       if (!r.ok) {
         showToast(`下载失败：HTTP ${r.status}`, "error");
         return;
       }
     } catch (e) {
-      showToast("下载失败：连接超时，请确认电脑端服务已启动", "error");
+      if (current()) showToast("下载失败：连接超时，请确认电脑端服务已启动", "error");
       return;
     }
     nativeDownload(url, base);
@@ -2077,13 +2131,14 @@ async function downloadFileWeb(name) {
   const headTimer = setTimeout(() => headCtl.abort(), 10000);
   try {
     const h = await fetch(url, { method: "HEAD", signal: headCtl.signal });
+    if (!current()) return;
     if (!h.ok) {
       showToast(`下载失败：HTTP ${h.status}`, "error");
       return;
     }
     len = Number(h.headers.get("Content-Length") || 0);
   } catch (e) {
-    showToast("下载失败：连接超时，请确认电脑端服务已启动", "error");
+    if (current()) showToast("下载失败：连接超时，请确认电脑端服务已启动", "error");
     return;
   } finally {
     clearTimeout(headTimer);
@@ -2097,6 +2152,7 @@ async function downloadFileWeb(name) {
   }
   try {
     const { status, blob } = await downloadBlob(url);
+    if (!current()) return;
     if (status < 200 || status >= 300) {
       showToast(`下载失败：HTTP ${status}`, "error");
       return;
@@ -2109,8 +2165,10 @@ async function downloadFileWeb(name) {
     }
     showToast(`已下载：${name}${len ? " (" + fmtSize(len) + ")" : ""}`);
   } catch (e) {
+    if (!current()) return;
     // blob 阶段失败(内存/内核限制/超时): 原 ticket 已被上面的 GET 消费, 必须重新开票再交给浏览器
     const retryUrl = await authedDownloadUrl(name);
+    if (!current()) return;
     if (!nativeDownload(retryUrl, base)) {
       showToast(S.downloadTicketFail, "error");
       return;
@@ -2122,28 +2180,47 @@ async function downloadFileWeb(name) {
 /* ---------- 删除(单个 / 批量) ---------- */
 const delTargets = ref([]);
 const showDel = ref(false);
+const fileShareRun = ref("");
+let deleteSnapshot = null;
+const fileActionSnapshot = () => ({
+  run: fileShareRun.value, base: apiBase.value, session: sessionEpoch, dir: dirEpoch.value,
+  generation: listGeneration.value,
+});
+let verifiedUploadScope;
+// Capture the scope when the file list publishes its run, not when status reports reachability.
+watch(fileShareRun, run => { verifiedUploadScope = run ? fileActionSnapshot() : null; }, { flush: "sync" });
+const fileActionCurrent = snap => sameFileScope(snap, fileActionSnapshot()) && !serviceDown();
+function runAssetAction(asset, action) {
+  return withFileAsset(asset, fileActionCurrent, action);
+}
+const deleteAsset = (name, _, snap) => openDelete([name], snap);
 // 服务是否不可用: 桌面看 running(按钮直控), 网页看 offline(失联判定)
 function serviceDown() { return isDesktop ? !running.value : offline.value; }
+function uploadServiceDown() { return serviceDown() || offline.value; }
 // 服务不可用时先拦截删除, 给出友好提示, 而不是请求失败后报一串失败计数
 function offlineGuard() {
   if (!serviceDown()) return false;
   showToast("服务已停止，无法删除", "error");
   return true;
 }
-function confirmDelete(name) {
+function openDelete(targets, snap) {
   if (offlineGuard()) return;
-  delTargets.value = [name]; showDel.value = true;
+  if (!fileActionCurrent(snap)) return;
+  if (!snap.run) {
+    showToast("请刷新文件列表后重新确认删除；仍不可用时，请升级接收端", "error");
+    loadFiles(true);
+    return;
+  }
+  deleteSnapshot = snap;
+  delTargets.value = targets;
+  showDel.value = true;
 }
 function confirmDeleteSelected() {
-  if (!selected.value.size || offlineGuard()) return;
-  delTargets.value = [...selected.value];
-  showDel.value = true;
+  if (selected.value.size) openDelete([...selected.value], allFiles.value[0]?.fileScope);
 }
 
 function confirmDeleteAll() {
-  if (!allFiles.value.length || offlineGuard()) return;
-  delTargets.value = allFiles.value.map(f => f.name);
-  showDel.value = true;
+  if (allFiles.value.length) openDelete(allFiles.value.map(f => f.name), allFiles.value[0].fileScope);
 }
 
 /* 底部唯一删除按钮的三态: 未选→删除所有; 部分选中→删除选中; 选中=全部→删除全部。
@@ -2162,25 +2239,41 @@ function confirmDeleteBulk() {
   if (!selectedCount.value || allSelected.value) confirmDeleteAll();
   else confirmDeleteSelected();
 }
-function closeDel() { showDel.value = false; delTargets.value = []; }
+function closeDel() { showDel.value = false; delTargets.value = []; deleteSnapshot = null; }
 async function doDelete() {
   const targets = delTargets.value;
-  showDel.value = false;
-  if (offlineGuard()) return;   // 弹窗期间服务停掉的兜底
+  const snap = deleteSnapshot;
+  closeDel();
+  const current = () => !!snap?.run && fileActionCurrent(snap);
+  if (!targets.length || !current()) return;
   let ok = 0, fail = 0, gone = 0;
   const removed = new Set();
   for (const n of targets) {
+    if (!current()) return;
     try {
-      const r = await apiFetch(apiBase.value + API.del(n), { method: "DELETE" });
+      const r = await apiFetch(snap.base + API.del(n), {
+        method: "DELETE", redirect: "error", headers: { [SHARE_RUN_HEADER]: snap.run }, isCurrent: current,
+      });
+    const body = await r.json().catch(() => null);
+      if (!current()) return;
+      if (r.status === 412 || ((r.ok || r.status === 404) && body?.shareRun !== snap.run)) {
+        resetFilesInflight();
+        showToast(r.status === 404
+          ? "无法确认删除：请升级接收端并刷新列表后重新确认"
+          : "共享会话无法确认，请刷新列表后重新确认删除", "error");
+        loadFiles(true);
+        return;
+      }
       // 404 = 文件已不存在(列表过期/他端已删/同名改名的旧名): 视为已处理而非失败
       if (r.status === 404) { gone++; removed.add(n); continue; }
-      if (r.ok) { ok++; removed.add(n); } else fail++;
-    } catch (e) { fail++; }
+      if (r.ok && body?.ok === true) { ok++; removed.add(n); } else fail++;
+    } catch (e) { if (!current()) return; fail++; }
   }
+  if (!current()) return;
   // 删除后聊天里的文件卡片同步消失: remote 卡片由 loadFiles 过滤, 本机已上传
   // 卡片是本地队列, 不主动清理会一直停在时间线里(用户以为没删掉)
   if (removed.size) {
-    uploads.value = uploads.value.filter(u => u.status !== "done" || !removed.has(uploadName(u)));
+    uploads.value = uploads.value.filter(u => u.status !== "done" || !sameFileScope(u.fileScope, snap) || !removed.has(uploadName(u)));
     remoteFiles.value = remoteFiles.value.filter(c => !removed.has(c.name));
   }
   if (fail) showToast(`删除完成：成功 ${ok} 个，失败 ${fail} 个`, "error");
@@ -2205,14 +2298,16 @@ const {
   uploads, uploadPinPaused, uploadCount, uploadAvgPct,
   uploadRelName, uploadName, uploadDisplayName, uploadStatusText,
   pumpUploadQueue, handleFiles, cancelUpload, retryUpload, recheckUpload,
+  discardStaleUploads, resumeSuspendedUploads,
   lastSelfUploadAtOf,
   stableUploadId,
 } = useUploads({
-  apiFetch, apiBase, running,
+  apiFetch, running,
   deviceNick,
   mySenderId, accessPin, needPin,
-  sessionEpochOf: () => sessionEpoch,
-  serviceDownOf: () => serviceDown(),
+  fileScopeOf: fileActionSnapshot,
+  verifiedScopeOf: () => verifiedUploadScope,
+  serviceDownOf: uploadServiceDown,
   dropAccessPin,
   showToast, diagTick,
   updateWakeLock: () => updateWakeLock(),   // 晚定义依赖经箭头注入避免 TDZ
@@ -2446,10 +2541,10 @@ const { updateWakeLock, disposeKeepAlive } = useWakeLock({ uploads, diagTick });
 /* 当前可见的图片文件: 页面列表 + 时间线远端卡 + 本机上传完成卡 */
 const thumbNames = computed(() => {
   const names = new Set();
-  for (const f of pageFiles.value) if (isThumbable(f.name)) names.add(f.name);
-  for (const r of remoteFiles.value) if (isThumbable(r.name)) names.add(r.name);
+  for (const f of pageFiles.value) if (fileActionCurrent(f.fileScope) && isThumbable(f.name)) names.add(f.name);
+  for (const r of remoteFiles.value) if (fileActionCurrent(r.fileScope) && isThumbable(r.name)) names.add(r.name);
   for (const u of uploads.value) {
-    if (u.status === "done" && isThumbable(uploadName(u))) names.add(uploadName(u));
+    if (uploadAssetReady(u) && isThumbable(uploadName(u))) names.add(uploadName(u));
   }
   return [...names];
 });
@@ -2495,23 +2590,21 @@ function fileTone(name) {
   if (["jks", "keystore", "pem", "key"].includes(e)) return "key";
   return "file";
 }
-function openUpload(u) {
-  const n = uploadName(u);
-  if (!n) return;
-  markFileViewed(n);
-  if (isRealDesktop) openFile(n);
-  else downloadFileWeb(n);
+function uploadAssetReady(u) {
+  return u.status === "done" && !!u.fileScope?.run && fileActionCurrent(u.fileScope);
 }
-function openRemote(r) {
-  if (!r || !r.name) return;
-  markFileViewed(r.name);
-  if (isRealDesktop) openFile(r.name);
-  else downloadFileWeb(r.name);
+function uploadAsset(u) {
+  return uploadAssetReady(u) && uploads.value.includes(u)
+    ? { name: uploadName(u), fileScope: u.fileScope } : null;
+}
+function runUploadAction(u, action) { return runAssetAction(uploadAsset(u), action); }
+function openAsset(name, current, scope) {
+  return isRealDesktop ? openFile(name) : downloadFileWeb(name, current, scope);
 }
 /* 缩略图点击: 桌面交给系统程序打开; 浏览器端能内联预览就预览, 不能则下载。
    400ms 内同名连点只响应一次 —— 双击缩略图会连发 click, 否则会开两次预览/下载 */
 let thumbLast = { name: "", t: 0 };
-function openThumb(name) {
+function openThumb(name, current, scope) {
   if (!name) return;
   markFileViewed(name);
   const now = Date.now();
@@ -2519,22 +2612,18 @@ function openThumb(name) {
   thumbLast.name = name;
   thumbLast.t = now;
   if (isRealDesktop) openFile(name);
-  else if (isPreviewable(name)) previewFileWeb(name);
-  else downloadFileWeb(name);
+  else if (isPreviewable(name)) previewFileWeb(name, current, scope);
+  else downloadFileWeb(name, current, scope);
 }
-function shareUpload(u) {
-  const n = uploadName(u);
-  if (n) shareFile(n);
-}
-async function remoteFileExists(name) {
+async function remoteFileExists(name, current, snap) {
   try {
-    const r = await apiFetch(apiBase.value + API.download(name), { method: "HEAD" });
+    const r = await apiFetch(withShareRun(snap.base + API.download(name), snap), { method: "HEAD", isCurrent: current });
     return r.ok;
   } catch (e) {
     return false;
   }
 }
-async function locateFile(name) {
+async function locateFile(name, current, snap) {
   if (!name) return;
   // 点了定位就视为已查看: 文件卡同步置灰, 和预览/打开/复制保持一致
   markFileViewed(name);
@@ -2543,7 +2632,8 @@ async function locateFile(name) {
   openFilePanel();
   // 文件可能在系统共享文件夹/目录里被外部删除; 先向服务端确认并刷新列表,
   // 不存在时保持共享文件抽屉打开, 明确提示路径不可访问, 不再假装定位成功。
-  const [exists] = await Promise.all([remoteFileExists(name), loadFiles(true)]);
+  const [exists] = await Promise.all([remoteFileExists(name, current, snap), loadFiles(true)]);
+  if (!current()) return;
   if (!exists) {
     showToast("路径不存在或不可访问", "error");
     return;
@@ -2552,20 +2642,31 @@ async function locateFile(name) {
   if (idx >= 0) currentPage.value = Math.floor(idx / PAGE_SIZE) + 1;
   locatedName.value = name;
   nextTick(() => {
+    if (!current()) return;
     const el = [...document.querySelectorAll("[data-file]")].find(e => e.dataset.file === name);
     if (el) el.scrollIntoView({ block: "nearest" });
   });
-  setTimeout(() => { if (locatedName.value === name) locatedName.value = ""; }, 2600);
+  setTimeout(() => { if (current() && locatedName.value === name) locatedName.value = ""; }, 2600);
 }
-function locateUpload(u) { locateFile(uploadName(u)); }
-function openFileMenu(name) {
+function openFileMenu(name, current, snap) {
   blurMobileKeyboard();
-  fileMenuName.value = name;
-  detectFileQr(name);   // 手机 App: 长按图片即识别, 命中二维码才出菜单项
+  fileMenu.value = { ...snap, name };
+  detectFileQr(name, current, snap);   // 手机 App: 长按图片即识别, 命中二维码才出菜单项
   // 操作面板一打开就为这个文件开票: 用户随后点分享/下载时缓存已就绪，
   // 触屏冷路径不必在点击手势里 await 网络(也避免预取整页撞限流)。
   prefetchShareTicket(name);
 }
+function runFileMenuAction(action) {
+  const snap = fileMenu.value;
+  const qr = fileQrData.value;
+  closeFileMenu();
+  const current = () => fileActionCurrent(snap);
+  if (current()) action(snap.name, current, snap, qr);
+}
+const deleteFileFromMenu = () => runFileMenuAction((name, _, snap) => openDelete([name], snap));
+const copyQrFromMenu = () => runFileMenuAction((_, _current, _snap, qr) => {
+  if (qr) copyText(qr, "二维码内容已复制");
+});
 function isMine(m) {
   if (m && m.sender_id && mySenderId.value) return m.sender_id === mySenderId.value;
   // 旧消息没有 sender_id: 回退昵称比较(兼容历史数据)
@@ -2580,22 +2681,28 @@ function groupDone(items) { return (items || []).filter(u => u.status === "done"
 function groupErr(items) { return (items || []).filter(u => u.status === "error").length; }
 function groupStatusText(items) {
   const err = groupErr(items), done = groupDone(items);
+  const suspended = items.filter(u => u.status === "suspended").length;
   const unknown = items.filter(u => u.status === "unknown").length;
+  if (suspended) return `${done}/${items.length} 已上传，${suspended} 个已暂停`;
   if (unknown) return `${done}/${items.length} 已上传，${unknown} 个待核对`;
   if (err) return `${err} 个失败`;
   if (done >= (items || []).length) return "已上传";
   return `上传中 ${done}/${(items || []).length}`;
 }
-const timelineItems = computed(() => mergeTimeline({
-  chatMsgs: chatMsgs.value,
-  clearedTs: clearedTs.value,
-  chatHtml,
-  fileEvents: fileEvents.value,
-  uploads: uploads.value,
-  remoteFiles: remoteFiles.value,
-  pendingPeerOutcomes: pendingPeerOutcomes.value,
-  directReceipts: directReceipts.value,
-}));
+const timelineItems = computed(() => {
+  const scope = fileActionSnapshot();
+  const inScope = asset => sameFileScope(asset.fileScope, scope);
+  return mergeTimeline({
+    chatMsgs: chatMsgs.value,
+    clearedTs: clearedTs.value,
+    chatHtml,
+    fileEvents: fileEvents.value.filter(inScope),
+    uploads: uploads.value.filter(u => u.status === "suspended" || inScope(u)),
+    remoteFiles: remoteFiles.value.filter(inScope),
+    pendingPeerOutcomes: pendingPeerOutcomes.value,
+    directReceipts: directReceipts.value,
+  });
+});
 /* 手机/iOS 只渲染最近 140 条: 聊天 200 + 远端卡片 100 + 上传卡片 200 叠起来
    可达 500 条复杂 DOM, Safari 滚动会明显掉帧。数据本身不裁剪, 桌面端仍是全量。 */
 const MOBILE_TIMELINE_MAX = 140;
@@ -2655,6 +2762,17 @@ const chatMsgs = ref([]);          // 消息真源: useChat 写入, 水位/时�
 const clearedTs = ref(0);          // 清空显示水位: 时间戳口径, useChat 写入(见 clearChatDisplay)
 const clearedId = ref(0);          // 清空显示水位: 服务端消息 id 口径(时钟回拨免疫, 遍B中低1)
 const chatInput = ref("");
+const pwaChunkRecovery = ref(false);
+
+function reloadPwa() {
+  if (chatInput.value || manualText.value || manualFiles.value.length ||
+      manualSendOpen.value || manualSending.value || sending.value ||
+      uploads.value.some(({ status }) => status === "uploading" || status === "waiting")) {
+    showToast("请先保存或发送草稿，并等待当前传输完成，再刷新。", "error", { ms: 5000 });
+    return;
+  }
+  if (window.confirm("刷新会重新打开当前页面。请先保存其他未完成的工作。现在刷新？")) location.reload();
+}
 const chatInputEl = ref(null);
 // 与服务端一致的 Unicode 字符计数(不能直接用 .length: 浏览器按 UTF-16 码元算)
 const chatCharCount = computed(() => Array.from(chatInput.value || "").length);
@@ -3172,7 +3290,9 @@ async function peerUploadDone(p, uploadId, bytes, signal) {
     const r = await fetch(peerBase(p) + API.uploadStatus(uploadId), { ...peerPolicy, headers, signal: ctl.signal });
     if (!r.ok) throw new Error(String(r.status));
     const d = await r.json();
-    return d?.ok === true && d.done === false ? null : fileReceipt(d, bytes, true);
+    // 附近设备直发: 对端可能是旧版接收端(done:true 不带 publicationVerified),
+    // legacyTolerant 让跨版本回执核对不永久失败(2026-12-24 深检 P1-5)
+    return uploadStatusReceipt(d, bytes, true);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -3385,7 +3505,8 @@ const radarScanning = ref(false);
 /* ---------- 桌面 WebView 自定义右键菜单(替代 Reload 菜单) ---------- */
 const contextMenu = ref(null);
 function closeContextMenu() { contextMenu.value = null; }
-function onContextMenu(e) {
+function onContextMenu(e, asset) {
+  if (e.defaultPrevented) return;
   // 悬浮扫码球是独立 pet 窗: 右键弹原生双项菜单(打开共享文件夹 / 复制访问地址), 不再复用主窗菜单
   if (isQrPetWindow) {
     openPetContextMenu(e);   // 分支整段收编于 app/usePetWindow.js
@@ -3407,17 +3528,21 @@ function onContextMenu(e) {
   if (diagnosticsOpen.value || manualSendOpen.value || qrShow.value || previewName.value || needPin.value || showDel.value || introShow.value) return;
   e.preventDefault();
   const sel = String(window.getSelection()?.toString() || "").trim();
-  const fileEl = t && t.closest ? t.closest("[data-file]") : null;
-  const file = fileEl ? (fileEl.getAttribute("data-file") || "") : "";
-  if (file) prefetchShareTicket(file);   // 右键文件即预取票据，点“分享链接”时同步复制不吃 await 丢激活
+  const fileScope = asset?.fileScope;
+  const current = () => fileActionCurrent(fileScope);
+  const file = current() ? asset?.name : "";
   contextMenu.value = {
     x: Math.min(e.clientX, Math.max(8, window.innerWidth - 180)),
     y: Math.min(e.clientY, Math.max(8, window.innerHeight - 390)),
     hasSel: !!sel,
     sel,
     file,
+    fileScope,
   };
-  if (file) detectFileQr(file);   // 命中二维码的图片: 后台解码, 菜单项异步点亮
+  if (file) {
+    prefetchShareTicket(file);
+    detectFileQr(file, current, fileScope);
+  }
 }
 function ctxCopy() {
   const page = shareUrl.value && !shareUrl.value.includes("--") ? shareUrl.value : "";
@@ -3457,11 +3582,11 @@ function ctxPasteInput() {
   });
 }
 function ctxManualSend() { closeContextMenu(); openManualSend(); }
-function ctxFilePreview() { const n = contextMenu.value?.file; closeContextMenu(); if (n) previewFileWeb(n); }
-function ctxFileOpen() { const n = contextMenu.value?.file; closeContextMenu(); if (!n) return; if (isRealDesktop) openFile(n); else downloadFileWeb(n); }
-function ctxFileCopy() { const n = contextMenu.value?.file; closeContextMenu(); if (n) copyFileToClipboard(n); }
-function ctxFileShare() { const n = contextMenu.value?.file; closeContextMenu(); if (n) shareFile(n); }
-function ctxFileLocate() { const n = contextMenu.value?.file; closeContextMenu(); if (n) locateFile(n); }
+function runContextFileAction(action) {
+  const menu = contextMenu.value;
+  closeContextMenu();
+  return runAssetAction({ name: menu?.file, fileScope: menu?.fileScope }, action);
+}
 
 /* 周边设备手动刷新: 主动 probe + 拉设备表 + 本机心跳; probe 回包通常 <300ms */
 async function refreshDiscover() {
@@ -3648,7 +3773,7 @@ const layerRegistry = createLayerRegistry([
   defineLayer("autostartTip", { isOpen: () => !!showAutostartTip.value, close: () => { showAutostartTip.value = false; } }),
   defineLayer("pinDialog", { isOpen: () => !!pinDialogDevice.value, close: () => { pinDialogDevice.value = null; } }),
   defineLayer("history", { isOpen: () => !!historyOpen.value, close: () => { historyOpen.value = false; } }),
-  defineLayer("fileMenu", { isOpen: () => !!fileMenuName.value, close: () => { fileMenuName.value = ""; } }),
+  defineLayer("fileMenu", { isOpen: () => !!fileMenu.value, close: closeFileMenu }),
   defineLayer("plusPanel", { isOpen: () => !!plusOpen.value, close: () => { plusOpen.value = false; }, coversChat: false }),
   defineLayer("deviceInline", { isOpen: () => !!deviceInlineOpen.value, close: () => { deviceInlineOpen.value = false; } }),
   defineLayer("mobileFileSelect", { isOpen: () => !!mobileFileSelect.value, close: () => { mobileFileSelect.value = false; }, coversChat: false }),
@@ -4055,7 +4180,9 @@ function connectWs() {
   }
   wsUrl_ = url;
   try { ws = new WebSocket(url); } catch (_) { scheduleWsRetry(); return; }
+  let opened = false;
   ws.onopen = () => {
+    opened = true;
     wsRetryDelay = 1000;
     lastWsMsg = Date.now();
     applyWsMode();
@@ -4065,7 +4192,13 @@ function connectWs() {
     lastWsMsg = Date.now();   // 任何消息(含 hb 心跳)都证明连接活着
     try { wsBus.emit(JSON.parse(e.data)); } catch (_) {}
   };
-  ws.onclose = () => { ws = null; wsUrl_ = null; applyWsMode(); scheduleWsRetry(); };
+  ws.onclose = () => {
+    ws = null;
+    wsUrl_ = null;
+    if (opened) resetFilesInflight();
+    applyWsMode();
+    scheduleWsRetry();
+  };
   ws.onerror = () => { try { ws && ws.close(); } catch (_) { diagTick("app:catch", _); } };
 }
 
@@ -4083,7 +4216,7 @@ const {
   sessionEpochOf: () => sessionEpoch,
   recoveredOfflineOf: () => chatRecoveredOffline,
   clearRecoveredOffline: () => { chatRecoveredOffline = false; },
-  fileEvents, directReceipts, pendingPeerOutcomes, remoteFiles, timelineStart, loadMeta,
+  fileEvents, fileScopeOf: fileActionSnapshot, directReceipts, pendingPeerOutcomes, remoteFiles, timelineStart, loadMeta,
   seenWatermark: { seenChatId, setSeenToLatest, markChatSeen, resetSeen },
   atBottom, jumpCount,
   scrollChats, showToast,
@@ -4092,12 +4225,12 @@ const {
 });
 /* 文件列表读侧(useFiles): loadFiles/远端卡片派生/删除同步/分页清理, 见 app/useFiles.js;
    上传队列写侧见 app/useUploads.js。 */
-const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
+const { loadFiles, resetFileBaseline, resetFilesInflight, listGeneration } = useFiles({
   apiFetch, apiBase, running, isDesktop, deviceNick,
   sessionEpochOf: () => sessionEpoch,
   dirEpochOf: () => dirEpoch.value,
   clearedTsOf: () => clearedTs.value,
-  allFiles, filesTruncated, remoteFiles, refreshing,
+  allFiles, filesTruncated, remoteFiles, refreshing, fileShareRun,
   currentPage, totalPages, selected, loadMeta,
   uploads, uploadName,
   atBottom, jumpCount,
@@ -4106,6 +4239,16 @@ const { loadFiles, resetFileBaseline, resetFilesInflight } = useFiles({
   shareTicketCache, REMOTE_CARDS_MAX,
   markPetNotify, petActivity, isQrPetWindow,
 });
+watch([fileShareRun, dirEpoch, apiBase, listGeneration], ([run], [previousRun]) => {
+  if (fileMenu.value && !fileActionCurrent(fileMenu.value)) closeFileMenu();
+  if (contextMenu.value?.file && !fileActionCurrent(contextMenu.value.fileScope)) closeContextMenu();
+  if (showDel.value && !fileActionCurrent(deleteSnapshot)) closeDel();
+  closePreview();
+  locatedName.value = "";
+  discardStaleUploads();
+  clearShareTicketCache();
+  if (run && run !== previousRun) loadChat();
+}, { flush: "sync" });
 wsBus.on("ws:open", () => {
   // 服务端重启会清空内存票据: 重连即作废本地缓存, 避免分享出死链
   clearShareTicketCache();
@@ -4337,8 +4480,8 @@ onMounted(() => {
       const p = e.payload || {};
       p.success ? showToast("已下载到 " + (p.path || "下载目录")) : showToast("下载失败", "error");
     }).then((un) => { if (setupDisposed) un(); else unlistenDl = un; });
-    // 组件下载进度(引擎/adb/hdc/投屏组件 首用静默下载的可见性, 2026-12-23 A 档):
-    // 开始与完成各提示一次, 过程不刷屏; 完成即离线可用
+    // 组件下载进度(手动按需模型 2026-12-24: 用户在投屏页组件区点下载后, 这里给
+    // 全局轻提示; 开始与完成各一次, 过程不刷屏; 完成即离线可用)
     let lastComponentPct = -1;
     listen("component://progress", (e) => {
       const p = e.payload || {};
@@ -4359,6 +4502,7 @@ onMounted(() => {
     if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsMsg > WS_HB_TIMEOUT_MS) {
       // 半开连接 often 停在 CLOSING 且永远不触发 onclose: 必须主动清掉旧 socket、
       // 恢复轮询并排下一次退避重连, 不能只调用 ws.close()。
+      resetFilesInflight();
       closeWs(false);
       applyWsMode();
       scheduleWsRetry();
@@ -4372,9 +4516,6 @@ onMounted(() => {
   };
   document.addEventListener("keydown", f5);
   onMountedCleanup(() => document.removeEventListener("keydown", f5));
-  // 分享票据预取: 悬停到分享按钮即开票(见 prefetchShareTicket)
-  document.addEventListener("pointerover", onDocShareHover, true);
-  onMountedCleanup(() => document.removeEventListener("pointerover", onDocShareHover, true));
   // Esc 关闭最上层弹层(P2-9): 表在 setup 作用域(layerRegistry, 见 chatCovered 上方), 此处只挂监听。
   const escLayers = (e) => {
     layerRegistry.handleEscape(e);
@@ -4440,10 +4581,18 @@ onMounted(() => {
   if (!isQrPetWindow) {
     const onSwUpdate = () => showToast("界面已更新，刷新后生效", "success", {
       label: "刷新",
-      fn: () => { try { location.reload(); } catch (e) { diagTick("app:catch", e); } },
+      fn: reloadPwa,
     });
     window.addEventListener("ccflash:sw-update", onSwUpdate);
     onMountedCleanup(() => window.removeEventListener("ccflash:sw-update", onSwUpdate));
+    if (!isDesktop && !mobileShell && import.meta.env.PROD) {
+      const onChunkError = () => {
+        if (navigator.serviceWorker?.controller) pwaChunkRecovery.value = true;
+      };
+      // 不阻止 Vite 拒绝 Promise：各调用方仍须正常处理失败并清理资源。
+      window.addEventListener("vite:preloadError", onChunkError);
+      onMountedCleanup(() => window.removeEventListener("vite:preloadError", onChunkError));
+    }
   }
   // 窗口尺寸/横竖屏变化后重新量输入框高度: 手机键盘收起/旋转会改变可用宽度
   if (!isQrPetWindow) {
@@ -4630,6 +4779,18 @@ let lastForbiddenMsg = "";   // 403(公网未开令牌)去重: 同一文案只 t
 let statusRefreshing = false;   // 2.5s 定时器不等待上一次: 慢网下会叠 5 个在途并乱序覆盖
 let mobileReprobing = false;
 const offline = ref(false);   // 浏览器端与服务失联(服务停止/地址变更)
+watch(serviceDown, down => {
+  if (down) {
+    closeFileMenu();
+    closeDel();
+  }
+}, { flush: "sync" });
+watch([apiBase, uploadServiceDown], ([base, down], [oldBase, wasDown]) => {
+  if (base !== oldBase || down || wasDown) resetFilesInflight();
+  if (wasDown && !down) nextTick(() => { if (!uploadServiceDown() && !fileShareRun.value) loadFiles(); });
+}, { flush: "sync" });
+// A reachable endpoint isn't proof of identity. Wait for the fresh list to publish its run.
+watch([fileShareRun, listGeneration, uploadServiceDown, needPin, uploadPinPaused], resumeSuspendedUploads, { flush: "post" });
 // Synchronous revisions catch A → B → A while the picker or OS clipboard is open.
 watch([serviceDown, apiBase], () => roomRevision.value++, { flush: "sync" });
 watch(view, () => viewRevision.value++, { flush: "sync" });
@@ -4865,6 +5026,13 @@ async function refreshStatus() {
 
     <!-- ===== 主区 ===== -->
     <main class="main" :class="{ 'transfer-main': view === 'transfer', 'remote-main': view === 'remote', 'mirror-main': view === 'mirror', 'discover-main': view === 'discover', 'web': !isDesktop && !PREVIEW_REMOTE && !PREVIEW_MIRROR }">
+      <div v-if="view !== 'mirror' && hasUnsavedMirrorRecording" class="mirror-draft-notice">
+        <span role="status">
+          {{ mirrorCaptureDraft.saving ? "正在保存手机录屏…" : mirrorCaptureDraft.pending ? "手机录屏待保存。" : "正在结束手机录屏…" }}
+          刷新或退出会丢失未保存的录屏。
+        </span>
+        <button type="button" class="btn" @click="setView('mirror')">返回投屏保存</button>
+      </div>
       <!-- 顶部栏(桌面壳): 各页统一展示标题与地址; 传输页额外用房间头承载对话操作 -->
       <div v-if="isRealDesktop && view !== 'remote' && view !== 'mirror'" class="topbar">
         <div class="topbar-head">
@@ -5175,12 +5343,12 @@ async function refreshStatus() {
                   <span class="tx-ava" :title="it.r.uploader ? '上传者：' + it.r.uploader : '来自其他设备'">{{ avatarFor(it.r.uploader || '共享文件') }}</span>
                   <div class="tx-file-col">
                     <div class="tx-name"><span class="nm">{{ it.r.uploader || "其他设备" }}</span><span class="tm">{{ fmtTime(it.r.modified || it.r.ts) }}</span></div>
-                    <div class="tx-filecard" :data-file="it.r.name" :class="{ viewed: isFileViewed(it.r.name) }">
+                    <div class="tx-filecard" :data-file="it.r.name" :class="{ viewed: isFileViewed(it.r.name) }" @contextmenu="onContextMenu($event, it.r)">
                       <div class="tx-file-main">
                         <span class="tx-ficon clickable" :class="'tone-' + fileTone(it.r.name)"
                               :title="isRealDesktop ? '打开' : (isPreviewable(it.r.name) ? '预览' : '下载')"
-                              @click.stop="openThumb(it.r.name)">
-                          <img v-if="isImage(it.r.name) && thumbSrcs[it.r.name]" :src="thumbSrcs[it.r.name]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; retryThumb(it.r.name)" />
+                              @click.stop="runAssetAction(it.r, openThumb)">
+                          <img v-if="isImage(it.r.name) && thumbSrcs[it.r.name]" :src="thumbSrcs[it.r.name]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; runAssetAction(it.r, retryThumb)" />
                           <template v-else>{{ iconFor(it.r.name) }}</template>
                         </span>
                         <span class="tx-finfo">
@@ -5189,15 +5357,15 @@ async function refreshStatus() {
                         </span>
                       </div>
                       <div class="tx-file-actions">
-                        <button v-if="isRealDesktop" @click="openRemote(it.r)">打开</button>
+                        <button v-if="isRealDesktop" @click="runAssetAction(it.r, openFile)">打开</button>
                         <template v-else>
-                          <button v-if="isPreviewable(it.r.name)" @click="previewFileWeb(it.r.name)">预览</button>
-                          <button @click="downloadFileWeb(it.r.name)">下载</button>
+                          <button v-if="isPreviewable(it.r.name)" @click="runAssetAction(it.r, previewFileWeb)">预览</button>
+                          <button @click="runAssetAction(it.r, downloadFileWeb)">下载</button>
                         </template>
-                        <button v-if="isRealDesktop" @click="copyFileToClipboard(it.r.name)">复制</button>
-                        <button @pointerenter="prefetchShareTicket(it.r.name)" @click="shareFile(it.r.name)">分享</button>
-                        <button @click="locateFile(it.r.name)">定位</button>
-                        <button class="danger" @click="confirmDelete(it.r.name)">删除</button>
+                        <button v-if="isRealDesktop" @click="runAssetAction(it.r, copyFileToClipboard)">复制</button>
+                        <button @pointerenter="runAssetAction(it.r, prefetchShareTicket)" @click="runAssetAction(it.r, shareFile)">分享</button>
+                        <button @click="runAssetAction(it.r, locateFile)">定位</button>
+                        <button class="danger" @click="runAssetAction(it.r, deleteAsset)">删除</button>
                       </div>
                       <svg v-if="isFileViewed(it.r.name)" class="tx-stamp" viewBox="0 0 120 120" aria-hidden="true">
                         <circle cx="60" cy="60" r="54" class="tx-stamp-ring" />
@@ -5211,12 +5379,12 @@ async function refreshStatus() {
                 <div v-else-if="it.kind === 'file'" class="tx-file out">
                   <div class="tx-file-col">
                     <div class="tx-name"><span class="nm">{{ curNick }}</span><span class="tm">{{ fmtTime(it.u.doneAt ? it.u.doneAt / 1000 : it.u.t0) }}</span></div>
-                    <div class="tx-filecard" :data-file="uploadName(it.u)" :class="{ viewed: it.u.status === 'done' && isFileViewed(uploadName(it.u)) }">
+                    <div class="tx-filecard" :data-file="uploadAssetReady(it.u) ? uploadName(it.u) : undefined" :class="{ viewed: uploadAssetReady(it.u) && isFileViewed(uploadName(it.u)) }" @contextmenu="onContextMenu($event, uploadAsset(it.u))">
                       <div class="tx-file-main">
-                        <span class="tx-ficon" :class="['tone-' + fileTone(it.u.name), { clickable: it.u.status === 'done' }]"
-                              :title="it.u.status === 'done' ? (isRealDesktop ? '打开' : (isPreviewable(uploadName(it.u)) ? '预览' : '下载')) : ''"
-                              @click.stop="it.u.status === 'done' && openThumb(uploadName(it.u))">
-                          <img v-if="it.u.status === 'done' && isImage(it.u.name) && thumbSrcs[uploadName(it.u)]" :src="thumbSrcs[uploadName(it.u)]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; retryThumb(uploadName(it.u))" />
+                        <span class="tx-ficon" :class="['tone-' + fileTone(it.u.name), { clickable: uploadAssetReady(it.u) }]"
+                              :title="uploadAssetReady(it.u) ? (isRealDesktop ? '打开' : (isPreviewable(uploadName(it.u)) ? '预览' : '下载')) : ''"
+                              @click.stop="runUploadAction(it.u, openThumb)">
+                          <img v-if="uploadAssetReady(it.u) && isImage(it.u.name) && thumbSrcs[uploadName(it.u)]" :src="thumbSrcs[uploadName(it.u)]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; runUploadAction(it.u, retryThumb)" />
                           <template v-else>{{ iconFor(it.u.name) }}</template>
                         </span>
                         <span class="tx-finfo">
@@ -5227,19 +5395,23 @@ async function refreshStatus() {
                         <button v-else-if="it.u.status === 'error'" class="tx-fx tx-retry" @click="retryUpload(it.u)">重试</button>
                       </div>
                       <div v-if="it.u.status === 'uploading' || it.u.status === 'waiting'" class="tx-progress"><i :style="{ width: (it.u.pct || 0) + '%' }"></i></div>
-                      <div v-if="it.u.status === 'done'" class="tx-file-actions">
-                        <button v-if="isRealDesktop" @click="openUpload(it.u)">打开</button>
+                      <div v-if="uploadAssetReady(it.u)" class="tx-file-actions">
+                        <button v-if="isRealDesktop" @click="runUploadAction(it.u, openFile)">打开</button>
                         <template v-else>
-                          <button v-if="isPreviewable(uploadName(it.u))" @click="previewFileWeb(uploadName(it.u))">预览</button>
-                          <button @click="openUpload(it.u)">下载</button>
+                          <button v-if="isPreviewable(uploadName(it.u))" @click="runUploadAction(it.u, previewFileWeb)">预览</button>
+                          <button @click="runUploadAction(it.u, downloadFileWeb)">下载</button>
                         </template>
-                        <button v-if="isRealDesktop" @click="copyFileToClipboard(uploadName(it.u))">复制</button>
-                        <button @pointerenter="prefetchShareTicket(uploadName(it.u))" @click="shareUpload(it.u)">分享</button>
-                        <button @click="locateUpload(it.u)">定位</button>
-                        <button class="danger" @click="confirmDelete(uploadName(it.u))">删除</button>
+                        <button v-if="isRealDesktop" @click="runUploadAction(it.u, copyFileToClipboard)">复制</button>
+                        <button @pointerenter="runUploadAction(it.u, prefetchShareTicket)" @click="runUploadAction(it.u, shareFile)">分享</button>
+                        <button @click="runUploadAction(it.u, locateFile)">定位</button>
+                        <button class="danger" @click="runUploadAction(it.u, deleteAsset)">删除</button>
                       </div>
                       <div v-else-if="it.u.status === 'unknown'" class="tx-file-actions">
                         <button :disabled="it.u.checking" @click="recheckUpload(it.u)">核对回执</button>
+                        <button v-if="it.u.file" @click="cancelUpload(it.u)">移除</button>
+                      </div>
+                      <div v-else-if="it.u.status === 'suspended'" class="tx-file-actions">
+                        <button @click="cancelUpload(it.u)">移除</button>
                       </div>
                       <div v-else-if="it.u.status === 'error'" class="tx-file-actions">
                         <button @click="retryUpload(it.u)">重试</button>
@@ -5273,7 +5445,8 @@ async function refreshStatus() {
                           <button v-if="u.status === 'uploading' || u.status === 'waiting'" @click="cancelUpload(u)">✕</button>
                           <button v-else-if="u.status === 'error'" @click="retryUpload(u)">重试</button>
                           <button v-else-if="u.status === 'unknown'" :disabled="u.checking" @click="recheckUpload(u)">核对回执</button>
-                          <button v-else-if="u.status === 'done'" @click="locateUpload(u)">定位</button>
+                          <button v-else-if="uploadAssetReady(u)" @click="runUploadAction(u, locateFile)">定位</button>
+                          <button v-if="u.status === 'suspended' || (u.status === 'unknown' && u.file)" @click="cancelUpload(u)">移除</button>
                         </div>
                       </div>
                     </div>
@@ -5350,6 +5523,8 @@ async function refreshStatus() {
                           @mousedown.prevent @click.stop="openQrScanner">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="6" y="6" width="3.2" height="3.2" fill="currentColor" stroke="none"/><rect x="10.8" y="6" width="3.2" height="3.2" fill="currentColor" stroke="none"/><rect x="6" y="10.8" width="3.2" height="3.2" fill="currentColor" stroke="none"/><path d="M11.5 12h4.5"/><path d="M11.5 15.5h6"/></svg>
                   </button>
+                  <button v-if="scanEntryVisible && qrCameraUnavailable" type="button" class="btn"
+                          @mousedown.prevent @click.stop="pickQrPhoto()">选图识别</button>
                 </span>
               </div>
               <span v-if="chatInput" class="tx-char-count" :class="{ over: chatCharCount > cfg.msgMax }">{{ chatCharCount }} / {{ cfg.msgMax }}</span>
@@ -5426,49 +5601,49 @@ async function refreshStatus() {
                   <button class="btn btn-primary" @click="pickFiles(true)">上传文件</button>
                 </template>
               </div>
-              <div v-for="(f, idx) in pageFiles" :key="f.name" class="tx-frow" :class="{ located: locatedName === f.name }" :data-file="f.name" @dblclick="rowDblClick($event, f)">
+              <div v-for="(f, idx) in pageFiles" :key="f.name" class="tx-frow" :class="{ located: locatedName === f.name }" :data-file="f.name" @dblclick="rowDblClick($event, f)" @contextmenu="onContextMenu($event, f)">
                 <span v-if="mobileTabbed" class="m-file-no">{{ String(idx + 1).padStart(2, "0") }}</span>
                 <label class="tx-check" @click.stop>
-                  <input type="checkbox" :checked="selected.has(f.name)" @change="toggleSel(f.name)" />
+                  <input type="checkbox" :checked="selected.has(f.name)" @change="runAssetAction(f, toggleSel)" />
                 </label>
                 <div class="tx-thumb clickable" :class="'tone-' + fileTone(f.name)"
                      :title="isRealDesktop ? '打开' : (isPreviewable(f.name) ? '预览' : '下载')"
-                     @click="openThumb(f.name)">
+                     @click="runAssetAction(f, openThumb)">
                   <span>{{ iconFor(f.name) }}</span>
-                  <img v-if="isImage(f.name) && thumbSrcs[f.name]" :src="thumbSrcs[f.name]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; retryThumb(f.name)" />
+                  <img v-if="isImage(f.name) && thumbSrcs[f.name]" :src="thumbSrcs[f.name]" loading="lazy" decoding="async" alt="" @load="$event.target.style.display = ''" @error="$event.target.style.display = 'none'; runAssetAction(f, retryThumb)" />
                 </div>
                 <div class="tx-finfo2" :class="{ 'mobile-tap': isNarrow }"
                      :role="isNarrow ? 'button' : undefined" :tabindex="isNarrow ? 0 : undefined"
-                     @click="mobileFileSelect ? toggleSel(f.name) : (filePanelIsSheet() && openFileMenu(f.name))"
-                     @keydown.enter.prevent="mobileFileSelect ? toggleSel(f.name) : (filePanelIsSheet() && openFileMenu(f.name))"
-                     @keydown.space.prevent="mobileFileSelect ? toggleSel(f.name) : (filePanelIsSheet() && openFileMenu(f.name))">
-                  <div class="tx-fname2" :title="f.name">{{ f.name }}</div>
+                     @click="activateDrawerRow(f)"
+                     @keydown.enter.prevent="activateDrawerRow(f)"
+                     @keydown.space.prevent="activateDrawerRow(f)">
+                  <div class="tx-fname2" :title="f.name" @pointerenter="runAssetAction(f, prefetchShareTicket)">{{ f.name }}</div>
                   <div class="tx-fmeta2">{{ fmtSize(f.size) }} · {{ fmtTime(f.modified) }}</div>
                   <div v-if="mobileTabbed" class="m-pbar" aria-hidden="true"><i style="width:100%"></i></div>
                 </div>
                 <div class="tx-frow-acts">
-                  <button v-if="filePanelIsSheet()" title="更多" :aria-label="'更多操作：' + f.name" @click="openFileMenu(f.name)">⋯</button>
+                  <button v-if="filePanelIsSheet()" title="更多" :aria-label="'更多操作：' + f.name" @click="runAssetAction(f, openFileMenu)">⋯</button>
                   <template v-else>
                     <template v-if="isRealDesktop">
-                      <button title="打开" aria-label="打开" @click="openFile(f.name)">
+                      <button title="打开" aria-label="打开" @click="runAssetAction(f, openFile)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg>
                       </button>
-                      <button title="复制到剪贴板" aria-label="复制到剪贴板" @click="copyFileToClipboard(f.name)">
+                      <button title="复制到剪贴板" aria-label="复制到剪贴板" @click="runAssetAction(f, copyFileToClipboard)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                       </button>
                     </template>
                     <template v-else>
-                      <button v-if="isPreviewable(f.name)" title="预览" aria-label="预览" @click="previewFileWeb(f.name)">
+                      <button v-if="isPreviewable(f.name)" title="预览" aria-label="预览" @click="runAssetAction(f, previewFileWeb)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                       </button>
-                      <button title="下载" aria-label="下载" @click="downloadFileWeb(f.name)">
+                      <button title="下载" aria-label="下载" @click="runAssetAction(f, downloadFileWeb)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                       </button>
                     </template>
-                    <button class="tx-share" title="分享" aria-label="分享" @click="shareFile(f.name)">
+                    <button class="tx-share" title="分享" aria-label="分享" @pointerenter="runAssetAction(f, prefetchShareTicket)" @click="runAssetAction(f, shareFile)">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                     </button>
-                    <button class="danger" title="删除" aria-label="删除" @click="confirmDelete(f.name)">
+                    <button class="danger" title="删除" aria-label="删除" @click="runAssetAction(f, deleteAsset)">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                     </button>
                   </template>
@@ -5497,20 +5672,20 @@ async function refreshStatus() {
           <div v-if="isNarrow && fileSheetOpen && !mobileTabbed" class="tx-sheet-backdrop" @click="fileSheetOpen = false"></div>
         </div>
 
-        <div v-if="fileMenuName" class="tx-action-overlay" @click.self="closeFileMenu">
+        <div v-if="fileMenu" class="tx-action-overlay" @click.self="closeFileMenu">
           <div class="tx-action-sheet">
-            <div class="tx-action-title">{{ fileMenuName }}</div>
+            <div class="tx-action-title">{{ fileMenu.name }}</div>
             <template v-if="isRealDesktop">
-              <button @click="openFile(fileMenuName); closeFileMenu()">打开</button>
-              <button @click="copyFileToClipboard(fileMenuName); closeFileMenu()">复制文件</button>
+              <button @click="runFileMenuAction(openFile)">打开</button>
+              <button @click="runFileMenuAction(copyFileToClipboard)">复制文件</button>
             </template>
             <template v-else>
-              <button v-if="isPreviewable(fileMenuName)" @click="previewFileWeb(fileMenuName); closeFileMenu()">预览</button>
-              <button @click="downloadFileWeb(fileMenuName); closeFileMenu()">下载</button>
+              <button v-if="isPreviewable(fileMenu.name)" @click="runFileMenuAction(previewFileWeb)">预览</button>
+              <button @click="runFileMenuAction(downloadFileWeb)">下载</button>
             </template>
-            <button @click="shareFile(fileMenuName); closeFileMenu()">分享</button>
-            <button v-if="fileQrData" @click="copyFileQr()">识别图中二维码</button>
-            <button class="danger" @click="confirmDelete(fileMenuName); closeFileMenu()">删除</button>
+            <button @click="runFileMenuAction(shareFile)">分享</button>
+            <button v-if="fileQrData" @click="copyQrFromMenu">识别图中二维码</button>
+            <button class="danger" @click="deleteFileFromMenu">删除</button>
             <button @click="closeFileMenu">取消</button>
           </div>
         </div>
@@ -5931,11 +6106,11 @@ async function refreshStatus() {
   <div v-if="contextMenu" class="ctx-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
        role="menu" @click.stop @contextmenu.prevent>
     <template v-if="contextMenu.file">
-      <button v-if="isPreviewable(contextMenu.file)" role="menuitem" @click="ctxFilePreview">预览文件</button>
-      <button role="menuitem" @click="ctxFileOpen">{{ isRealDesktop ? "打开文件" : "下载文件" }}</button>
-      <button v-if="isRealDesktop" role="menuitem" @click="ctxFileCopy">复制文件</button>
-      <button role="menuitem" @click="ctxFileShare">分享链接</button>
-      <button role="menuitem" @click="ctxFileLocate">定位文件</button>
+      <button v-if="isPreviewable(contextMenu.file)" role="menuitem" @click="runContextFileAction(previewFileWeb)">预览文件</button>
+      <button role="menuitem" @click="runContextFileAction(openAsset)">{{ isRealDesktop ? "打开文件" : "下载文件" }}</button>
+      <button v-if="isRealDesktop" role="menuitem" @click="runContextFileAction(copyFileToClipboard)">复制文件</button>
+      <button role="menuitem" @click="runContextFileAction(shareFile)">分享链接</button>
+      <button role="menuitem" @click="runContextFileAction(locateFile)">定位文件</button>
       <button v-if="isDesktop && fileQrData" role="menuitem" @click="copyFileQr">识别图中二维码</button>
       <span class="ctx-sep"></span>
     </template>
@@ -6160,7 +6335,7 @@ async function refreshStatus() {
   </div>
 
   <!-- 删除确认: 与统一确认框同款结构, 图标/间距/按钮布局一致 -->
-  <div v-if="showDel" class="dialog-overlay app-confirm-overlay" @click.self="showDel = false">
+  <div v-if="showDel" class="dialog-overlay app-confirm-overlay" @click.self="closeDel">
     <div class="dialog-box app-confirm danger" role="alertdialog" aria-modal="true">
       <div class="app-confirm-ic" aria-hidden="true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M7 7l1 13h8l1-13"/><line x1="10" y1="11" x2="10" y2="16"/><line x1="14" y1="11" x2="14" y2="16"/></svg>
@@ -6170,7 +6345,7 @@ async function refreshStatus() {
         ? `确定删除${delTargets.length >= allFiles.length ? "全部" : "选中的"} ${delTargets.length} 个文件吗？此操作不可撤销。`
         : `确定删除 ${delTargets[0]} 吗？此操作不可撤销。` }}</p>
       <div class="dialog-actions">
-        <button class="btn btn-ghost" @click="showDel = false">取消</button>
+        <button class="btn btn-ghost" @click="closeDel">取消</button>
         <button class="btn btn-danger" @click="doDelete">删除</button>
       </div>
     </div>
@@ -6261,6 +6436,7 @@ async function refreshStatus() {
     <!-- 文案分工: 标题=状态, line=原因, sub=下一步; 浏览器端保持每行单行不折 -->
     <p class="ns-line">{{ mobileShell ? "与本机服务的连接已断开" : "服务可能已停止，或电脑地址已变更" }}</p>
     <p class="ns-sub">{{ mobileShell ? "本地服务可能正在重启，请稍候或点下方重试" : "请在电脑上查看最新地址后重新打开本页" }}</p>
+    <p v-if="uploads.some(u => u.status === 'suspended')" class="ns-sub">上传已暂停，未完成的任务仍保留在此页面。</p>
     <button v-if="mobileShell" class="btn btn-primary" style="margin-top:18px" @click="retryMobileLocal">重新启动本机服务</button>
   </div>
 
@@ -6314,6 +6490,14 @@ async function refreshStatus() {
     </div>
   </div>
 
+  <div v-if="pwaChunkRecovery" class="toast-container" style="top:max(12px, env(safe-area-inset-top));bottom:auto">
+    <div class="toast-msg toast-error">
+      <span role="status">页面组件加载失败，可能有新版本。请保存当前工作后手动刷新。</span>
+      <button type="button" class="toast-act" @click="reloadPwa">刷新页面</button>
+      <button type="button" class="toast-act" @click="pwaChunkRecovery = false">稍后</button>
+    </div>
+  </div>
+
   <!-- 摄像头扫码(手机浏览器): 全屏相机取景 + jsQR 实时解码 → 填入输入框 -->
   <div v-if="qrScanOpen" class="qr-scan-overlay" @click.self="stopQrScanner">
     <video class="qr-scan-video" autoplay playsinline muted></video>
@@ -6325,3 +6509,21 @@ async function refreshStatus() {
   </div>
 
 </template>
+
+<style>
+.mirror-draft-notice {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--warning);
+  background: var(--card);
+  color: var(--text);
+}
+</style>

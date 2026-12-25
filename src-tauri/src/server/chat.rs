@@ -72,11 +72,8 @@ pub(crate) async fn file_scope(share: &Path) -> String {
     format!("{:x}:", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
-// 仅成功加载或确认首次创建后发布可写路径。异步任务和退出 flush 都不能
-// 重新推导路径：未初始化、目录不可用或加载失败时，原件留在原位供重启恢复。
+// 仅成功加载或确认首次创建后发布可写路径。
 pub(crate) static FILE_HISTORY: OnceLock<PathBuf> = OnceLock::new();
-pub(crate) static CHAT_HISTORY: OnceLock<PathBuf> = OnceLock::new();
-pub(crate) static CHAT_ID_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn load_persistent<T: Default + serde::de::DeserializeOwned>(
     writable: &OnceLock<PathBuf>,
@@ -96,15 +93,7 @@ pub(super) fn load_persistent_at<T: Default + serde::de::DeserializeOwned>(
     writable: &OnceLock<PathBuf>,
     path: PathBuf,
 ) -> T {
-    let result = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "解析失败"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-            _ => Err("读取失败"),
-        },
-        Err(_) => Err("读取失败"),
-    };
-    match result {
+    match read_persistent_at(&path) {
         Ok(value) => {
             let _ = writable.set(path);
             value
@@ -119,22 +108,30 @@ pub(super) fn load_persistent_at<T: Default + serde::de::DeserializeOwned>(
     }
 }
 
+fn read_persistent_at<T: Default + serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<T, &'static str> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "解析失败"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            _ => Err("读取失败"),
+        },
+        Err(_) => Err("读取失败"),
+    }
+}
+
 pub(crate) fn file_events() -> &'static Mutex<VecDeque<StoredFileEvent>> {
     static F: OnceLock<Mutex<VecDeque<StoredFileEvent>>> = OnceLock::new();
     F.get_or_init(|| Mutex::new(load_persistent(&FILE_HISTORY, "file-history.json")))
 }
 
-/// 聊天 id 高水位持久化: 删除当前最大 id 后重启, 只按历史 max 续号会复用
-/// 已删除消息的 id, 另一台仍缓存旧 id 的离线设备再发 DELETE 会误删新消息。
-pub(crate) fn load_chat_next_id() -> u64 {
-    load_persistent(&CHAT_ID_FILE, "chat-next-id")
-}
-
 pub(crate) fn schedule_chat_next_id_save(id: u64) {
     static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(path) = CHAT_ID_FILE.get() else {
+    let Some(Some(paths)) = CHAT_STORAGE.paths.get() else {
         return;
     };
+    let path = &paths.next_id;
     if PENDING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -168,14 +165,12 @@ pub(crate) fn schedule_chat_next_id_save(id: u64) {
     });
 }
 
-pub(crate) fn load_chat_history() -> VecDeque<ChatMsg> {
-    let mut q: VecDeque<ChatMsg> = load_persistent(&CHAT_HISTORY, "chat-history.json");
-    let mut total = chat_history_chars(&q);
+fn trim_chat_history(q: &mut VecDeque<ChatMsg>) {
+    let mut total = chat_history_chars(q);
     while q.len() > CHAT_MAX || total > CHAT_TOTAL_MAX_CHARS {
         let Some(old) = q.pop_front() else { break };
         total = total.saturating_sub(chat_msg_chars(&old));
     }
-    q
 }
 
 /// 聊天历史落盘串行化: 调用方在锁内只做内存序列化, 慢磁盘 IO 交给 spawn_blocking。
@@ -233,9 +228,10 @@ pub(crate) fn persist_chat_snapshot(path: &Path, seq: u64, json: &[u8]) {
 }
 
 pub(crate) fn schedule_chat_save(seq: u64, json: Option<Vec<u8>>) {
-    let (Some(path), Some(json)) = (CHAT_HISTORY.get(), json) else {
+    let (Some(Some(paths)), Some(json)) = (CHAT_STORAGE.paths.get(), json) else {
         return;
     };
+    let path = &paths.history;
     let task = move || {
         // 300ms 合并窗口: 连续发送/粘贴时只落最新快照(序号检查会跳过旧任务),
         // 避免 20 万字消息配合大历史时每条都整段重写 + fsync。
@@ -372,19 +368,135 @@ pub(crate) fn chat_history_chars(q: &VecDeque<ChatMsg>) -> usize {
     q.iter().map(chat_msg_chars).sum()
 }
 
+struct ChatPaths {
+    history: PathBuf,
+    next_id: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum ChatAccess {
+    Read,
+    Write,
+}
+
+#[derive(Default)]
+struct ChatStorage {
+    log: Mutex<VecDeque<ChatMsg>>,
+    readable: OnceLock<()>,
+    // Published only after both files are read and the recovered state is installed.
+    // A published None is the in-memory backend used by existing unit tests.
+    paths: OnceLock<Option<ChatPaths>>,
+    retry_after: Mutex<Option<std::time::Instant>>,
+}
+
+static CHAT_STORAGE: std::sync::LazyLock<ChatStorage> =
+    std::sync::LazyLock::new(ChatStorage::default);
+
+impl ChatStorage {
+    fn ready_log(&self, access: ChatAccess) -> Option<&Mutex<VecDeque<ChatMsg>>> {
+        match access {
+            ChatAccess::Read => self.readable.get().map(|_| &self.log),
+            ChatAccess::Write => self.paths.get().map(|_| &self.log),
+        }
+    }
+
+    fn try_load(
+        &self,
+        now: std::time::Instant,
+        dir: impl FnOnce() -> Option<PathBuf>,
+        next_id: &std::sync::atomic::AtomicU64,
+        access: ChatAccess,
+    ) {
+        if self.ready_log(access).is_some() {
+            return;
+        }
+        // Avoid piling up blocking workers behind a slow read; a later request retries.
+        let Ok(mut retry_after) = self.retry_after.try_lock() else {
+            return;
+        };
+        if self.ready_log(access).is_some() || retry_after.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        let load = || {
+            let dir = dir().ok_or("配置目录不可用")?;
+            std::fs::create_dir_all(&dir).map_err(|_| "配置目录不可用")?;
+            let paths = ChatPaths {
+                history: dir.join("chat-history.json"),
+                next_id: dir.join("chat-next-id"),
+            };
+            // Re-read history on write recovery: the operator may have repaired
+            // it since the read-only snapshot was loaded.
+            let mut log: VecDeque<ChatMsg> =
+                read_persistent_at(&paths.history).map_err(|_| "无法加载聊天历史")?;
+            let history_max = log.iter().map(|m| m.id).max().unwrap_or(0);
+            trim_chat_history(&mut log);
+            *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
+            let _ = self.readable.set(());
+            if matches!(access, ChatAccess::Write) {
+                let high_water: u64 =
+                    read_persistent_at(&paths.next_id).map_err(|_| "无法加载聊天 ID 高水位")?;
+                next_id.store(history_max.max(high_water), Ordering::SeqCst);
+                let _ = self.paths.set(Some(paths));
+            }
+            Ok::<_, &str>(())
+        };
+        if let Err(reason) = load() {
+            *retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+            push_log_err(format!("{reason}，原件未改动；修复后将重试"));
+        }
+    }
+}
+
+fn load_chat_storage(access: ChatAccess) {
+    if cfg!(test) {
+        let _ = CHAT_STORAGE.readable.set(());
+        let _ = CHAT_STORAGE.paths.set(None);
+    } else {
+        CHAT_STORAGE.try_load(
+            std::time::Instant::now(),
+            ui_pref_dir,
+            &NEXT_CHAT_ID,
+            access,
+        );
+    }
+}
+
 pub(crate) fn chat_log() -> &'static Mutex<VecDeque<ChatMsg>> {
-    static CHAT: OnceLock<Mutex<VecDeque<ChatMsg>>> = OnceLock::new();
-    CHAT.get_or_init(|| {
-        let q = load_chat_history();
-        let max = q
-            .iter()
-            .map(|m| m.id)
-            .max()
-            .unwrap_or(0)
-            .max(load_chat_next_id());
-        NEXT_CHAT_ID.store(max, Ordering::SeqCst);
-        Mutex::new(q)
-    })
+    load_chat_storage(ChatAccess::Write);
+    &CHAT_STORAGE.log
+}
+
+async fn ready_chat_log(access: ChatAccess) -> Option<&'static Mutex<VecDeque<ChatMsg>>> {
+    if CHAT_STORAGE.ready_log(access).is_none() {
+        let _ = tokio::task::spawn_blocking(move || load_chat_storage(access)).await;
+    }
+    CHAT_STORAGE.ready_log(access)
+}
+
+fn chat_storage_unavailable() -> Response {
+    err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "聊天存储暂不可用，请稍后重试",
+    )
+}
+
+pub(crate) fn flush_chat_storage() {
+    let Some(Some(paths)) = CHAT_STORAGE.paths.get() else {
+        return;
+    };
+    let snapshot = {
+        let q = CHAT_STORAGE.log.lock().unwrap_or_else(|e| e.into_inner());
+        chat_history_json(&q.iter().cloned().collect::<Vec<_>>())
+            .map(|json| (chat_save_seq(), json))
+    };
+    if let Some((seq, json)) = snapshot {
+        persist_chat_snapshot(&paths.history, seq, &json);
+    }
+    let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let id = NEXT_CHAT_ID.load(Ordering::SeqCst);
+    if write_secret_atomic(&paths.next_id, id.to_string().as_bytes()).is_err() {
+        push_log_err("聊天 id 高水位落盘失败".into());
+    }
 }
 
 // ---------------------------------------------------------------- //
@@ -692,21 +804,33 @@ pub(crate) async fn chat_get(
             "该设备聊天读取并发过多，请稍后重试",
         );
     }
+    let Some(log) = ready_chat_log(ChatAccess::Read).await else {
+        return chat_storage_unavailable();
+    };
+    let scope = file_scope(&share).await;
+    chat_list_response(log, file_events(), &scope)
+}
+
+fn chat_list_response(
+    log: &Mutex<VecDeque<ChatMsg>>,
+    transfers: &Mutex<VecDeque<StoredFileEvent>>,
+    scope: &str,
+) -> Response {
     // 锁内只做快照克隆, 序列化(约 200 条 × 数千字)放到锁外: async worker
     // 持 std Mutex 整段 to_vec 会占住运行时线程, 与聊天写入互相拖累
-    let scope = file_scope(&share).await;
-    let (msgs, files) = {
-        let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
-        let msgs: Vec<ChatMsg> = q.iter().cloned().collect();
-        let files = file_events()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|e| e.scope == scope)
-            .map(|e| e.event.clone())
-            .collect::<Vec<_>>();
-        (msgs, files)
-    };
+    let msgs: Vec<ChatMsg> = log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    let files = transfers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|e| e.scope == scope)
+        .map(|e| e.event.clone())
+        .collect();
     // ip 仅进服务端日志, 不随接口下发 —— 局域网内没必要让所有客户端互相看到地址
     let body = match serde_json::to_vec(&ChatList {
         messages: msgs.iter().collect(),
@@ -820,6 +944,9 @@ pub(crate) async fn chat_post(
         );
     }
     let message = text;
+    let Some(log) = ready_chat_log(ChatAccess::Write).await else {
+        return chat_storage_unavailable();
+    };
     // 发送方 id 只接受字母数字/连字符/下划线, 限长 64, 防止任意内容进入历史与前端比较
     let sender_id = body
         .sender_id
@@ -838,7 +965,7 @@ pub(crate) async fn chat_post(
         let stored = if id == 0 {
             None
         } else {
-            chat_log().lock().ok().and_then(|log| {
+            log.lock().ok().and_then(|log| {
                 log.iter().find(|m| m.id == id).map(|m| {
                     // 历史条目的昵称按同口径再洗一遍: 修复前入库的昵称可能仍带占位符
                     let nickname: String = m
@@ -900,7 +1027,7 @@ pub(crate) async fn chat_post(
     // 前端 :key="m.id" 出现重复键导致列表渲染错乱。
     // 锁内只做内存序列化, 落盘交给 schedule_chat_save 的阻塞线程(见函数注释)。
     let (msg, snap, seq) = {
-        let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = log.lock().unwrap_or_else(|e| e.into_inner());
         // 同一来源 + 同一 client_id 视为重试: 直接返回已有 id, 不重复入队/广播。
         // 必须比对来源(ip): 只比 client_id 时, 另一台设备提交相同 id 会被误判重复而静默丢消息。
         if let Some(cid) = client_id.as_deref() {
@@ -931,11 +1058,7 @@ pub(crate) async fn chat_post(
         q.push_back(msg.clone());
         // 条数 + 总字符双上限: 20 万字 × 200 条可达数千万字符, 会拖垮内存、历史落盘
         // 与全量拉取。正常 2 千字消息 200 条约 40 万字符, 不受影响。
-        let mut total = chat_history_chars(&q);
-        while q.len() > CHAT_MAX || total > CHAT_TOTAL_MAX_CHARS {
-            let Some(old) = q.pop_front() else { break };
-            total = total.saturating_sub(chat_msg_chars(&old));
-        }
+        trim_chat_history(&mut q);
         // 快照克隆进锁(纯 memcpy), serde 序列化移到锁外 —— 与 chat_get 同款纪律:
         // 20 万字消息场景下锁内 to_vec 是毫秒级, 会与并发写者互相拖累(审查 P2-1)。
         let snap: Vec<ChatMsg> = q.iter().cloned().collect();
@@ -974,10 +1097,13 @@ pub(crate) async fn chat_delete(
             "删除操作过于频繁，请稍后再试",
         );
     }
+    let Some(log) = ready_chat_log(ChatAccess::Write).await else {
+        return chat_storage_unavailable();
+    };
     // 锁内只克隆, serde 序列化移到锁外(P2-1 纪律): 20 万字历史锁内序列化毫秒级,
     // 会与并发 chat_get/chat_post 互相拖累(与 chat_get/chat_post 同款修正)
     let snapshot = {
-        let mut q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = log.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = q.iter().position(|m| m.id == id) {
             q.remove(pos);
             // 引用快照含原文: 原消息被删除后必须一并清掉, 否则删除只是从列表隐藏
@@ -1006,4 +1132,131 @@ pub(crate) async fn chat_delete(
     push_log(format!("聊天消息已删除 id={id}"));
     broadcast_event("chat:changed");
     Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[cfg(test)]
+mod storage_recovery_tests {
+    use super::*;
+    use std::{
+        sync::atomic::AtomicU64,
+        time::{Duration, Instant},
+    };
+    use ChatAccess::{Read, Write};
+
+    #[tokio::test]
+    async fn chat_storage_retries_failures_without_replacing_readable_history() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut nonce = [0; 8];
+        getrandom::getrandom(&mut nonce).unwrap();
+        let dir = Fixture(PathBuf::from(format!(
+            ".chat-storage-recovery-{:016x}",
+            u64::from_ne_bytes(nonce)
+        )));
+        std::fs::create_dir(&dir.0).unwrap();
+        let history = dir.0.join("chat-history.json");
+        let high_water = dir.0.join("chat-next-id");
+        let original = br#"[{"id":42,"nickname":"peer","message":"original","timestamp":1}]"#;
+
+        // A directory at the history path reliably causes a read error on all platforms.
+        std::fs::create_dir(&history).unwrap();
+        let held = history.join("held.json");
+        std::fs::write(&held, original).unwrap();
+        std::fs::write(&high_water, b"80").unwrap();
+        let store = ChatStorage::default();
+        let id = AtomicU64::new(0);
+        let retry = |access| {
+            store.try_load(
+                Instant::now() + Duration::from_secs(2),
+                || Some(dir.0.clone()),
+                &id,
+                access,
+            )
+        };
+        retry(Read);
+        assert!(store.ready_log(Read).is_none());
+        assert!(store.ready_log(Write).is_none());
+        assert!(store.paths.get().is_none());
+        assert_eq!(std::fs::read(&held).unwrap(), original);
+        assert_eq!(std::fs::read(&high_water).unwrap(), b"80");
+
+        // A readable history alone must not authorize writes if the high-water file is bad.
+        std::fs::rename(&held, dir.0.join("held.json")).unwrap();
+        std::fs::remove_dir(&history).unwrap();
+        std::fs::rename(dir.0.join("held.json"), &history).unwrap();
+        std::fs::write(&high_water, b"invalid").unwrap();
+        retry(Read);
+        assert!(store.ready_log(Read).is_some());
+        assert!(store.ready_log(Write).is_none());
+        retry(Write);
+        assert!(store.ready_log(Write).is_none());
+        assert!(
+            store.paths.get().is_none(),
+            "save and flush must remain disabled"
+        );
+        assert_eq!(id.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read(&history).unwrap(), original);
+        assert_eq!(std::fs::read(&high_water).unwrap(), b"invalid");
+
+        let transfers = dir.0.join("file-history.json");
+        let transfer_json = br#"[
+            {"scope":"this-share","name":"report.pdf","size":4,"uploader":"peer","timestamp":2},
+            {"scope":"other-share","name":"private.pdf","size":4,"uploader":"peer","timestamp":3}
+        ]"#;
+        std::fs::write(&transfers, transfer_json).unwrap();
+        let response = chat_list_response(
+            store.ready_log(Read).unwrap(),
+            &Mutex::new(read_persistent_at(&transfers).unwrap()),
+            "this-share",
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["messages"][0]["id"], 42);
+        assert_eq!(body["files"].as_array().unwrap().len(), 1);
+        assert_eq!(body["files"][0]["name"], "report.pdf");
+        assert_eq!(std::fs::read(&transfers).unwrap(), transfer_json);
+
+        std::fs::write(&high_water, b"80").unwrap();
+        // Repairing the high-water file alone must not enable writes from a
+        // cached history that no longer matches the original.
+        std::fs::write(&history, b"invalid").unwrap();
+        retry(Write);
+        assert!(store.ready_log(Write).is_none());
+        assert_eq!(store.ready_log(Read).unwrap().lock().unwrap()[0].id, 42);
+        assert_eq!(std::fs::read(&history).unwrap(), b"invalid");
+        std::fs::write(&history, original).unwrap();
+        retry(Write);
+        let mut log = store.ready_log(Write).unwrap().lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, 42);
+        assert_eq!(log[0].message, "original");
+        assert_eq!(id.load(Ordering::SeqCst), 80);
+        assert_eq!(
+            store.paths.get().unwrap().as_ref().unwrap().history,
+            history
+        );
+        assert_eq!(std::fs::read(&history).unwrap(), original);
+
+        let mut added = log[0].clone();
+        added.id = id.fetch_add(1, Ordering::SeqCst) + 1;
+        added.message = "after recovery".into();
+        log.push_back(added);
+        assert!(write_chat_history_bytes(
+            &history,
+            &serde_json::to_vec(&*log).unwrap()
+        ));
+        let saved: VecDeque<ChatMsg> = read_persistent_at(&history).unwrap();
+        assert_eq!(saved[0].message, "original");
+        assert_eq!(
+            (saved[1].id, saved[1].message.as_str()),
+            (81, "after recovery")
+        );
+    }
 }

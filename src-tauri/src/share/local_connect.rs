@@ -8,8 +8,11 @@ use super::{
 };
 use serde_json::{json, Value};
 
-pub(crate) fn handle_connect_request(body: Value) -> Result<Value, (u16, Value)> {
-    if !crate::server::is_running() {
+pub(crate) fn handle_connect_request(
+    body: Value,
+    admission: crate::server::ShareAdmission,
+) -> Result<Value, (u16, Value)> {
+    if !admission.is_current() {
         return Err((
             503,
             json!({
@@ -73,7 +76,7 @@ pub(crate) fn handle_connect_request(body: Value) -> Result<Value, (u16, Value)>
             )
         })?
     };
-    let pending = enqueue_pending(&verified, generation).map_err(|error| {
+    let pending = enqueue_pending(&verified, generation, admission).map_err(|error| {
         let status = match error.code {
             "connect-pending-full" => 429,
             "connect-runtime-stopped" => 503,
@@ -100,7 +103,7 @@ pub(crate) fn handle_connect_request(body: Value) -> Result<Value, (u16, Value)>
     );
     if verified.level == ConnectLevel::Control {
         let request_id = verified.request_id.clone();
-        let auto = super::device_commands::approve_pending_connect_blocking(request_id);
+        let auto = super::device_commands::approve_pending_connect_blocking(request_id, admission);
         if auto.get("ok").and_then(Value::as_bool) == Some(true) {
             return Ok(json!({
                 "ok": true,
@@ -222,4 +225,3 @@ pub(crate) fn handle_connect_status_request(body: Value) -> Result<Value, (u16, 
     }
     Ok(body)
 }
-

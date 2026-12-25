@@ -178,7 +178,7 @@ pub(crate) fn parse_worker_event(line: &[u8]) -> Result<WorkerEvent, &'static st
     if line.len() > MAX_WORKER_LINE {
         return Err("too-large");
     }
-    let event: WorkerEvent = serde_json::from_slice(line).map_err(|_| "invalid-json")?;
+    let event: WorkerEvent = serde_json::from_slice(line).map_err(|_| "共享引擎控制指令无法解析，请重启共享或升级应用")?;
     let (version, session_id) = match &event {
         WorkerEvent::Capabilities { v, session_id, .. }
         | WorkerEvent::Heartbeat { v, session_id, .. }
@@ -192,7 +192,7 @@ pub(crate) fn parse_worker_event(line: &[u8]) -> Result<WorkerEvent, &'static st
         WorkerEvent::PlatformPause { v, session_id, .. } => (*v, session_id),
     };
     if version != SHARE_PROTOCOL_VERSION {
-        return Err("version-mismatch");
+        return Err("共享引擎协议版本不匹配，请升级应用到最新版");
     }
     if session_id.is_empty() || session_id.len() > 96 {
         return Err("session-invalid");
@@ -207,7 +207,7 @@ pub(crate) fn parse_worker_command(line: &[u8]) -> Result<WorkerCommand, &'stati
     if line.len() > MAX_WORKER_LINE {
         return Err("too-large");
     }
-    let command: WorkerCommand = serde_json::from_slice(line).map_err(|_| "invalid-json")?;
+    let command: WorkerCommand = serde_json::from_slice(line).map_err(|_| "共享引擎控制指令无法解析，请重启共享或升级应用")?;
     let (version, session_id) = match &command {
         WorkerCommand::PrepareSession { v, session_id, .. }
         | WorkerCommand::SetQuality { v, session_id, .. }
@@ -221,7 +221,7 @@ pub(crate) fn parse_worker_command(line: &[u8]) -> Result<WorkerCommand, &'stati
         | WorkerCommand::Stop { v, session_id } => (*v, session_id),
     };
     if version != SHARE_PROTOCOL_VERSION {
-        return Err("version-mismatch");
+        return Err("共享引擎协议版本不匹配，请升级应用到最新版");
     }
     if session_id.is_empty() || session_id.len() > 96 {
         return Err("session-invalid");

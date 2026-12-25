@@ -71,27 +71,7 @@ pub(crate) fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
 /// 退出/停服前同步落盘: 300ms 合并窗口内的最后一次写入不能因为进程结束而丢。
 /// 调用方(停服/退出事件)不持有任何状态锁, 这里逐个快照后直接原子写。
 pub fn flush_persistents() {
-    if let Some(path) = CHAT_HISTORY.get() {
-        let snapshot = {
-            let q = chat_log().lock().unwrap_or_else(|e| e.into_inner());
-            chat_history_json(&q.iter().cloned().collect::<Vec<_>>())
-                .map(|json| (chat_save_seq(), json))
-        };
-        if let Some((seq, json)) = snapshot {
-            persist_chat_snapshot(path, seq, &json);
-        }
-    }
-    if let Some(path) = CHAT_ID_FILE.get() {
-        // 等待 chat_log 初始化完成，避免在加载高水位和发布 NEXT_CHAT_ID 之间写入 0。
-        let _ = chat_log();
-        // 与 schedule_chat_next_id_save 的调度写共用 chat_save_lock:
-        // 停服/退出的直写不能被 fsync 拖延中的调度线程用旧值覆盖
-        let _g = chat_save_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let id = NEXT_CHAT_ID.load(Ordering::SeqCst);
-        if write_secret_atomic(path, id.to_string().as_bytes()).is_err() {
-            push_log_err("聊天 id 高水位落盘失败".into());
-        }
-    }
+    flush_chat_storage();
     if let Some(path) = FILE_HISTORY.get() {
         // 快照与取序号必须在同一临界区: 分离时在途调度任务(200ms 合并窗口)可用
         // 更新的序号把本快照标记为已保存, 停服瞬间最后一条文件事件不落盘(终审 P3,
@@ -142,7 +122,9 @@ pub fn flush_persistents() {
         serde_json::to_vec(&*m).ok()
     };
     if let Some(json) = ledger {
-        let _ = write_secret_atomic(&upload_results_file(), &json);
+        if write_secret_atomic(&upload_results_file(), &json).is_err() {
+            push_log_warn("上传回执账本落盘失败，响应丢失重试可能产生重复文件".into());
+        }
     }
     // 设备绑定/最近设备/地址簿的常规保存有 3-5s 合并窗口; 退出前必须补一次,
     // 否则最后几秒的收藏/TOFU 绑定会丢(2026-12-03 深查 P3)。

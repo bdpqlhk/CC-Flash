@@ -253,6 +253,60 @@ fn emit_main_window_state(app: &tauri::AppHandle) {
     let _ = app.emit("main-vis://changed", main_window_state(app));
 }
 
+#[cfg(desktop)]
+static DESKTOP_EXIT_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(desktop)]
+fn request_desktop_exit(app: &tauri::AppHandle, code: i32) {
+    use tauri_plugin_dialog::DialogExt;
+
+    if !server::begin_app_exit() {
+        return;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shutdown = async {
+            tauri::async_runtime::spawn_blocking(|| {
+                phone_mirror::shutdown();
+                server::stop_for_app_exit();
+            })
+            .await?;
+            // Stop's return value does not distinguish an idle service from deferred
+            // teardown. Only the completion flag is cleared after the final flush.
+            server::wait_for_stop_completion().await;
+            Ok::<(), tauri::Error>(())
+        };
+        tokio::pin!(shutdown);
+        let result = tokio::select! {
+            result = &mut shutdown => result,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+                app.dialog()
+                    .message("正在等待服务和在途上传完成收尾及保存数据。应用将在完成后自动退出。")
+                    .title(config::APP_NAME)
+                    .show(|_| {});
+                shutdown.await
+            }
+        };
+        if let Err(error) = result {
+            // 放行重试: 不复位 app_exiting 的话, 退出标志已消费 + ExitRequested 被
+            // prevent_exit, 应用从此无法退出(2026-12-24 深检 P2)
+            server::abort_app_exit();
+            app.dialog()
+                .message(format!("退出清理失败，应用未退出：{error}。可再次选择退出重试。"))
+                .title(config::APP_NAME)
+                .show(|_| {});
+            return;
+        }
+
+        let exit_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            DESKTOP_EXIT_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+            exit_app.exit(code);
+        });
+    });
+}
+
 /// 关窗 = 收到托盘(服务继续运行);托盘菜单「退出」才真正结束进程。
 #[cfg(desktop)]
 fn main_window_event(window: &tauri::WebviewWindow, event: &tauri::WindowEvent) {
@@ -266,7 +320,7 @@ fn main_window_event(window: &tauri::WebviewWindow, event: &tauri::WindowEvent) 
         // 关窗即退出比"僵尸进程"更可预期(2026-12-02 深查 P3, 原先只兜 Linux)
         if !TRAY_OK.load(std::sync::atomic::Ordering::Relaxed) {
             api.prevent_close();
-            window.app_handle().exit(0);
+            request_desktop_exit(window.app_handle(), 0);
             return;
         }
         api.prevent_close();
@@ -623,6 +677,9 @@ fn device_name() -> String {
     }
 }
 
+#[cfg(target_os = "android")]
+struct AndroidLocalServicePreferences(tauri::plugin::PluginHandle<tauri::Wry>);
+
 /// 移动端入口: tauri 需要该宏生成 JNI 运行时符号(Android/iOS 胶水层调用)
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -646,6 +703,19 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init());
+
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::new("local-service-preference")
+            .setup(|app, api| {
+                use tauri::Manager;
+                let handle =
+                    api.register_android_plugin("com.ccflash.app", "LocalServicePreferencePlugin")?;
+                app.manage(AndroidLocalServicePreferences(handle));
+                Ok(())
+            })
+            .build(),
+    );
 
     #[cfg(desktop)]
     let builder = builder
@@ -704,6 +774,9 @@ pub fn run() {
         phone_mirror::commands::phone_mirror_stop_cmd,
         phone_mirror::commands::phone_mirror_diagnostics_cmd,
         phone_mirror::commands::phone_mirror_session_cmd,
+        phone_mirror::commands::phone_mirror_components_cmd,
+        phone_mirror::commands::phone_mirror_component_download_cmd,
+        phone_mirror::commands::phone_mirror_feature_components_cmd,
     ]);
     // 开机自启插件(桌面专属; Cargo.toml 中按目标平台条件引入, 移动端无此插件)
     // 自启启动带 --hidden 参数: 登录后收进托盘后台运行, 不弹主窗口(与设置页文案一致)
@@ -948,15 +1021,7 @@ pub fn run() {
                             }
                         })
                         .on_menu_event(|app, ev| match ev.id().as_ref() {
-                            // 托盘回调在事件循环线程: stop 最多可等 ~5s(优雅关闭+在途上传回收),
-                            // 同步执行会冻结 UI —— 与 toggle 分支同款放工作线程(终审第 2 遍 P3)
-                            "quit" => {
-                                let app = app.clone();
-                                std::thread::spawn(move || {
-                                    let _ = server::stop();
-                                    app.exit(0);
-                                });
-                            }
+                            "quit" => request_desktop_exit(app, 0),
                             "show" => show_main_window(app),
                             "copy-address" => {
                                 let _ = copy_access_address(app);
@@ -1115,33 +1180,75 @@ pub fn run() {
             // Android/iOS 壳只是“访问电脑服务”的客户端形态，不应把手机本机目录
             // 暴露到所属 Wi-Fi。服务托管与共享目录控制只在真实桌面启用。
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            std::thread::spawn(|| {
-                // 放到工作线程: 共享目录在休眠外接盘/不可达 SMB 时, 启动扫描可能阻塞
-                // 数秒; 在主线程 setup 里会拖住窗口事件循环与首帧显示。
-                match server::autostart() {
-                    Ok(port) => eprintln!("[wft] 服务已启动: http://{}:{port}", server::lan_ip()),
-                    Err(e) => {
-                        eprintln!("[wft] 服务启动失败: {e}");
-                        // GUI 不可见的失败原因同步进日志面板(遍4中低: 共享目录不可用等)
-                        crate::server::push_log_err(format!("服务自启动失败: {e}"));
+            {
+                let generation = server::stop_generation();
+                std::thread::spawn(move || {
+                    // 不让网络盘上的启动扫描阻塞首帧。
+                    match server::autostart_at_generation(generation) {
+                        Ok(port) => {
+                            eprintln!("[wft] 服务已启动: http://{}:{port}", server::lan_ip())
+                        }
+                        Err(e) => {
+                            eprintln!("[wft] 服务启动失败: {e}");
+                            crate::server::push_log_err(format!("服务自启动失败: {e}"));
+                        }
                     }
-                }
-            });
+                });
+            }
             // 移动端也作为独立节点启动本地 HTTP 服务 + UDP 发现:
             // 移动端自 v1.2.4 起默认开放局域网 + 自动令牌兜底鉴权, 手机可被
             // 桌面/其他手机发现, 也能作为共享文件/聊天的本机端点。
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            std::thread::spawn(|| match server::autostart() {
-                Ok(port) => eprintln!("[wft] 移动端本地服务已启动: http://127.0.0.1:{port}"),
-                Err(e) => eprintln!("[wft] 移动端本地服务启动失败: {e}"),
-            });
+            #[cfg(target_os = "ios")]
+            {
+                let generation = server::stop_generation();
+                std::thread::spawn(move || match server::autostart_at_generation(generation) {
+                    Ok(port) => eprintln!("[wft] 移动端本地服务已启动: http://127.0.0.1:{port}"),
+                    Err(e) => eprintln!("[wft] 移动端本地服务启动失败: {e}"),
+                });
+            }
+            #[cfg(target_os = "android")]
+            {
+                use tauri::Manager;
+                #[derive(serde::Deserialize)]
+                struct RequestedStop {
+                    stopped: bool,
+                }
+                let generation = server::stop_generation();
+                let pref = app.state::<AndroidLocalServicePreferences>();
+                match pref
+                    .inner()
+                    .0
+                    .run_mobile_plugin::<RequestedStop>("requestedStop", ())
+                {
+                    Ok(RequestedStop { stopped: false }) => {
+                        std::thread::spawn(move || {
+                            match server::autostart_at_generation(generation) {
+                                Ok(port) => {
+                                    eprintln!("[wft] 移动端本地服务已启动: http://127.0.0.1:{port}")
+                                }
+                                Err(e) => eprintln!("[wft] 移动端本地服务启动失败: {e}"),
+                            }
+                        });
+                    }
+                    Ok(RequestedStop { stopped: true }) => {}
+                    Err(e) => eprintln!("[wft] 无法读取本机服务偏好，已跳过自动启动: {e}"),
+                }
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if !DESKTOP_EXIT_READY.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                    request_desktop_exit(app, code.unwrap_or(0));
+                }
+            }
             // 退出前同步落盘: 聊天/文件/剪贴板保存有 300ms 合并窗口,
             // 直接结束进程会把最后一条留在内存里。
+            #[cfg(not(desktop))]
             if matches!(&event, tauri::RunEvent::ExitRequested { .. }) {
                 // 先优雅停服(发 bye、回收在途上传/staging), 再补持久化快照。
                 phone_mirror::shutdown();

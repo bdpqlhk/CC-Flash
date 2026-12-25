@@ -109,24 +109,33 @@ export function useClipboardSync({
       return false;
     }
     if (sharedClipSaving.value) return false;
+    const epoch = sessionEpoch();
+    const gen = clipSyncGen;
+    const from = curNickOf().value;
     sharedClipSaving.value = true;
     try {
       const r = await apiFetch(apiBase.value + API.clipboard, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: val, from: curNickOf().value }),
+        body: JSON.stringify({ text: val, from }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "同步失败");
+      if (epoch !== sessionEpoch() || gen !== clipSyncGen) return false;
       // 服务端 2 万字上限截断: 必须告知, 否则另一端拿到半截内容毫不知情(审查 P3)
       if (d.truncated && !silent) showToast("剪贴板内容超过 20000 字，已截断同步", "error", { ms: 4000 });
-      sharedClip.value = { text: val, updatedAt: Number(d.updatedAt) || Date.now() / 1000, from: curNickOf().value };
+      const updatedAt = Number(d.updatedAt) || Date.now() / 1000;
+      if (updatedAt >= sharedClip.value.updatedAt) {
+        lastHandledRemote = { text: val, updatedAt };
+        sharedClip.value = { text: val, updatedAt, from };
+      }
       return true;
     } catch (e) {
       if (!silent) showToast(e.message || "同步失败", "error");
       return false;
     } finally {
       sharedClipSaving.value = false;
+      flushPendingRemote();
     }
   }
   /* 粘贴事件: 浏览器/其他端长按粘贴时, 顺手把文本写回共享剪贴板(电脑可立即粘贴)。
@@ -139,12 +148,7 @@ export function useClipboardSync({
     // 只回传"在聊天输入框里粘贴"的文本 —— 全局 paste 监听会把配对码、昵称、
     // 日志搜索等输入框的粘贴也外发, 属于越权收集敏感输入。
     if (!target || !target.closest || !target.closest(".tx-input")) return;
-    const prev = lastSentClip;
-    lastSentClip = t;   // 抑制自己的回声
-    publishSharedClip(t, true).then((ok) => {
-      // 失败回退基线: 同内容下次粘贴可重试发布(终审 P3)
-      if (!ok) lastSentClip = prev;
-    });
+    publishSharedClip(t, true);
   }
   /* 读取本机系统剪贴板: 桌面/移动壳走原生插件; 浏览器仅安全上下文可用;
      HTTP 局域网页面读不到时返回空串, 由调用方引导长按粘贴。 */
@@ -163,15 +167,15 @@ export function useClipboardSync({
   /* ---------- 本机服务内剪贴板同步(仅桌面/手机 App 壳; 浏览器粘贴事件回传) ----------
      本机剪贴板变化 -> POST /api/clipboard；服务端变化 -> 写回本机系统剪贴板。
      默认按端(桌面关/手机与浏览器开)；检测 500ms、远端 1.5s 兜底；
-     用 lastSent/lastApplied 抑制回声, 避免两端互相覆盖。 */
+     分别记录本机文本与已处理的远端发布版本，避免把重新发布的旧文本误当回声。 */
   let clipSyncTimer = null;
   let clipSyncReady = false;
   let clipSyncBusy = false;
   let clipSyncGen = 0;        // 每次 stop 自增: 迟到的 init await 不得复活同步
-  let lastSentClip = "";
-  let lastAppliedClip = "";
+  let localBaseline = "";
+  let lastHandledRemote = null;
   let clipRemoteTick = 0;
-  let pendingRemoteApply = false;
+  let pendingRemoteEpoch = null;
   let clipRejectNotified = false;   // 本会话首次"预检拒绝"提示一次, 防每 500ms 刷屏
 
   function stopClipboardSync() {
@@ -181,7 +185,7 @@ export function useClipboardSync({
     clipSyncReady = false;
     clipSyncBusy = false;
     clipRemoteTick = 0;
-    pendingRemoteApply = false;
+    pendingRemoteEpoch = null;
   }
   async function initClipboardSync() {
     // 服务未就绪时不启动: 否则会在服务停止/端口未定时每 500ms 读系统剪贴板并把
@@ -189,13 +193,14 @@ export function useClipboardSync({
     if (!isDesktop || isQrPetWindow || clipSyncTimer || !clipSyncEnabled.value) return;
     if (!running.value || !apiBase.value) return;
     const gen = clipSyncGen;
+    const epoch = sessionEpoch();
     await loadSharedClip();
-    if (gen !== clipSyncGen || !clipSyncEnabled.value) return;
+    if (gen !== clipSyncGen || epoch !== sessionEpoch() || !clipSyncEnabled.value) return;
     const local = await readLocalClipboardText();
     // 首次连接只记基线: 不把服务端旧内容覆盖到本机, 也不把本机旧内容强行发布
-    if (gen !== clipSyncGen || !clipSyncEnabled.value || clipSyncTimer) return;
-    lastSentClip = local;
-    lastAppliedClip = sharedClip.value.text || "";
+    if (gen !== clipSyncGen || epoch !== sessionEpoch() || !clipSyncEnabled.value || clipSyncTimer) return;
+    localBaseline = local;
+    lastHandledRemote = sharedClip.value;
     clipSyncReady = true;
     // 本机剪贴板变化只能轮询检测(系统无变化回调), 500ms 把检测延迟压到可感知阈值内;
     // 发布后服务端立即 WS 广播, 对端是事件驱动实时收到(不再是 1.5s 节奏)。
@@ -203,35 +208,46 @@ export function useClipboardSync({
   }
   async function restartClipboardSync() {
     stopClipboardSync();
-    lastSentClip = "";
-    lastAppliedClip = "";
+    localBaseline = "";
+    lastHandledRemote = null;
     if (clipSyncEnabled.value) await initClipboardSync();
+  }
+  function flushPendingRemote() {
+    if (pendingRemoteEpoch === null || clipSyncBusy || sharedClipSaving.value) return;
+    const epoch = pendingRemoteEpoch;
+    pendingRemoteEpoch = null;
+    if (epoch !== sessionEpoch()) return;
+    const gen = clipSyncGen;
+    setTimeout(() => {
+      if (gen === clipSyncGen && epoch === sessionEpoch()) applyRemoteClipboard();
+    }, 0);
   }
   async function applyRemoteClipboard() {
     if (!isDesktop || !clipSyncReady || !clipSyncEnabled.value) return;
     // 本地发布在途时不要套用远端快照: 否则刚发出去的新内容可能被旧响应覆盖。
-    if (sharedClipSaving.value) return;
     // 页面隐藏(收进托盘/最小化/切后台)时不写系统剪贴板: 防止后台被远端静默注入。
     // 重新可见时由 visibilitychange 补一次, 用户在场并收到来源提示。
     if (document.visibilityState !== "visible") return;
-    // 正在读/写本机剪贴板: 记住这次远端变化, 等当前操作结束后补写 ——
-    // 直接 return 会丢掉 WS 事件, 表现为"手机发了但电脑剪贴板没变"。
-    if (clipSyncBusy) { pendingRemoteApply = true; return; }
-    const remote = sharedClip.value.text || "";
-    if (!remote || remote === lastAppliedClip || remote === lastSentClip) return;
+    const epoch = sessionEpoch();
+    // 正在读/写本机剪贴板: 当前操作结束后再决定是否补写。
+    if (clipSyncBusy || sharedClipSaving.value) { pendingRemoteEpoch = epoch; return; }
+    const remote = sharedClip.value;
+    if (remote.text === lastHandledRemote?.text && remote.updatedAt === lastHandledRemote?.updatedAt) return;
+    if (!remote.text) { lastHandledRemote = remote; return; }
+    const gen = clipSyncGen;
     clipSyncBusy = true;
     try {
-      await writeClipboardText(remote);
-      lastAppliedClip = remote;
-      showToast(`已从 ${sharedClip.value.from || "另一台设备"} 同步剪贴板`, "success");
+      await writeClipboardText(remote.text);
+      if (gen !== clipSyncGen || epoch !== sessionEpoch()) return;
+      localBaseline = remote.text;
+      lastHandledRemote = remote;
+      showToast(`已从 ${remote.from || "另一台设备"} 同步剪贴板`, "success");
     } catch (e) {
       // 写权限/系统拒绝: 静默, 下一次 WS/轮询再试
     } finally {
-      clipSyncBusy = false;
-      if (pendingRemoteApply) {
-        pendingRemoteApply = false;
-        // 让出一帧再补写, 避免和刚落定的本机读取/发布打架
-        setTimeout(() => { applyRemoteClipboard(); }, 0);
+      if (gen === clipSyncGen) {
+        clipSyncBusy = false;
+        flushPendingRemote();
       }
     }
   }
@@ -239,8 +255,11 @@ export function useClipboardSync({
      并立即补做一次远端写入(隐藏期间的可视性守卫跳过了 WS 触发的写系统剪贴板)。 */
   function onVisibilityResume() {
     if (!isDesktop || isQrPetWindow || !clipSyncEnabled.value) return;
+    const gen = clipSyncGen;
+    const epoch = sessionEpoch();
     readLocalClipboardText().then((t) => {
-      lastSentClip = t || "";
+      if (gen !== clipSyncGen || epoch !== sessionEpoch()) return;
+      localBaseline = t || "";
       applyRemoteClipboard();
     }).catch(() => {});
   }
@@ -250,33 +269,46 @@ export function useClipboardSync({
     if (!running.value || !apiBase.value) return;   // 服务停止期间不读不发布
     // 页面不可见时不读取/发布本机剪贴板: 避免托盘/最小化期间复制的敏感内容被自动共享
     if (document.visibilityState !== "visible") return;
-    // 每 ~1.5s 兜底拉一次服务端(3 × 500ms): WS 断线时仍能收到另一端的变化
-    if (++clipRemoteTick >= 3) {
-      clipRemoteTick = 0;
-      await loadSharedClip();
-      await applyRemoteClipboard();
-    }
-    const local = await readLocalClipboardText();
-    if (!local.trim() || local === lastSentClip || local === lastAppliedClip || local === sharedClip.value.text) return;
-    const prev = lastSentClip;
-    lastSentClip = local;   // 先置位: 自己的 POST 回声不能被当成远端变化
+    const gen = clipSyncGen;
+    const epoch = sessionEpoch();
+    const isCurrent = () => gen === clipSyncGen && epoch === sessionEpoch();
+    const prev = localBaseline;
     clipSyncBusy = true;
     try {
+      // 每 ~1.5s 兜底拉一次；和 WS 一样，等本机读取完成再决定是否写回。
+      if (++clipRemoteTick >= 3) {
+        clipRemoteTick = 0;
+        await loadSharedClip();
+        if (!isCurrent() || document.visibilityState !== "visible") return;
+        pendingRemoteEpoch = epoch;
+      }
+      const local = await readLocalClipboardText();
+      if (!isCurrent() || document.visibilityState !== "visible") return;
+      if (!local.trim() || local === prev) return;
+      // 读到新的本机文本时，本机优先：跳过此刻的远端版本，即使本次发布失败。
+      // 不变或未读到文本则允许补写；读取完成后收到的新远端版本仍可同步。
+      lastHandledRemote = sharedClip.value;
+      localBaseline = local;
+      if (local === sharedClip.value.text) return;
       const ok = await publishSharedClip(local, true);
+      if (!isCurrent()) return;
       if (!ok) {
-        // 本地预检拒绝 = 终态(同一内容重试永远不会成功): 保持 lastSentClip=local,
+        // 本地预检拒绝 = 终态(同一内容重试永远不会成功): 保持 localBaseline,
         // 否则每 500ms 全量重读+重试永不停止(手机默认开时持续耗电, 第二轮深检 P2)。
         if (clipRejectReason(local)) {
           if (!clipRejectNotified) {
             clipRejectNotified = true;
             showToast("剪贴板内容过长或含控制字符，已跳过同步", "error", { ms: 4000 });
           }
-          return;   // lastSentClip 保持 local
+          return;
         }
-        lastSentClip = prev;   // 网络等瞬时失败: 回退基线, 下一拍重试
+        localBaseline = prev;   // 网络等瞬时失败: 回退基线, 下一拍重试
       }
     } finally {
-      clipSyncBusy = false;
+      if (gen === clipSyncGen) {
+        clipSyncBusy = false;
+        flushPendingRemote();
+      }
     }
   }
 

@@ -324,8 +324,14 @@ impl Esp32HidControl {
             if now >= deadline {
                 return false;
             }
-            port.set_timeout(deadline.saturating_duration_since(now))
-                .expect("串口超时设置失败");
+            // set_timeout 失败按"串口不可用"处理：本函数跑在监督线程里, panic 会
+            // 无声杀死监督线程, ESP32 永不接管且会话不报错(2026-12-24 深检 P2-7)
+            if port
+                .set_timeout(deadline.saturating_duration_since(now))
+                .is_err()
+            {
+                return false;
+            }
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) => return false, // EOF

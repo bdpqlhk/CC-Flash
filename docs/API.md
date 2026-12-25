@@ -8,7 +8,7 @@
 - 协议：HTTP/1.1 + WebSocket；局域网明文。上传/下载为流式。
 - 访问令牌（可选）：HTTP 请求带 `X-Access-Pin: <PIN>`；WebSocket 握手因浏览器不能自定义头，带 `?pin=<PIN>`。本机回环/本机网卡地址在桌面端默认豁免；移动端启用令牌后 loopback 也校验。
 - 跨源：只允许同源/受信任局域网来源；控制接口仅回环。浏览器跨源读取/删除/开票会被拒绝。
-- 错误格式：HTTP 状态码 + 纯文本/JSON 错误消息；常见 `400/401/403/404/409/411/413/416/428/429/500/503`。
+- 错误格式：HTTP 状态码 + 纯文本/JSON 错误消息；常见 `400/401/403/404/409/411/412/413/416/428/429/500/503`。
 - 响应压缩：客户端带 `Accept-Encoding: gzip` 时，JSON/HTML/CSS/JS 文本响应会 gzip（`Content-Encoding: gzip` + chunked）；**下载与内联预览响应不压缩**（带 `Content-Disposition`，流式文件体，压缩会破坏客户端下载）。
 - 429 自动附 `Retry-After: 5`，客户端应据此退避。
 
@@ -17,13 +17,13 @@
 | 方法 | 路径 | 作用 | 备注 |
 | --- | --- | --- | --- |
 | GET | `/api/info` | 服务信息/端口/配置/运行状态 | 前端首屏 |
-| GET | `/api/files` | 共享文件列表（一次性返回；分页在前端本地完成）；>5000 条时 `truncated` 标记为 true |
-| POST | `/api/upload` | 整文件上传 | `X-Filename`（URI 编码）、`X-File-Size`/Content-Length；`X-Upload-Id`、`X-Sender-Id`、`X-Nickname` 可选 |
+| GET | `/api/files` | 共享文件列表（一次性返回；分页在前端本地完成）；>5000 条时 `truncated` 标记为 true | `shareRun` 仅对应当前服务实例的共享目录 |
+| POST | `/api/upload` | 整文件上传 | `X-Filename`（URI 编码）、`X-File-Size`/Content-Length；`X-Upload-Id`、`X-Sender-Id`、`X-Nickname` 可选；成功回执包含实际接收的 `shareRun` |
 | GET | `/api/upload_progress` | 上传进度 | 轮询/恢复 |
-| GET | `/api/upload_status` | 上传状态 | 响应丢失后重试 |
+| GET | `/api/upload_status?id=…` | 上传状态 | 仅 `done:true, publicationVerified:true` 确认原始文件仍在原共享目录；回执 `shareRun` 为发布文件时的会话。`done:false` 表示没有当前记录；`unconfirmed:true` 则省略 `done`，表示仍在处理或无法核实。 |
 | POST | `/api/upload_cancel` | 清理旧版断点 | 只删除 v1.1.5–1.1.7 遗留的 `.ccpart/.meta`；整文件直传的在途取消由客户端 abort 完成，服务端无"在途取消"分支 |
-| GET | `/api/download/*name` | 下载 | 支持 `Range`/`If-Range`/ETag；可执行文件不下发内联预览 |
-| DELETE | `/api/delete/*name` | 删除共享文件 | 路径校验；同名/临时标记保护 |
+| GET / HEAD | `/api/download/*name` | 下载 | 支持 `Range`/`If-Range`/ETag；可执行文件不下发内联预览；浏览器原生导航可用 `?shareRun=…` 代替 `X-CC-Share-Run` |
+| DELETE | `/api/delete-bound/*name` | 删除共享文件 | `X-CC-Share-Run` 必须匹配列表的 `shareRun`，否则返回 412；不要回退到旧版删除路径。 |
 | GET | `/api/chat` | 聊天消息 | 轮询兜底 |
 | POST | `/api/chat` | 发送消息 | `{nickname,message,clientId?,quote?}`；200k 字符上限；`clientId` 幂等 |
 | DELETE | `/api/chat/:id` | 删除消息 | 级联清引用 |
@@ -63,7 +63,13 @@ curl -X POST "http://127.0.0.1:1688/api/upload" \
   --data-binary @"报告 v1.pdf"
 ```
 
-成功返回 `{"ok":true,"name":"报告 v1.pdf","final":"报告 v1.pdf","size":...}`；同名自动顺延为 `报告 v1(1).pdf`。缺少 `X-File-Size`/`Content-Length` 返回 411；超出声明大小 413、接收不足声明大小 400；正在上传的标记存在时下载返回 409。
+成功返回 `{"ok":true,"name":"报告 v1.pdf","final":"报告 v1.pdf","size":...,"shareRun":"…"}`；同名自动顺延为 `报告 v1(1).pdf`。缺少 `X-File-Size`/`Content-Length` 返回 411；超出声明大小 413、接收不足声明大小 400；正在上传的标记存在时下载返回 409。
+
+绑定到文件列表的上传、回执查询和下载应携带 `X-CC-Share-Run`（浏览器原生下载可改用 `shareRun` 查询参数）。服务实例不匹配时返回 412；这些端点仍兼容不带条件的旧客户端。删除仍然必须带匹配的请求头。
+
+响应丢失时请用原 `X-Upload-Id` 查询回执，而不是换标识重传。已在处理或仍有回执的标识再次 POST 返回 409，不会再发布文件。`unconfirmed:true` 不是失败或成功；请稍后查询或在接收端检查文件。旧账本、文件变更、不支持可靠文件 ID 的磁盘都可能导致无法核实。回执会过期或被限量淘汰，且服务异常退出可能丢失尚未持久化的回执；`done:false` 不保证文件从未落盘。
+
+**删除接口迁移**：从同一个接收端 `GET /api/files` 取得文件名和 `shareRun`。用户确认时保留该值，调用 `DELETE /api/delete-bound/<逐段 URL 编码的文件名>`，带 `X-CC-Share-Run: <shareRun>`。收到 412 时重新加载列表，让用户重新确认，不要用新标识自动重试。没有 `shareRun` 或端点不可用时请升级接收端；不要回退到 `/api/delete/*name`，旧版接收端可能忽略条件头。旧网页请刷新，旧客户端请升级。
 
 ## 4. 下载 / Range
 
@@ -92,11 +98,14 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 - **本地凭据优先，云端代理回退**：本机无凭据且设置了 `CCFLASH_RELAY_URL`（基址）+ `CCFLASH_RELAY_HOST_TOKEN`（≥32 字符访问令牌）时，OCR/语音自动转发到自部署云端 Key 代理（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`，Bearer 鉴权）；百度/讯飞 Key 只存云端代理，客户端只持有基址与令牌。`configured` 对本地或云端任一可用即为 `true`。详见 [cloud-proxy/README.md](../cloud-proxy/README.md)。
 - 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭。
 - 客户端协议：文本 `"stop"` = 结束；下行结果为讯飞大模型版原始结果帧（`msg_type:"result"`，文本在 `data.cn.st.rt[].ws[].cw[].w`），末尾 `{"type":"end","reason":"done"}` 表示正常说完。
+- 未发送音频就停止时返回 `end/no_audio`；上游发送失败、超时或音频队列满时返回 `error/xf_send` 并结束，不返回 `end/done`。
+- 用户停止后，客户端立即关闭麦克风，最多等待 8 秒接收剩余文字。收尾出错、意外断开或超时时提示识别未完成，已回填的文字仍保留。
 - 错误形态（本地直连与云端代理一致）：云端代理握手 `401/403` → `xf_auth`（提示检查访问令牌）、`503` → 未就绪提示、`404` → 提示检查 `CCFLASH_RELAY_URL`；OCR 云端 `401/403` 一律映射为 503/502 返回给前端（不用 401，避免被当作配对失效清码），百度 `error_code` 17/19 仍为 429 配额提示。
 
 ## 6. 限制与约定
 
 - 单条消息 200000 字符；聊天总字符 2,000,000；昵称 20 字符；上传深度 8 段；文件列表最多 5000 条。
+- 聊天历史或消息 ID 高水位无法加载时，聊天 GET、POST 和 DELETE 返回 503，不改写原文件；存储修复后可在进程内重试，无需重启。
 - 上传/下载/文件列表/WS 有全局与按来源并发配额；来源级配额满返回 429（WS 全局闸满为 503）。
 - 控制接口仅本机；移动端控制走 Tauri 命令，不走 HTTP。
 - CORS/CSP 与 Host 校验见 [SECURITY-MODEL.md](SECURITY-MODEL.md)；不要假设 API 可被任意网页调用。

@@ -1,6 +1,8 @@
 package com.ccflash.app
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -15,6 +17,27 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import app.tauri.annotation.Command
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+
+private const val SERVICE_STOPPED = "service-stopped-by-user"
+private fun Context.servicePreferences() = getSharedPreferences("ccflash", Context.MODE_PRIVATE)
+// A failed disk write must not undo the user's choice within this process.
+@Volatile private var requestedStopInProcess: Boolean? = null
+private fun Context.serviceStoppedByUser() =
+  requestedStopInProcess ?: servicePreferences().getBoolean(SERVICE_STOPPED, false)
+@Volatile private var keepAlivePaused = false
+
+@TauriPlugin
+class LocalServicePreferencePlugin(private val activity: Activity) : Plugin(activity) {
+  @Command
+  fun requestedStop(invoke: Invoke) {
+    invoke.resolve(JSObject().put("stopped", activity.serviceStoppedByUser()))
+  }
+}
 
 class MainActivity : TauriActivity() {
   private val reqLocalNetwork = 0xCCF1
@@ -140,25 +163,17 @@ class MainActivity : TauriActivity() {
   }
 
   private inner class DeviceNameBridge {
-    /** 前端停止本机 HTTP 服务时同步停掉保活服务, 释放 CPU/Wi-Fi/Multicast 锁。 */
     @JavascriptInterface
-    fun stopKeepAlive() {
-      try {
-        // 记录"用户主动停止": onResume 无条件重启保活会让"已停止"状态自相矛盾
-        getSharedPreferences("ccflash", MODE_PRIVATE).edit()
-          .putBoolean("service-stopped-by-user", true).apply()
-        stopService(Intent(this@MainActivity, LocalServerService::class.java))
-      } catch (_: Throwable) {}
-    }
+    fun stopKeepAlive(): Boolean = setRequestedStop(true)
 
-    /** 前端重新启动 HTTP 服务时恢复保活(Android 13+ 需通知权限, 失败静默降级)。 */
     @JavascriptInterface
-    fun startKeepAlive() {
-      try {
-        getSharedPreferences("ccflash", MODE_PRIVATE).edit()
-          .putBoolean("service-stopped-by-user", false).apply()
-        startLocalService()
-      } catch (_: Throwable) {}
+    fun startKeepAlive(): Boolean = setRequestedStop(false)
+
+    // Restart only pauses foreground keepalive; cold launch still follows the saved preference.
+    @JavascriptInterface
+    fun setKeepAlivePaused(paused: Boolean) {
+      keepAlivePaused = paused
+      syncLocalKeepAlive()
     }
 
     @JavascriptInterface
@@ -186,7 +201,6 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     // 用户显式"停止本机服务"后不再自动拉起保活(下次从界面启动时才清除标记)
-    if (getSharedPreferences("ccflash", MODE_PRIVATE).getBoolean("service-stopped-by-user", false)) return
     // Android 15+ dataSync 前台服务 6 小时配额耗尽后 onTimeout 会 stopSelf;
     // 回到仍存活的 Activity 时 onCreate 不会再走, 这里补一次拉起, 否则进程
     // 失去前台服务保护后会被 Doze/省电策略冻结, 传输与发现静默中断。
@@ -215,8 +229,37 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun setRequestedStop(stopped: Boolean): Boolean {
+    requestedStopInProcess = stopped
+    keepAlivePaused = false
+    val saved = try {
+      servicePreferences().edit().putBoolean(SERVICE_STOPPED, stopped).commit()
+    } catch (e: Exception) {
+      Log.e("CCFlash", "Error writing local service preference", e)
+      false
+    }
+    if (!saved) Log.e("CCFlash", "Could not persist local service preference (stopped=$stopped)")
+    syncLocalKeepAlive()
+    return saved
+  }
+
+  private fun syncLocalKeepAlive() {
+    runOnUiThread {
+      try {
+        if (keepAlivePaused || serviceStoppedByUser()) {
+          stopService(Intent(this, LocalServerService::class.java))
+        } else {
+          startLocalService()
+        }
+      } catch (e: Exception) {
+        Log.w("CCFlash", "Could not update local service keepalive", e)
+      }
+    }
+  }
+
   /** 本机 HTTP 服务由 Rust 线程启动; 前台服务只负责让进程在后台不被立即冻结。 */
   private fun startLocalService() {
+    if (keepAlivePaused || serviceStoppedByUser()) return
     try {
       val svc = Intent(this, LocalServerService::class.java)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)

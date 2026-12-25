@@ -37,7 +37,7 @@ fn engine_pack_downloads_installs_and_runs() {
     std::env::remove_var("CCFLASH_ENGINE_PATH");
     crate::engine_pack::set_data_dir(dir.clone());
 
-    let engine = crate::engine_pack::ensure_engine_resolved().expect("ensure_engine 完整链路");
+    let engine = crate::engine_pack::ensure_engine_resolved().expect("ensure_engine_resolved 完整链路");
     assert!(engine.is_file(), "引擎二进制应落盘: {engine:?}");
     assert!(crate::engine_pack::engine_available(&dir), "安装标记应存在");
 
@@ -75,10 +75,30 @@ fn create_control_requestable() -> (ShareSupervisor, String, String) {
 }
 
 #[test]
+fn delayed_share_after_service_restart_does_not_create_session() {
+    let supervisor = ShareSupervisor::new();
+    let error = supervisor
+        .create_with_target_and_theme(
+            crate::server::ShareAdmission::stale_for_test(),
+            ShareSource::Screen,
+            PermissionMode::ViewOnly,
+            None,
+            None,
+            MediaQuality::saver(),
+            ShareAppearance::default(),
+        )
+        .err()
+        .expect("an old request must not be admitted");
+    assert_eq!(error.code, "service-stopped");
+    assert!(supervisor.status().is_none());
+}
+
+#[test]
 fn created_session_snapshot_carries_host_appearance() {
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_with_target_and_theme(
+            crate::server::ShareAdmission::for_test(),
             ShareSource::Screen,
             PermissionMode::ViewOnly,
             Some("主屏幕".into()),
@@ -218,6 +238,7 @@ fn trusted_connection_auto_approves_view_and_control_on_claim() {
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_trusted_with_target(
+            crate::server::ShareAdmission::for_test(),
             ShareSource::Screen,
             PermissionMode::ControlRequestable,
             Some("可信设备连接".into()),
@@ -239,6 +260,7 @@ fn trusted_resume_keeps_control_lease_epoch_consistent() {
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_trusted_with_target(
+            crate::server::ShareAdmission::for_test(),
             ShareSource::Screen,
             PermissionMode::ControlRequestable,
             Some("连接码控制".into()),
@@ -647,7 +669,7 @@ fn end_destroys_ticket_and_resume_material() {
 #[test]
 fn worker_protocol_rejects_wrong_version_oversize_and_legacy_media_control() {
     let line = br#"{"v":4,"type":"heartbeat","sessionId":"sh_test","seq":1,"state":"streaming"}"#;
-    assert_eq!(parse_worker_event(line).unwrap_err(), "version-mismatch");
+    assert_eq!(parse_worker_event(line).unwrap_err(), "共享引擎协议版本不匹配，请升级应用到最新版");
     let valid = br#"{"v":5,"type":"heartbeat","sessionId":"sh_test","seq":1,"state":"streaming"}"#;
     assert!(matches!(
         parse_worker_event(valid).expect("valid heartbeat"),
@@ -662,9 +684,9 @@ fn worker_protocol_rejects_wrong_version_oversize_and_legacy_media_control() {
         WorkerCommand::StartCapture { .. }
     ));
     let feedback = br#"{"v":5,"type":"network-feedback","sessionId":"sh_test","queueMs":18,"rttMs":42,"bitrateBps":2400000,"framesDecoded":90,"framesDropped":2}"#;
-    assert_eq!(parse_worker_command(feedback).unwrap_err(), "invalid-json");
+    assert_eq!(parse_worker_command(feedback).unwrap_err(), "共享引擎控制指令无法解析，请重启共享或升级应用");
     let quality = br#"{"v":5,"type":"media-quality","sessionId":"sh_test","quality":"reduced","bitrateBps":2000000,"fps":12,"width":1280,"height":720,"keyframeRequests":3}"#;
-    assert_eq!(parse_worker_event(quality).unwrap_err(), "invalid-json");
+    assert_eq!(parse_worker_event(quality).unwrap_err(), "共享引擎控制指令无法解析，请重启共享或升级应用");
 }
 
 #[tokio::test]
