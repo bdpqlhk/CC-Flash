@@ -15,6 +15,8 @@ async function harness(t) {
   const globals = {
     localStorage: { getItem: () => "1" },
     document: { visibilityState: "visible" },
+    // node 20 无内置 navigator(21+ 才有): 补桩, 否则 userAgent 检测 ReferenceError
+    navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Node" },
     window: { __TAURI_INTERNALS__: {
       invoke(cmd, args) {
         if (cmd === "plugin:clipboard-manager|read_text") return read ? read : Promise.resolve(clipboard);

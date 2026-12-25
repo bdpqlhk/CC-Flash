@@ -25,7 +25,7 @@ mod device_identity;
 pub(crate) mod controller_window;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod local_connect;
-#[cfg(feature = "share-desktop")]
+#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
 pub(crate) use crate::protocol::model;
 // worker_protocol 只被非安卓路径消费(2026-12-22 android-check: 安卓 unused import)
 #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
