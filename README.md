@@ -53,26 +53,6 @@
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 
-### 一键安装（macOS）
-
-```bash
-# 自动检测芯片架构并从最新 Release 下载对应 dmg。
-# 不走 api.github.com(未认证仅 60 次/小时/IP, 限流后失败), 而是让 releases/latest
-# 的重定向终点告诉我们最新 tag —— 纯 github.com, 无配额, 发新版本无需改此脚本。
-ARCH=$(uname -m)
-if [ "$ARCH" = "arm64" ]; then
-  PAT="aarch64"
-else
-  PAT="x64"
-fi
-TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' https://github.com/bdpqlhk/CC-Flash/releases/latest \
-  | grep -o 'tag/v[0-9.]*' | head -1 | cut -d/ -f2)
-[ -n "$TAG" ] || { echo "无法解析最新版本号(检查网络后重试)"; exit 1; }
-FILE="CC-Flash_${TAG#v}_${PAT}.dmg"
-curl -L -o "$FILE" "https://github.com/bdpqlhk/CC-Flash/releases/download/$TAG/$FILE" || exit 1
-hdiutil attach "$FILE"
-```
-
 ### ⚠️ 首次打开提示
 
 当前构建**未签名、未公证**，首次打开需要手动放行：
