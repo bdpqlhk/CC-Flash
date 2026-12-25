@@ -706,7 +706,9 @@ pub fn run() {
 
     #[cfg(target_os = "android")]
     let builder = builder.plugin(
-        tauri::plugin::Builder::new("local-service-preference")
+        // C 泛型在 Builder 层钉住(官方 opener 插件同款): 闭包内 register_android_plugin
+        // 对 C 无约束, 缺省推断会 E0283(2026-12-25 android-check 实锤)
+        tauri::plugin::Builder::<tauri::Wry, serde_json::Value>::new("local-service-preference")
             .setup(|app, api| {
                 use tauri::Manager;
                 let handle =
