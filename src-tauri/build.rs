@@ -140,8 +140,9 @@ fn compress_file(source: &std::path::Path, destination: &std::path::Path) {
     );
 }
 
-// 唯一调用点在 macOS 鸿蒙段内(2026-12-22 CI 实锤: linux+phone-mirror 组合死代码)
-#[cfg(all(feature = "phone-mirror", target_os = "macos"))]
+// 调用点: macOS/windows 鸿蒙段(build.rs 的 cfg 按 HOST 解析, 而 target 平台经
+// CARGO_CFG_* 运行时变量判断 —— 2026-12-25 windows 鸿蒙开通后调用面随嵌入块放宽)
+#[cfg(all(feature = "phone-mirror", any(target_os = "macos", target_os = "windows")))]
 fn compress_gzip_file(source: &std::path::Path, destination: &std::path::Path) {
     use flate2::read::GzDecoder;
     use std::fs::File;
