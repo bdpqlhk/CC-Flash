@@ -24,6 +24,42 @@ const workspaceRoot = ref(null);
 const loading = ref(true);
 const refreshing = ref(false);
 const busy = ref("");
+// 分享引擎能力包缺失时(2026-12-25 功能触发口径): 页内弹确认框下载, 装完自动续做
+const engineGate = ref(null); // { missing, totalBytes, checked, pending }
+const engineGateBusy = ref(false);
+async function ensureEnginePack(action) {
+  if (!isTauri) { await action(); return; }
+  let requirements = null;
+  try {
+    requirements = await call("phone_mirror_feature_components_cmd", { feature: "share-desktop" }, 8000);
+  } catch (e) { await action(); return; }
+  const missing = (requirements?.missing || []).filter(group => group.supported !== false);
+  if (!requirements?.ok || !missing.length) { await action(); return; }
+  engineGate.value = {
+    missing,
+    totalBytes: requirements.totalBytes || 0,
+    checked: Object.fromEntries(missing.map(group => [group.id, true])),
+    pending: action,
+  };
+}
+async function confirmEngineGate() {
+  const gate = engineGate.value;
+  if (!gate || engineGateBusy.value) return;
+  engineGateBusy.value = true;
+  try {
+    for (const group of gate.missing) {
+      if (!gate.checked[group.id]) continue;
+      const downloaded = await call("phone_mirror_component_download_cmd", { id: group.id }, 600000);
+      if (!downloaded?.ok) throw new Error(downloaded?.error || "组件下载失败");
+    }
+    engineGate.value = null;
+    await gate.pending();
+  } catch (error) {
+    toast(`组件下载失败：${error?.message || error}。可重试或取消。`, "error", 6000);
+  } finally {
+    engineGateBusy.value = false;
+  }
+}
 const error = ref("");
 const available = ref(true);
 const session = ref(null);
@@ -912,6 +948,11 @@ function cancelTrustedConnect() {
 
 async function handleDeviceConnect(device) {
   if (!device?.deviceId || busy.value) return;
+  await ensureEnginePack(() => doHandleDeviceConnect(device));
+}
+
+async function doHandleDeviceConnect(device) {
+  if (!device?.deviceId || busy.value) return;
   if (controllerWindowOpening) { toast(controllerWindowPending, "error", 4200); return; }
   if (!device.controlTrusted) {
     toast("此设备需要重新授权，请输入对方当前显示的连接码", "error", 4200);
@@ -953,6 +994,11 @@ async function handleDeviceConnect(device) {
   } finally {
     if (generation === connectGeneration) busy.value = "";
   }
+}
+
+function fmtSize(bytes) {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function formatTime(ms) {
@@ -1020,7 +1066,33 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div class="app-content" :class="{ 'ap-home-content': screen === 'home' }">
+        <!-- 共享引擎能力包缺失确认框: 只列该功能缺的组件, 下载后自动续连 -->
+    <div v-if="engineGate" class="ap-overlay" role="dialog" aria-modal="true" aria-labelledby="ap-gate-title" @click.self="engineGateBusy ? null : (engineGate = null)">
+      <section class="ap-gate-card">
+        <header class="ap-gate-head">
+          <h2 id="ap-gate-title">需要下载组件</h2>
+          <p>依赖组件未下载的功能不可用；下载一次，之后离线可用。共享桌面需要以下组件。</p>
+          <button class="ap-gate-close" type="button" aria-label="关闭" :disabled="engineGateBusy" @click="engineGate = null">×</button>
+        </header>
+        <div class="ap-gate-body">
+          <label v-for="group in engineGate.missing" :key="group.id" class="ap-gate-row" :class="{ unsupported: group.supported === false }">
+            <input v-if="engineGate.missing.length > 1 && group.supported !== false" type="checkbox" v-model="engineGate.checked[group.id]" />
+            <span class="ap-gate-name">{{ group.label }}<span v-if="group.supported === false" class="ap-gate-tag">当前平台不可用</span></span>
+            <span class="ap-gate-size">{{ group.supported === false ? "—" : formatBytes(group.totalBytes) }}</span>
+          </label>
+          <p class="ap-gate-hint">只下载勾选项；完成后自动继续刚才的操作。</p>
+        </div>
+        <footer class="ap-gate-foot">
+          <span v-if="engineGate.missing.length > 1" class="ap-gate-sum">已选 {{ engineGate.missing.filter(group => engineGate.checked[group.id]).length }}/{{ engineGate.missing.length }} 项</span>
+          <button class="ap-btn" type="button" :disabled="engineGateBusy" @click="engineGate = null">取消</button>
+          <button class="ap-btn small primary" type="button" :disabled="engineGateBusy || !engineGate.missing.some(group => group.supported !== false && (engineGate.missing.length === 1 || engineGate.checked[group.id]))" @click="confirmEngineGate">
+            {{ engineGateBusy ? "下载中…" : "下载并继续" }}
+          </button>
+        </footer>
+      </section>
+    </div>
+
+<div class="app-content" :class="{ 'ap-home-content': screen === 'home' }">
       <div v-if="loading" class="rw-state">
         <span class="rw-spinner" aria-hidden="true"></span>
         <h2>正在读取共享状态</h2>
@@ -1361,6 +1433,43 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* 共享引擎能力包确认框(2026-12-25): 与手机投屏组件确认框同构, 复用 ap 视觉变量 */
+.ap-overlay {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--text) 55%, transparent); backdrop-filter: blur(2px);
+}
+.ap-gate-card {
+  width: min(408px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
+  overflow: auto; border-radius: 16px; border: 1px solid var(--rw-line);
+  background: var(--card); box-shadow: 0 18px 48px color-mix(in srgb, var(--text) 35%, transparent);
+  animation: rw-in .18s ease;
+}
+.ap-gate-head { position: relative; padding: 18px 44px 10px 20px; }
+.ap-gate-head h2 { margin: 0; color: var(--rw-text); font-size: 16.5px; font-weight: 650; letter-spacing: -.3px; }
+.ap-gate-head p { margin: 6px 0 0; color: var(--rw-text2); font-size: 12px; line-height: 1.65; }
+.ap-gate-close {
+  position: absolute; top: 12px; right: 10px; border: 0; background: transparent;
+  color: var(--rw-text2); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 8px;
+}
+.ap-gate-close:hover:not(:disabled) { color: var(--rw-text); background: var(--card-hover); }
+.ap-gate-body { display: grid; gap: 0; padding: 4px 20px 0; }
+.ap-gate-row {
+  display: flex; align-items: center; gap: 10px; padding: 12px 2px;
+  border-bottom: .75px solid var(--rw-line); cursor: pointer;
+}
+.ap-gate-row:last-of-type { border-bottom: 0; }
+.ap-gate-row input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.ap-gate-row.unsupported { opacity: .6; }
+.ap-gate-name { flex: 1 1 auto; min-width: 0; color: var(--rw-text); font-size: 13.5px; font-weight: 600; line-height: 1.45; }
+.ap-gate-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  background: var(--card-hover); color: var(--rw-text2); font-size: 11px; font-weight: 550; vertical-align: 1px;
+}
+.ap-gate-size { flex: 0 0 auto; color: var(--rw-text2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ap-gate-hint { margin: 10px 0 0; color: var(--rw-text2); font-size: 11.5px; line-height: 1.6; }
+.ap-gate-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 14px 20px 18px; }
+.ap-gate-sum { margin-right: auto; color: var(--rw-text2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .remote-workspace {
   --rw-bg: var(--bg);
   --rw-bg-2: var(--bg2);
