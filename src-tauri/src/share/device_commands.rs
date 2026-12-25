@@ -40,6 +40,225 @@ fn error_value(code: &str, error: impl Into<String>) -> Value {
     })
 }
 
+/// 附近设备列表(同一 Wi-Fi 发现层): 展示昵称/平台/IP/在线/可达/是否支持远程。
+/// 只是候选入口, 真正连接仍以 probe 指纹核对 + 签名连接请求为准。
+/// 过滤本机自身; 返回 discovery 状态与最近日志供诊断。
+/// `probe: true` 时对每个候选并行做一次签名身份探测(只访问锁定目标, 不广播),
+/// 富化 verified/deviceId/publicKey/fingerprint/trustStatus/trustLevel 并再次
+/// 按探测出的 deviceId 过滤本机。
+#[tauri::command]
+pub async fn share_nearby_devices_cmd(
+    window: tauri::WebviewWindow,
+    rediscover: Option<bool>,
+    probe: Option<bool>,
+) -> Value {
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    {
+        if rediscover.unwrap_or(false) {
+            crate::server::discovery::request_rediscovery();
+        }
+        let snapshot = tauri::async_runtime::spawn_blocking(|| {
+            use crate::server::discovery::{
+                device_list_json, direct_lan_peer_url, discovery_id, favorites,
+            };
+            use crate::server::now_f64;
+            let own_id = super::device_identity::load_shared_identity()
+                .ok()
+                .map(|identity| identity.device_id().to_string());
+            let own_discovery_id = discovery_id().to_string();
+            let now = now_f64();
+            let mut devices: Vec<Value> = Vec::new();
+            let mut seen: std::collections::HashSet<(String, u16)> = std::collections::HashSet::new();
+            for mut item in device_list_json(now) {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let ip = item.get("ip").and_then(Value::as_str).unwrap_or_default().to_string();
+                let port = item.get("port").and_then(Value::as_u64).unwrap_or_default() as u16;
+                if id == own_discovery_id
+                    || item.get("discoveryId").and_then(Value::as_str) == Some(own_discovery_id.as_str())
+                    || own_id.as_deref() == Some(id.as_str())
+                {
+                    continue;
+                }
+                let Some(host_url) = direct_lan_peer_url(&ip, port) else {
+                    continue;
+                };
+                seen.insert((ip.clone(), port));
+                let remote_capable = item
+                    .get("remoteCapable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                item["source"] = Value::String("discovery".into());
+                item["hostUrl"] = Value::String(host_url);
+                item["name"] = item
+                    .get("nickname")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("未命名设备".into()));
+                item["remoteCapable"] = Value::Bool(remote_capable);
+                // caps 是发现层的公开能力标签; 保留下发便于诊断"不支持远程"原因
+                devices.push(item);
+            }
+            // 手动地址簿(收藏)兜底: 组播被过滤时也能看到之前添加的地址
+            for favorite in favorites().lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                if seen.contains(&(favorite.ip.clone(), favorite.port)) {
+                    continue;
+                }
+                let Some(host_url) = direct_lan_peer_url(&favorite.ip, favorite.port) else {
+                    continue;
+                };
+                devices.push(json!({
+                    "id": format!("favorite-{}:{}", favorite.ip, favorite.port),
+                    "discoveryId": format!("favorite-{}:{}", favorite.ip, favorite.port),
+                    "name": format!("{}:{}", favorite.ip, favorite.port),
+                    "platform": "",
+                    "ip": favorite.ip,
+                    "port": favorite.port,
+                    "hostUrl": host_url,
+                    "online": false,
+                    "reachable": Value::Null,
+                    "remoteCapable": Value::Null,
+                    "source": "favorite",
+                }));
+            }
+            (devices, own_id)
+        })
+        .await;
+        let (mut devices, own_id) = match snapshot {
+            Ok(value) => value,
+            Err(error) => {
+                return error_value(
+                    "nearby-task-failed",
+                    format!("读取附近设备任务失败: {error}"),
+                )
+            }
+        };
+        let probed = probe.unwrap_or(false);
+        if probed {
+            let mut tasks = Vec::new();
+            for (index, item) in devices.iter().enumerate() {
+                let Some(host_url) = item.get("hostUrl").and_then(Value::as_str) else {
+                    continue;
+                };
+                let host_url = host_url.to_string();
+                let handle = tauri::async_runtime::spawn(async move {
+                    probe_lan_device_value(&host_url, None, None).await
+                });
+                tasks.push((index, handle));
+            }
+            let mut drop_indexes: Vec<usize> = Vec::new();
+            for (index, handle) in tasks {
+                let result = handle.await.unwrap_or_else(|error| {
+                    error_value(
+                        "nearby-probe-failed",
+                        format!("探测附近设备任务失败: {error}"),
+                    )
+                });
+                let item = &mut devices[index];
+                if result.get("ok").and_then(Value::as_bool) == Some(true) {
+                    let device = result.get("device").cloned().unwrap_or(Value::Null);
+                    let probed_id = device
+                        .get("deviceId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    // 探测签名校验后的身份才是可信身份: 本机自身(收藏/回环)直接剔除
+                    if own_id.as_deref() == Some(probed_id) {
+                        drop_indexes.push(index);
+                        continue;
+                    }
+                    item["verified"] = Value::Bool(true);
+                    item["deviceId"] = device.get("deviceId").cloned().unwrap_or(Value::Null);
+                    item["publicKey"] = device.get("publicKey").cloned().unwrap_or(Value::Null);
+                    item["fingerprint"] = result.get("fingerprint").cloned().unwrap_or(Value::Null);
+                    if let Some(name) = device.get("name") {
+                        item["name"] = name.clone();
+                    }
+                    if let Some(platform) = device.get("platform") {
+                        item["platform"] = platform.clone();
+                    }
+                    item["online"] = Value::Bool(true);
+                    item["reachable"] = Value::Bool(true);
+                    item["remoteCapable"] = Value::Bool(true);
+                    item["trustStatus"] = result.get("trustStatus").cloned().unwrap_or(Value::Null);
+                    item["trustLevel"] = result.get("trustLevel").cloned().unwrap_or(Value::Null);
+                    item["revokedAtMs"] = result.get("revokedAtMs").cloned().unwrap_or(Value::Null);
+                    item["lastSeenAtMs"] = result.get("lastSeenAtMs").cloned().unwrap_or(Value::Null);
+                } else {
+                    item["verified"] = Value::Bool(false);
+                    item["reachable"] = Value::Bool(false);
+                    item["trustStatus"] = Value::String("unreachable".into());
+                    item["probeCode"] = result.get("code").cloned().unwrap_or(Value::Null);
+                }
+            }
+            drop_indexes.sort_unstable();
+            drop_indexes.dedup();
+            for index in drop_indexes.into_iter().rev() {
+                devices.remove(index);
+            }
+        }
+        let mut value = json!({
+            "ok": true,
+            "available": true,
+            "probed": probed,
+            "serviceRunning": crate::server::is_running(),
+            "devices": devices,
+            "discovery": crate::server::discovery::discovery_status_json(),
+            "log": crate::server::discovery::discovery_log_json(50),
+        });
+        if let Some(object) = value.as_object_mut() {
+            object.insert("ok".into(), Value::Bool(true));
+        }
+        return value;
+    }
+    #[cfg(not(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    {
+        let _ = (rediscover, probe);
+        unavailable()
+    }
+}
+
+/// 首次连接前探测目标设备身份: 只向锁定的目标地址 GET 公开签名登记, 不广播
+/// 连接码。返回短指纹、目标描述与可信状态(new/trusted/revoked)供人工核对。
+/// expected_public_key/expected_device_id 由调用方携带上次核对结果: 不一致时
+/// 返回 device-identity-changed + securityAlert, 进入重新信任流程。
+#[tauri::command]
+pub async fn share_probe_device_cmd(
+    window: tauri::WebviewWindow,
+    target: Value,
+    expected_public_key: Option<String>,
+    expected_device_id: Option<String>,
+) -> Value {
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    {
+        let host_url = match target_host_url(&target) {
+            Ok(url) => url,
+            Err(error) => return error,
+        };
+        return probe_lan_device_value(&host_url, expected_public_key, expected_device_id).await;
+    }
+    #[cfg(not(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    {
+        let _ = (target, expected_public_key, expected_device_id);
+        unavailable()
+    }
+}
+
 #[tauri::command]
 pub async fn share_identity_status_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = main_window_only(&window) {
@@ -219,14 +438,21 @@ pub async fn share_trusted_device_revoke_cmd(
             if let Err(error) = store.revoke(&device_id, now_ms) {
                 return error_value(error.code, error.message);
             }
+            // 清理彻底(DD-Remote 借鉴): 撤销可信记录的同时清空该设备相关的
+            // pairing pending/outgoing/completions 与 connect pending/completions/outgoing 缓存。
+            let cleared_pairing = super::pairing::clear_device(&device_id);
+            let cleared_connect = super::active_connect::clear_device(&device_id);
             super::supervisor().record_identity_audit(
                 "identity-revoke",
                 "ok",
-                format!("device={device_id}"),
+                format!("device={device_id} clearedPairing={cleared_pairing} clearedConnect={cleared_connect}"),
             );
             let mut value = store.list_json(false);
             if let Some(object) = value.as_object_mut() {
                 object.insert("ok".into(), Value::Bool(true));
+                object.insert("clearedPairing".into(), Value::from(cleared_pairing));
+                object.insert("clearedConnectRequests".into(), Value::from(cleared_connect));
+                object.insert("revokedDeviceId".into(), Value::String(device_id.clone()));
             }
             value
         })
@@ -281,8 +507,12 @@ pub async fn share_pairing_create_cmd(window: tauri::WebviewWindow) -> Value {
             match create_offer(&identity).and_then(|mut offer| {
                 let pairing_link = encode_invite(&identity, &offer, &host_url)?;
                 if let Some(object) = offer.as_object_mut() {
+                    let fingerprint = super::device_identity::fingerprint_from_public_key_str(
+                        identity.public_key(),
+                    )?;
                     object.insert("hostUrl".into(), Value::String(host_url));
                     object.insert("pairingLink".into(), Value::String(pairing_link));
+                    object.insert("hostFingerprint".into(), Value::String(fingerprint));
                 }
                 Ok(offer)
             }) {
@@ -320,6 +550,105 @@ pub async fn share_pairing_create_cmd(window: tauri::WebviewWindow) -> Value {
         not(any(target_os = "android", target_os = "ios"))
     )))]
     {
+        unavailable()
+    }
+}
+
+/// 解析并校验配对邀请(ccflash-pair-v1): 只返回宿主公钥指纹/身份/有效期与
+/// 可信状态, 不发 claim。控制器先人工核对指纹, 确认后再调用 share_pairing_join_cmd。
+#[tauri::command]
+pub async fn share_pairing_inspect_cmd(
+    window: tauri::WebviewWindow,
+    pairing_link: String,
+) -> Value {
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            use super::{
+                device_identity::{fingerprint_from_public_key_str, load_shared_identity},
+                pairing::decode_invite,
+                trust_store::{trust_store_lock, TrustLevel, TrustedDeviceStore},
+            };
+            let invite = match decode_invite(&pairing_link) {
+                Ok(invite) => invite,
+                Err(error) => return error_value(error.code, error.message),
+            };
+            if let Ok(identity) = load_shared_identity() {
+                if identity.device_id() == invite.host_device_id {
+                    return error_value("pairing-self-device", "不能加入当前设备自己创建的配对邀请");
+                }
+            }
+            let now_ms = super::model::unix_ms();
+            if invite.expires_at_ms <= now_ms {
+                return error_value("pair-invite-invalid", "配对邀请已过期，请让对方重新生成");
+            }
+            let fingerprint = match fingerprint_from_public_key_str(&invite.host_public_key) {
+                Ok(value) => value,
+                Err(error) => return error_value(error.code, error.message),
+            };
+            let (trust_status, trust_level, revoked_at_ms) = {
+                let _guard = trust_store_lock();
+                match TrustedDeviceStore::load_default() {
+                    Ok(store) => match store.peer_policy(&invite.host_device_id) {
+                        Some(policy) if policy.public_key == invite.host_public_key => (
+                            "trusted",
+                            Some(match policy.level {
+                                TrustLevel::Control => "control",
+                                TrustLevel::View => "view",
+                            }),
+                            None,
+                        ),
+                        Some(_) => ("key-changed", None, None),
+                        None if store.is_revoked(&invite.host_device_id) => {
+                            ("revoked", None, store.revoked_at_ms(&invite.host_device_id))
+                        }
+                        None => ("new", None, None),
+                    },
+                    Err(_) => ("unavailable", None, None),
+                }
+            };
+            let mut value = json!({
+                "ok": true,
+                "available": true,
+                "pairingId": invite.pairing_id,
+                "hostUrl": invite.host_url,
+                "hostDeviceId": invite.host_device_id,
+                "hostPublicKey": invite.host_public_key,
+                "hostControlCode": invite.host_control_code,
+                "hostName": invite.host_name,
+                "hostPlatform": invite.host_platform,
+                "fingerprint": fingerprint,
+                "expiresAtMs": invite.expires_at_ms,
+                "expiresInSec": invite.expires_at_ms.saturating_sub(now_ms).div_ceil(1000),
+                "trustStatus": trust_status,
+                "trustLevel": trust_level,
+                "revokedAtMs": revoked_at_ms,
+            });
+            if let Some(object) = value.as_object_mut() {
+                object.insert("ok".into(), Value::Bool(true));
+            }
+            value
+        })
+        .await
+        .unwrap_or_else(|error| {
+            error_value(
+                "pairing-task-failed",
+                format!("解析配对邀请任务执行失败: {error}"),
+            )
+        });
+    }
+    #[cfg(not(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    {
+        let _ = pairing_link;
         unavailable()
     }
 }
@@ -664,6 +993,9 @@ pub async fn share_pairing_cancel_cmd(window: tauri::WebviewWindow, pairing_id: 
     }
 }
 
+/// 旧命令(不注册到 Tauri handler): 会以连接码向局域网邻居广播解析设备。
+/// 新流程使用 `share_nearby_devices_cmd`/`share_probe_device_cmd` 锁定目标后
+/// 携带 `hostUrl`/`deviceId` 调用 `share_connect_code_cmd`, 禁止广播 6 位码。
 #[tauri::command]
 pub async fn share_device_resolve_cmd(window: tauri::WebviewWindow, control_code: String) -> Value {
     if let Err(error) = main_window_only(&window) {
@@ -689,6 +1021,8 @@ pub async fn share_device_resolve_cmd(window: tauri::WebviewWindow, control_code
     }
 }
 
+/// 旧命令(不注册到 Tauri handler): 按连接码广播解析。配对流程改用
+/// `share_pairing_inspect_cmd` -> `share_pairing_join_cmd` -> `share_pairing_status_cmd`。
 #[tauri::command]
 pub async fn share_pairing_connect_cmd(
     window: tauri::WebviewWindow,
@@ -783,8 +1117,288 @@ pub async fn share_pairing_connect_cmd(
     }
 }
 
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn normalize_direct_lan_base_url(value: &str) -> Result<String, Value> {
+    let raw = value.trim().trim_end_matches('/');
+    let url = reqwest::Url::parse(raw)
+        .map_err(|_| error_value("target-url-invalid", "目标设备地址不是合法 URL"))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| error_value("target-url-invalid", "目标设备地址缺少主机"))?;
+    let ip: std::net::IpAddr = host
+        .trim_matches(['[', ']'])
+        .parse()
+        .map_err(|_| error_value("target-url-invalid", "目标设备地址必须使用 IP 地址"))?;
+    let direct = match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_unique_local() || v6.is_unicast_link_local() || v6.is_loopback()
+        }
+    };
+    let port = url
+        .port()
+        .ok_or_else(|| error_value("target-url-invalid", "目标设备地址缺少端口"))?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+        || !direct
+    {
+        return Err(error_value(
+            "target-url-invalid",
+            "目标设备地址必须是局域网内的 HTTP 根地址",
+        ));
+    }
+    Ok(format!("http://{}", std::net::SocketAddr::new(ip, port)))
+}
+
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn target_host_url(target: &Value) -> Result<String, Value> {
+    if let Some(host_url) = target.get("hostUrl").and_then(Value::as_str) {
+        return normalize_direct_lan_base_url(host_url);
+    }
+    let ip = target
+        .get("ip")
+        .and_then(Value::as_str)
+        .ok_or_else(|| error_value("target-invalid", "缺少目标设备地址"))?;
+    let port = target
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .unwrap_or_else(crate::server::discovery::default_peer_port);
+    let raw = format!("http://{}", {
+        let bare = ip.split('%').next().unwrap_or(ip);
+        let addr: std::net::IpAddr = bare
+            .parse()
+            .map_err(|_| error_value("target-invalid", "目标设备 IP 地址无效"))?;
+        std::net::SocketAddr::new(addr, port)
+    });
+    normalize_direct_lan_base_url(&raw)
+}
+
+/// 只向锁定目标发一次公开身份探测(POST /api/share/v6/devices/resolve {probe:true}),
+/// 校验自签设备登记并计算短指纹。不发送连接码/邀请。
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+async fn probe_lan_target(host_url: &str) -> Result<Value, Value> {
+    let url = format!("{host_url}/api/share/v6/devices/resolve");
+    let body = json!({ "probe": true });
+    let (success, value) =
+        match post_json_value_with_timeout(&url, &body, std::time::Duration::from_secs(4)).await {
+            Ok(response) => response,
+            Err(mut error) => {
+                if error.get("code").and_then(Value::as_str) == Some("pairing-host-unreachable") {
+                    error["code"] = Value::String("device-unreachable".into());
+                    error["error"] = Value::String(
+                        "无法连接目标设备：请确认对方已开启局域网服务，并检查防火墙放行、安全模式(仅本机)与 Wi-Fi 隔离/访客网络".into(),
+                    );
+                }
+                return Err(error);
+            }
+        };
+    if !success || value.get("ok").and_then(Value::as_bool) != Some(true) {
+        let mut error = error_value("device-unreachable", "目标设备未返回可用的身份信息");
+        if let Some(code) = value.get("code") {
+            error["code"] = code.clone();
+        }
+        if let Some(message) = value.get("error") {
+            error["error"] = message.clone();
+        }
+        return Err(error);
+    }
+    let Some(device) = value.get("device") else {
+        return Err(error_value("device-resolve-invalid", "设备查询缺少设备描述"));
+    };
+    let Some(signature) = value.get("signature").and_then(Value::as_str) else {
+        return Err(error_value("device-resolve-invalid", "设备查询缺少签名"));
+    };
+    verify_presence_device(device, signature)
+        .map_err(|error| error_value(error.code, error.message))?;
+    let public_key = device
+        .get("publicKey")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let fingerprint = super::device_identity::fingerprint_from_public_key_str(public_key)
+        .map_err(|error| error_value(error.code, error.message))?;
+    Ok(json!({
+        "device": device,
+        "signature": signature,
+        "fingerprint": fingerprint,
+    }))
+}
+
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+async fn probe_lan_device_value(
+    host_url: &str,
+    expected_public_key: Option<String>,
+    expected_device_id: Option<String>,
+) -> Value {
+    use super::trust_store::{trust_store_lock, TrustLevel, TrustedDeviceStore};
+
+    let probed = match probe_lan_target(host_url).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let device = probed.get("device").cloned().unwrap_or(Value::Null);
+    let observed_public_key = device
+        .get("publicKey")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let observed_device_id = device
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let identity_changed = expected_public_key
+        .as_deref()
+        .is_some_and(|expected| expected != observed_public_key)
+        || expected_device_id
+            .as_deref()
+            .is_some_and(|expected| expected != observed_device_id);
+    if identity_changed {
+        return json!({
+            "ok": false,
+            "available": true,
+            "code": "device-identity-changed",
+            "securityAlert": true,
+            "error": "目标设备的公钥/身份与上次核对不一致，可能被替换。请重新与对方屏幕核对指纹；如确认更换了设备，请先移除旧可信记录再重新信任。",
+            "hostUrl": host_url,
+            "device": device,
+            "fingerprint": probed.get("fingerprint").cloned().unwrap_or(Value::Null),
+        });
+    }
+    let (trust_status, trust_level, revoked_at_ms, last_seen_at_ms) = {
+        let _guard = trust_store_lock();
+        match TrustedDeviceStore::load_default() {
+            Ok(store) => match store.peer_policy(&observed_device_id) {
+                Some(policy) if policy.public_key == observed_public_key => (
+                    "trusted",
+                    Some(match policy.level {
+                        TrustLevel::Control => "control",
+                        TrustLevel::View => "view",
+                    }),
+                    None,
+                    store.last_seen_at_ms(&observed_device_id),
+                ),
+                Some(_) => (
+                    "key-changed",
+                    None,
+                    None,
+                    store.last_seen_at_ms(&observed_device_id),
+                ),
+                None if store.is_revoked(&observed_device_id) => (
+                    "revoked",
+                    None,
+                    store.revoked_at_ms(&observed_device_id),
+                    store.last_seen_at_ms(&observed_device_id),
+                ),
+                None => ("new", None, None, None),
+            },
+            Err(_) => ("unavailable", None, None, None),
+        }
+    };
+    json!({
+        "ok": true,
+        "available": true,
+        "hostUrl": host_url,
+        "device": device,
+        "fingerprint": probed.get("fingerprint").cloned().unwrap_or(Value::Null),
+        "trustStatus": trust_status,
+        "trustLevel": trust_level,
+        "revokedAtMs": revoked_at_ms,
+        "lastSeenAtMs": last_seen_at_ms,
+    })
+}
+
+/// 把用户选择的连接目标解析为(已签名校验的设备描述, 目标 hostUrl)。
+/// 只向锁定目标探测公开身份, 绝不把 6 位连接码发给其他邻居。
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+async fn resolve_connect_target(
+    host_url: Option<String>,
+    device_id: Option<String>,
+    expected_public_key: Option<&str>,
+) -> Result<(Value, String), Value> {
+    if let Some(raw_url) = host_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        let base = normalize_direct_lan_base_url(&raw_url)?;
+        let probed = probe_lan_target(&base).await?;
+        let device = probed
+            .get("device")
+            .cloned()
+            .ok_or_else(|| error_value("device-resolve-invalid", "设备查询缺少设备描述"))?;
+        if let Some(expected) = expected_public_key {
+            if device.get("publicKey").and_then(Value::as_str) != Some(expected) {
+                return Err(error_value(
+                    "connect-public-key-mismatch",
+                    "目标设备公钥与指纹核对时不一致，设备身份可能已变化。请重新核对指纹后再连接",
+                ));
+            }
+        }
+        return Ok((device, base));
+    }
+    if let Some(id) = device_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        if let Ok(identity) = super::device_identity::load_shared_identity() {
+            if identity.device_id() == id {
+                return Err(error_value("connect-target-invalid", "不能连接到当前设备自身"));
+            }
+        }
+        let resolved = resolve_lan_device(json!({ "deviceId": id })).await?;
+        let device = resolved
+            .get("device")
+            .cloned()
+            .ok_or_else(|| error_value("device-resolve-invalid", "设备查询缺少设备描述"))?;
+        let raw_host_url = resolved
+            .get("hostUrl")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error_value("device-resolve-invalid", "目标设备缺少局域网地址"))?;
+        let base = normalize_direct_lan_base_url(raw_host_url)?;
+        if let Some(expected) = expected_public_key {
+            if device.get("publicKey").and_then(Value::as_str) != Some(expected) {
+                return Err(error_value(
+                    "connect-public-key-mismatch",
+                    "目标设备公钥与指纹核对时不一致，设备身份可能已变化。请重新核对指纹后再连接",
+                ));
+            }
+        }
+        return Ok((device, base));
+    }
+    Err(error_value(
+        "connect-target-required",
+        "请先在附近设备中选择目标或填写对方 IP 地址并核对指纹，再提交连接码",
+    ))
+}
+
 #[tauri::command]
-pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: String) -> Value {
+pub async fn share_connect_code_cmd(
+    window: tauri::WebviewWindow,
+    control_code: String,
+    host_url: Option<String>,
+    device_id: Option<String>,
+    expected_public_key: Option<String>,
+) -> Value {
     if let Err(error) = main_window_only(&window) {
         return error;
     }
@@ -806,11 +1420,16 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             return error_value("service-stopped", "请先启动共享服务");
         }
         let generation = runtime_generation();
-        let resolved = match resolve_presence_device(&control_code).await {
-            Ok(value) => value,
-            Err(error) => return error,
-        };
-        let Some(device) = resolved.get("device").and_then(Value::as_object) else {
+        // P0-2: 先锁定目标(附近设备 / 手动 IP 的 hostUrl, 或显式 deviceId)再发码;
+        // 6 位码不再作为向所有邻居广播解析设备的键。
+        let (resolved_device, host_url) =
+            match resolve_connect_target(host_url, device_id, expected_public_key.as_deref())
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+        let Some(device) = resolved_device.as_object() else {
             return error_value("device-resolve-invalid", "设备查询缺少设备描述");
         };
         let field = |key: &str| {
@@ -841,9 +1460,6 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             Err(error) => return error,
         };
         // 解析响应里的 controlCode 是可公开验证的设备身份字段，不是授权码。
-        let Some(host_url) = resolved.get("hostUrl").and_then(Value::as_str) else {
-            return error_value("device-resolve-invalid", "目标设备缺少局域网地址");
-        };
         let identity = match load_shared_identity() {
             Ok(identity) => identity,
             Err(error) => return error_value(error.code, error.message),
@@ -856,7 +1472,9 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             Ok(payload) => payload,
             Err(_) => return error_value("connect-request-encode-failed", "无法编码连接码请求"),
         };
-        if let Err(error) = register_outgoing(request.clone(), &host_public_key, host_url, generation) {
+        if let Err(error) =
+            register_outgoing(request.clone(), &host_public_key, &host_url, generation)
+        {
             return error_value(error.code, error.message);
         }
         let request_id = request.request_id().to_string();
@@ -877,6 +1495,10 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             clear_outgoing(&request_id);
             return value;
         }
+        let host_reported_restore = value
+            .get("restoredFromRevocation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if value.get("state").and_then(Value::as_str) != Some("approved") {
             clear_outgoing(&request_id);
             return error_value("connect-code-not-approved", "目标设备未开启连接码直接控制");
@@ -929,7 +1551,7 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
                 return error_value("connect-response-invalid", "连接响应格式无效");
             }
         };
-        let share_url = match verify_response(&host_public_key, &request, response, host_url) {
+        let share_url = match verify_response(&host_public_key, &request, response, &host_url) {
             Ok(share_url) => share_url,
             Err(error) => {
                 clear_outgoing(&request_id);
@@ -940,6 +1562,7 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             clear_outgoing(&request_id);
             return error_value("connect-runtime-stopped", "共享服务已停止，连接已取消");
         }
+        let mut restored_from_revocation = host_reported_restore;
         let trust_warning = {
             let _guard = trust_store_lock();
             match TrustedDeviceStore::load_default() {
@@ -951,8 +1574,11 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
                         name: host_name.clone(),
                         platform: host_platform.clone(),
                     };
+                    // 码授权 = 最高凭据: 已撤销设备通过码重新信任(保留 0a15653 规则),
+                    // 但显式记录 restored 让前端提示"本次恢复了 Control 权限"。
                     store
-                        .add_or_update(peer, TrustLevel::Control, super::model::unix_ms())
+                        .restore_and_add_or_update(peer, TrustLevel::Control, super::model::unix_ms())
+                        .map(|restored| restored_from_revocation |= restored)
                         .err()
                         .map(|error| error.message)
                 }
@@ -964,6 +1590,13 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
                 "connect-code-trust-save",
                 "warn",
                 format!("request={request_id} error={warning}"),
+            );
+        }
+        if restored_from_revocation {
+            super::supervisor().record_identity_audit(
+                "connect-code-restore-trust",
+                "ok",
+                format!("request={request_id} host={host_device_id} restoredControl=true"),
             );
         }
         clear_outgoing(&request_id);
@@ -980,6 +1613,8 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
             "shareUrl": share_url,
             "trustSaved": trust_warning.is_none(),
             "warning": trust_warning,
+            "restoredFromRevocation": restored_from_revocation,
+            "fingerprint": super::device_identity::fingerprint_from_public_key_str(&host_public_key).unwrap_or_default(),
             "device": {
                 "deviceId": host_device_id,
                 "publicKey": host_public_key,
@@ -994,7 +1629,7 @@ pub async fn share_connect_code_cmd(window: tauri::WebviewWindow, control_code: 
         not(any(target_os = "android", target_os = "ios"))
     )))]
     {
-        let _ = control_code;
+        let _ = (control_code, host_url, device_id, expected_public_key);
         unavailable()
     }
 }
@@ -1036,6 +1671,15 @@ pub async fn share_trusted_device_connect_cmd(
                 Err(error) => return error_value(error.code, error.message),
             };
             let Some(policy) = store.peer_policy(&device_id) else {
+                if store.is_revoked(&device_id) {
+                    return json!({
+                        "ok": false,
+                        "available": true,
+                        "code": "connect-device-revoked",
+                        "securityAlert": true,
+                        "error": "该设备已被撤销可信资格。请使用新的连接码或配对邀请重新建立信任后再连接。",
+                    });
+                }
                 return error_value("connect-trust-denied", "目标设备不在可信设备库中");
             };
             policy
@@ -1051,7 +1695,13 @@ pub async fn share_trusted_device_connect_cmd(
             return error_value("device-resolve-invalid", "目标设备缺少局域网地址");
         };
         if resolved.pointer("/device/publicKey").and_then(Value::as_str) != Some(policy.public_key.as_str()) {
-            return error_value("connect-public-key-mismatch", "局域网设备身份与可信记录不一致");
+            return json!({
+                "ok": false,
+                "available": true,
+                "code": "connect-public-key-mismatch",
+                "securityAlert": true,
+                "error": "局域网设备公钥与可信记录不一致，设备身份可能已变化。请重新核对目标设备指纹；确认后移除旧可信记录并用连接码/配对邀请重新信任。",
+            });
         }
         let identity = match load_shared_identity() {
             Ok(identity) => identity,
@@ -1409,6 +2059,7 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
 
     let verified = pending.verified();
     let request_id = verified.request_id.clone();
+    let mut restored_from_revocation = false;
     let policy = {
         let _guard = trust_store_lock();
         let mut store = match TrustedDeviceStore::load_default() {
@@ -1430,12 +2081,17 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
             // 码授权 = 最高凭据: 已撤销设备允许通过码重新信任(2026-12-23 用户规则
             // "一律都不要审批了") —— 先清撤销标记再写入, 否则 add_or_update 会
             // 因 revoked_at_ms 拦截("不能静默重新加入")导致用户重连死循环。
-            store.clear_revocation_if_revoked(&peer.device_id);
-            if let Err(error) =
-                store.add_or_update(peer, TrustLevel::Control, super::model::unix_ms())
-            {
-                restore_pending(pending);
-                return error_value(error.code, error.message);
+            // 使用 restore_and_add_or_update 取得本次是否从撤销恢复, 供前端显式提示。
+            match store.restore_and_add_or_update(
+                peer,
+                TrustLevel::Control,
+                super::model::unix_ms(),
+            ) {
+                Ok(restored) => restored_from_revocation = restored,
+                Err(error) => {
+                    restore_pending(pending);
+                    return error_value(error.code, error.message);
+                }
             }
         }
         store.peer_policy(pending.requester_device_id())
@@ -1560,6 +2216,13 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         let _ = super::supervisor().control(&session_id, super::supervisor::ControlAction::End);
         return error_value(error.code, error.message);
     }
+    if restored_from_revocation {
+        super::supervisor().record_identity_audit(
+            "connect-code-restore-trust",
+            "ok",
+            format!("request={request_id} host={} restoredControl=true", verified.host_device_id),
+        );
+    }
     super::supervisor().record_identity_audit(
         "connect-approve",
         "ok",
@@ -1571,7 +2234,8 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         "requestId": request_id,
         "state": "approved",
         "sessionId": session_id,
-        "shareUrl": share_url
+        "shareUrl": share_url,
+        "restoredFromRevocation": restored_from_revocation
     })
 }
 
@@ -1810,6 +2474,43 @@ fn verify_presence_device(
 mod tests {
     use super::*;
     use crate::share::device_identity::DeviceIdentity;
+
+    #[test]
+    fn connect_target_url_normalization_is_strict_and_lan_only() {
+        assert_eq!(
+            normalize_direct_lan_base_url(" http://192.168.1.20:1688/ ").expect("lan url"),
+            "http://192.168.1.20:1688"
+        );
+        for bad in [
+            "https://192.168.1.20:1688",
+            "http://192.168.1.20",
+            "http://192.168.1.20:1688/share",
+            "http://192.168.1.20:1688/?x=1",
+            "http://user:pass@192.168.1.20:1688",
+            "http://8.8.8.8:1688",
+            "http://192.168.1.20.evil.test:1688",
+            "not a url",
+        ] {
+            let error = normalize_direct_lan_base_url(bad).expect_err(bad);
+            assert_eq!(error["code"], "target-url-invalid", "case={bad}");
+        }
+        assert_eq!(
+            target_host_url(&json!({"hostUrl": "http://192.168.1.20:1688"})).expect("hostUrl"),
+            "http://192.168.1.20:1688"
+        );
+        assert_eq!(
+            target_host_url(&json!({"ip": "192.168.1.21", "port": 40917})).expect("ip+port"),
+            "http://192.168.1.21:40917"
+        );
+        assert_eq!(
+            target_host_url(&json!({"ip": "192.168.1.21"})).expect("default port"),
+            "http://192.168.1.21:1688"
+        );
+        assert_eq!(
+            target_host_url(&json!({"ip": "10.0.0.2:1688"})).unwrap_err()["code"],
+            "target-invalid"
+        );
+    }
 
     #[test]
     fn verifies_presence_registration_and_rejects_tampering() {

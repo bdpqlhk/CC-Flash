@@ -277,7 +277,7 @@ impl HarmonyProvider {
     fn resources(&self) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let dir = self.data_dir.join("phone-mirror").join("harmony");
         std::fs::create_dir_all(&dir).map_err(|error| format!("创建鸿蒙组件目录失败: {error}"))?;
-        let hosscrcpy = materialize_hosscrcpy(&self.data_dir, &dir)
+        let hosscrcpy = materialize_hosscrcpy(&self.data_dir, &dir, &self.java)
             .map_err(|error| error.to_string())?;
         let bridge = materialize_harmony_bridge(&self.data_dir, &dir)
             .map_err(|error| error.to_string())?;
@@ -899,6 +899,7 @@ fn materialize_harmony_bridge(
 fn materialize_hosscrcpy(
     data_dir: &Path,
     dir: &Path,
+    #[cfg_attr(not(windows), allow(unused_variables))] java: &Path,
 ) -> Result<PathBuf, ComponentResourceError> {
     let jar = dir.join("hosscrcpy.jar");
     if file_sha256(&jar).ok().as_deref() == Some(HOSCRCPY_JAR_SHA256) {
@@ -912,24 +913,44 @@ fn materialize_hosscrcpy(
         return Ok(jar);
     }
 
-    #[cfg(feature = "mirror-harmony")]
-    let unpacker_embedded = Some(UNPACK200_ZST);
-    #[cfg(all(not(feature = "mirror-harmony"), target_arch = "aarch64"))]
-    let unpacker_embedded = None;
-    #[cfg(all(not(feature = "mirror-harmony"), target_arch = "x86_64"))]
-    let unpacker_embedded = None;
-    #[cfg(target_arch = "aarch64")]
-    let unpacker_spec = super::component_store::HARMONY_UNPACK200_ARM;
-    #[cfg(target_arch = "x86_64")]
-    let unpacker_spec = super::component_store::HARMONY_UNPACK200_X64;
-    let unpacker_bytes = component_bytes(data_dir, &unpacker_spec, unpacker_embedded)
-        .map_err(|error| match error {
-            ComponentResourceError::Missing(label, files) => {
-                ComponentResourceError::Missing(label, files)
-            }
-            other => other,
-        })?;
-    let unpacker = write_resource(dir, "unpack200", &unpacker_bytes, true)?;
+    // unpack200 来源平台拆分(2026-12-25 windows 鸿蒙开通):
+    // mac = 物化 OpenHarmony 工具链独立 unpack200 组件(按需下载);
+    // windows = JDK bin 自带 unpack200.exe(JDK 8/11 含, JDK 14+ 已移除 —— find_java
+    // 命中的 Oracle/Zulu/Adoptium JDK 8/11 均自带), 不新增组件供料。
+    #[cfg(windows)]
+    let unpacker = {
+        let exe = java
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("unpack200.exe");
+        if !exe.is_file() {
+            return Err(ComponentResourceError::Decode(
+                "JDK bin 未找到 unpack200.exe：请改用自带 unpack200 的 JDK 8/11".into(),
+            ));
+        }
+        exe
+    };
+    #[cfg(unix)]
+    let unpacker = {
+        #[cfg(feature = "mirror-harmony")]
+        let unpacker_embedded = Some(UNPACK200_ZST);
+        #[cfg(all(not(feature = "mirror-harmony"), target_arch = "aarch64"))]
+        let unpacker_embedded = None;
+        #[cfg(all(not(feature = "mirror-harmony"), target_arch = "x86_64"))]
+        let unpacker_embedded = None;
+        #[cfg(target_arch = "aarch64")]
+        let unpacker_spec = super::component_store::HARMONY_UNPACK200_ARM;
+        #[cfg(target_arch = "x86_64")]
+        let unpacker_spec = super::component_store::HARMONY_UNPACK200_X64;
+        let unpacker_bytes = component_bytes(data_dir, &unpacker_spec, unpacker_embedded)
+            .map_err(|error| match error {
+                ComponentResourceError::Missing(label, files) => {
+                    ComponentResourceError::Missing(label, files)
+                }
+                other => other,
+            })?;
+        write_resource(dir, "unpack200", &unpacker_bytes, true)?
+    };
     #[cfg(feature = "mirror-harmony")]
     let pack_embedded = Some(HOSCRCPY_PACK_ZST);
     #[cfg(not(feature = "mirror-harmony"))]
@@ -1198,7 +1219,9 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root).expect("test directory");
-        let jar = materialize_hosscrcpy(&root, &root).expect("materialize hosscrcpy");
+        let jar =
+            materialize_hosscrcpy(&root, &root, &root.join("bin").join("java"))
+            .expect("materialize hosscrcpy");
         assert_eq!(
             file_sha256(&jar).expect("jar checksum"),
             HOSCRCPY_JAR_SHA256

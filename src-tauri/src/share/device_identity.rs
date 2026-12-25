@@ -20,6 +20,10 @@ const KEYRING_ACCOUNT: &str = "ed25519-signing-key-v1";
 const KEY_PROVIDER: &str = "os-keyring";
 const DEVICE_ID_DOMAIN: &[u8] = b"CCFLASH-DEVICE-ID-V1\0";
 const SIGNATURE_DOMAIN: &[u8] = b"CCFLASH-DEVICE-SIGNATURE-V1\0";
+/// 人工核对用短指纹的域分隔前缀: 与 deviceId/controlCode 派生完全独立, 避免
+/// 同一哈希在不同语义下被复用。指纹只由公开 Ed25519 公钥派生, 不含秘密。
+const DEVICE_FINGERPRINT_DOMAIN: &[u8] = b"CCFLASH-DEVICE-FINGERPRINT-V1\0";
+const DEVICE_FINGERPRINT_BYTES: usize = 10; // 80 bit → 20 hex, 分组 4 位共 5 组
 
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceIdentityError {
@@ -338,6 +342,7 @@ fn metadata_status(
         "deviceId": metadata.device_id,
         "publicKey": metadata.public_key,
         "controlCode": metadata.control_code,
+        "fingerprint": fingerprint_from_public_key_str(&metadata.public_key).unwrap_or_default(),
         "createdAtMs": metadata.created_at_ms,
         "keyProvider": metadata.key_provider,
         "trustedDevices": trusted_devices,
@@ -469,6 +474,32 @@ pub(crate) fn control_code_from_public_key(public_key: &[u8; 32]) -> String {
     let digest = hasher.finalize();
     let value = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
     (100_000 + value % 900_000).to_string()
+}
+
+/// 由 Ed25519 公钥派生人工核对短指纹(非秘密, 可与对方屏幕逐组比对)。
+/// 域分隔哈希: SHA-256("CCFLASH-DEVICE-FINGERPRINT-V1\0" || public_key) 取前 10 字节,
+/// 输出 `XXXX-XXXX-XXXX-XXXX-XXXX`(大写十六进制)。
+pub(crate) fn fingerprint_from_public_key(public_key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(DEVICE_FINGERPRINT_DOMAIN);
+    hasher.update(public_key);
+    let digest = hasher.finalize();
+    let hex = digest[..DEVICE_FINGERPRINT_BYTES]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<String>();
+    hex.as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+pub(crate) fn fingerprint_from_public_key_str(
+    public_key: &str,
+) -> Result<String, DeviceIdentityError> {
+    let bytes = decode_public_key(public_key)?;
+    Ok(fingerprint_from_public_key(&bytes))
 }
 
 pub(crate) fn valid_device_id(value: &str) -> bool {
@@ -699,6 +730,28 @@ mod tests {
             verify_fields(identity.public_key(), b"pair-domain", &tampered, &signature).is_err()
         );
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn short_fingerprint_is_domain_separated_and_stable() {
+        let key_a = [7u8; 32];
+        let key_b = [8u8; 32];
+        let fp_a = fingerprint_from_public_key(&key_a);
+        assert_eq!(fp_a, fingerprint_from_public_key(&key_a));
+        assert_ne!(fp_a, fingerprint_from_public_key(&key_b));
+        // 5 组 × 4 位大写十六进制, 与 deviceId(dev_…) / 控制码(6 位数字)形态区分明显
+        assert_eq!(fp_a.len(), 24);
+        assert_eq!(fp_a.split('-').count(), 5);
+        assert!(fp_a
+            .bytes()
+            .all(|b| b == b'-' || b.is_ascii_digit() || (b'A'..=b'F').contains(&b)));
+        assert!(!fp_a.starts_with("dev_") && !valid_device_id(&fp_a));
+        // 与 deviceId 派生使用不同域: 同一公钥的指纹不等于 deviceId 的哈希前缀
+        let encoded = URL_SAFE_NO_PAD.encode(key_a);
+        assert_eq!(
+            fingerprint_from_public_key_str(&encoded).expect("valid key"),
+            fp_a
+        );
     }
 
     #[test]

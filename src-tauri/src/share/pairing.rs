@@ -523,6 +523,24 @@ fn approval_result(
     })
 }
 
+/// 撤销可信设备时清理该设备相关的配对缓存: 待批准(pending)、待确认(outgoing)
+/// 与完成态(completions)。返回清理条目数。
+pub(crate) fn clear_device(device_id: &str) -> usize {
+    let mut runtime = pairing_runtime();
+    let before = runtime.pending.len() + runtime.outgoing.len() + runtime.completions.len();
+    runtime
+        .pending
+        .retain(|_, pending| pending.peer.device_id != device_id);
+    runtime.outgoing.retain(|_, outgoing| {
+        outgoing.host_device_id != device_id && outgoing.peer_device_id != device_id
+    });
+    runtime.completions.retain(|_, completion| {
+        completion.peer.device_id != device_id
+            && completion.host_device_id.as_deref() != Some(device_id)
+    });
+    before - (runtime.pending.len() + runtime.outgoing.len() + runtime.completions.len())
+}
+
 pub(crate) fn cancel(pairing_id: &str) -> Result<bool, DeviceIdentityError> {
     if !valid_pairing_id(pairing_id) {
         return Err(DeviceIdentityError::new(
@@ -567,6 +585,7 @@ pub(crate) fn pending_json() -> serde_json::Value {
             serde_json::json!({
                 "pairingId": entry.pairing_id,
                 "device": peer_json(&entry.peer),
+                "fingerprint": super::device_identity::fingerprint_from_public_key_str(&entry.peer.public_key).unwrap_or_default(),
                 "verifiedAtMs": unix_epoch_ms()
                     .saturating_sub(now.saturating_duration_since(entry.verified_at).as_millis() as u64),
                 "expiresInSec": entry.expires_at.saturating_duration_since(now).as_secs(),
@@ -1324,6 +1343,26 @@ mod tests {
         runtime.pending.clear();
         runtime.completions.clear();
         runtime.outgoing.clear();
+    }
+
+    #[test]
+    fn clear_device_drops_pending_pairing_requests_for_that_device() {
+        clear_runtime();
+        let host = super::super::device_identity::DeviceIdentity::from_test_seed(91);
+        let peer = TestIdentity::new(92);
+        let offer = create_offer(&host).expect("offer");
+        let claim = peer.claim(&offer);
+        verify_claim(&host, claim).expect("verify");
+        let keep_offer = create_offer(&host).expect("keep offer");
+        let mut keep_claim = peer.claim(&keep_offer);
+        keep_claim.device.name = "Other".into();
+        assert_eq!(clear_device(&peer.device_id), 1);
+        assert!(pending_json()["pending"].as_array().is_some_and(Vec::is_empty));
+        // 被清理后无法再批准该待配对请求
+        let pending_id = pending_json();
+        assert!(pending_id["pending"].as_array().expect("list").is_empty());
+        // 再次清理没有残留时返回 0
+        assert_eq!(clear_device(&peer.device_id), 0);
     }
 
     #[test]

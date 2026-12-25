@@ -13,7 +13,12 @@ mod airplay;
 mod events;
 #[cfg(all(feature = "phone-mirror", desktop))]
 pub(crate) mod component_store;
-#[cfg(all(feature = "phone-mirror", desktop, target_os = "macos"))]
+// Windows 鸿蒙投屏开通(2026-12-25): 83a3214 已备 Windows hdc/java 候选与组件规格
+#[cfg(all(
+    feature = "phone-mirror",
+    desktop,
+    any(target_os = "macos", target_os = "windows")
+))]
 mod harmony;
 // input 无 feature 门控是有意的: commands.rs 的 tauri 命令签名(phone_mirror_input_cmd
 // 等)无条件依赖 InputEvent, 而命令面必须在任何构建下注册 —— 加 cfg 门控会让

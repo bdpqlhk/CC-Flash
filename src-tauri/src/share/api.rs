@@ -99,14 +99,19 @@ async fn local_device_resolve(
         Ok(identity) => identity,
         Err(error) => return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"ok": false, "error": error.message}))).into_response(),
     };
+    // probe=true: 仅凭目标设备地址获取公开的签名设备登记(deviceId/公钥/名称/平台)。
+    // 不涉及任何连接码, 供控制器在发码前核对指纹; 连接码仍必须经 connect/request 校验。
+    let probe = body.get("probe").and_then(Value::as_bool) == Some(true);
     let code = body.get("controlCode").and_then(Value::as_str);
     let id = body.get("deviceId").and_then(Value::as_str);
-    if code.is_some() && !access_code_admit(addr.ip(), code == Some(identity.access_code())) {
+    let probe_only = probe && code.is_none() && id.is_none();
+    if !probe_only && code.is_some() && !access_code_admit(addr.ip(), code == Some(identity.access_code())) {
         return (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"ok": false, "code": "code-rate-limited", "error": "连接码尝试过于频繁，请稍后重试"}))).into_response();
     }
-    if (code.is_none() && id.is_none())
-        || code.is_some_and(|value| value != identity.access_code())
-        || id.is_some_and(|value| value != identity.device_id())
+    if !probe_only
+        && ((code.is_none() && id.is_none())
+            || code.is_some_and(|value| value != identity.access_code())
+            || id.is_some_and(|value| value != identity.device_id()))
     {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"ok": false, "code": "device-not-found", "error": "此设备的连接码不匹配"}))).into_response();
     }

@@ -109,6 +109,10 @@ pub(crate) fn handle_connect_request(
                 "ok": true,
                 "state": "approved",
                 "autoApproved": true,
+                "restoredFromRevocation": auto
+                    .get("restoredFromRevocation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 "pending": pending
             }));
         }

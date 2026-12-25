@@ -927,6 +927,21 @@ pub(crate) fn clear_outgoing(request_id: &str) {
     runtime().outgoing.remove(request_id);
 }
 
+/// 撤销可信设备时清理该设备相关的未完成连接缓存: 待审批(pending)、已决完成态
+/// (completions)与发往该宿主的 outgoing 请求。返回清理条目数。
+pub(crate) fn clear_device(device_id: &str) -> usize {
+    let mut runtime = runtime();
+    let before = runtime.pending.len() + runtime.completions.len() + runtime.outgoing.len();
+    runtime.pending.retain(|_, pending| pending.requester.device_id != device_id);
+    runtime
+        .completions
+        .retain(|_, completion| completion.pending.requester.device_id != device_id);
+    runtime
+        .outgoing
+        .retain(|_, outgoing| outgoing.request.host_device_id() != device_id);
+    before - (runtime.pending.len() + runtime.completions.len() + runtime.outgoing.len())
+}
+
 pub(crate) fn end_for_service_stop() {
     let mut runtime = runtime();
     runtime.generation = runtime.generation.saturating_add(1);
@@ -943,6 +958,7 @@ fn pending_json_entry(pending: &PendingConnect, now: Instant) -> serde_json::Val
     serde_json::json!({
         "requestId": pending.request_id,
         "device": pending.requester,
+        "fingerprint": super::device_identity::fingerprint_from_public_key_str(&pending.requester.public_key).unwrap_or_default(),
         "level": pending.level.as_str(),
         "createdAtMs": pending.created_at_ms,
         "expiresInSec": pending.expires_at.saturating_duration_since(now).as_secs(),
@@ -1479,6 +1495,98 @@ mod tests {
         restore_pending(pending);
         let pending = begin_current_for_test(&request.request_id).expect("retry begin");
         deny_pending(pending).expect("deny");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn revoking_device_clears_only_that_devices_pending_completed_and_outgoing() {
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(85);
+        let peer = DeviceIdentity::from_test_seed(86);
+        let other = DeviceIdentity::from_test_seed(87);
+        let (path, mut store) = store_with_peer(&peer, TrustLevel::Control);
+        store
+            .add_or_update(
+                PeerDescriptor {
+                    device_id: other.device_id().into(),
+                    public_key: other.public_key().into(),
+                    control_code: other.control_code().into(),
+                    name: "Other".into(),
+                    platform: "macos".into(),
+                },
+                TrustLevel::View,
+                super::super::model::unix_ms(),
+            )
+            .expect("trust other");
+        let generation = runtime_generation();
+
+        // 1) 已决完成态(来自 peer 的入站连接)
+        let completed_request =
+            create_request(&peer, host.device_id(), ConnectLevel::Control).expect("completed");
+        let completed_verified =
+            verify_request(&host, completed_request.clone(), &store).expect("verify completed");
+        enqueue_current_for_test(&completed_verified, generation).expect("pending completed");
+        let pending = begin_current_for_test(&completed_request.request_id).expect("begin");
+        deny_pending(pending).expect("deny");
+        let status_request =
+            create_status_request(&peer, host.device_id(), &completed_request.request_id)
+                .expect("status");
+        let status = verify_status_request(&host, status_request, &store).expect("verify status");
+
+        // 2) peer 的待批准连接
+        let pending_request =
+            create_request(&peer, host.device_id(), ConnectLevel::View).expect("pending request");
+        let pending_verified =
+            verify_request(&host, pending_request.clone(), &store).expect("verify pending");
+        enqueue_current_for_test(&pending_verified, generation).expect("pending");
+
+        // 3) 本机发往 peer 的 outgoing(撤销 peer 后必须清掉)
+        let outgoing_peer =
+            create_request(&host, peer.device_id(), ConnectLevel::View).expect("outgoing peer");
+        let outgoing_peer_id = outgoing_peer.request_id.clone();
+        register_outgoing(
+            outgoing_peer,
+            peer.public_key(),
+            "http://192.168.1.21:1688",
+            generation,
+        )
+        .expect("register peer outgoing");
+
+        // 4) 另一台设备的待批准与 outgoing 不应被误清
+        let other_request =
+            create_request(&other, host.device_id(), ConnectLevel::View).expect("other");
+        let other_verified = verify_request(&host, other_request, &store).expect("verify other");
+        enqueue_current_for_test(&other_verified, generation).expect("other pending");
+        let outgoing_other =
+            create_request(&host, other.device_id(), ConnectLevel::View).expect("outgoing other");
+        let outgoing_other_id = outgoing_other.request_id.clone();
+        register_outgoing(
+            outgoing_other,
+            other.public_key(),
+            "http://192.168.1.22:1688",
+            generation,
+        )
+        .expect("register other outgoing");
+
+        assert_eq!(clear_device(peer.device_id()), 3);
+        assert_eq!(
+            status_json(&status).expect_err("cleared completion").code,
+            "connect-status-not-found"
+        );
+        assert_eq!(
+            outgoing_context(&outgoing_peer_id)
+                .expect_err("cleared outgoing")
+                .code,
+            "connect-outgoing-not-found"
+        );
+        let pending = pending_json();
+        let pending = pending["pending"].as_array().expect("pending list");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["device"]["deviceId"], other.device_id());
+        assert_eq!(pending[0]["requestId"], other_verified.request_id);
+        assert!(outgoing_context(&outgoing_other_id).is_ok());
+        assert_eq!(clear_device(peer.device_id()), 0);
+        clear_runtime();
         let _ = std::fs::remove_file(path);
     }
 

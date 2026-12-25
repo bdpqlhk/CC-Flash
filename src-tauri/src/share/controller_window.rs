@@ -103,6 +103,36 @@ pub async fn share_open_controller_cmd(
     }
 }
 
+/// 撤销可信设备/清理缓存时关闭远程控制窗口并清空允许来源(下次打开需重新校验 URL)。
+#[tauri::command]
+pub async fn share_close_controller_cmd(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Value {
+    if window.label() != "main" {
+        return json!({
+            "ok": false,
+            "code": "forbidden-window",
+            "error": "远程控制窗口仅允许主窗口关闭"
+        });
+    }
+    #[cfg(desktop)]
+    {
+        if let Some(existing) = app.get_webview_window(CONTROLLER_WINDOW_LABEL) {
+            let _ = existing.close();
+        }
+        *allowed_origin()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        json!({ "ok": true, "available": true })
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        json!({ "ok": true, "available": false })
+    }
+}
+
 #[cfg(desktop)]
 fn open_controller_window(
     app: &tauri::AppHandle,

@@ -117,6 +117,56 @@ impl TrustedDeviceStore {
         self.file.revision
     }
 
+    /// 该设备在可信库中是否是"已撤销"记录(历史存在、当前被撤销)。
+    pub(crate) fn is_revoked(&self, device_id: &str) -> bool {
+        self.file
+            .devices
+            .iter()
+            .any(|device| device.device_id == device_id && device.revoked_at_ms.is_some())
+    }
+
+    pub(crate) fn revoked_at_ms(&self, device_id: &str) -> Option<u64> {
+        self.file
+            .devices
+            .iter()
+            .find(|device| device.device_id == device_id)
+            .and_then(|device| device.revoked_at_ms)
+    }
+
+    pub(crate) fn last_seen_at_ms(&self, device_id: &str) -> Option<u64> {
+        self.file
+            .devices
+            .iter()
+            .find(|device| device.device_id == device_id)
+            .map(|device| device.last_seen_at_ms)
+    }
+
+    /// 码授权重连路径(0a15653): 已撤销记录先清撤销再写入 Control 信任。
+    /// 返回 true 表示该设备此前处于已撤销状态、本次恢复了 Control 权限;
+    /// 写入失败时从磁盘重载, 不留下未落盘的"半清除"状态。
+    pub(crate) fn restore_and_add_or_update(
+        &mut self,
+        peer: PeerDescriptor,
+        level: TrustLevel,
+        now_ms: u64,
+    ) -> Result<bool, DeviceIdentityError> {
+        let was_revoked = self.is_revoked(&peer.device_id);
+        if was_revoked {
+            self.clear_revocation_if_revoked(&peer.device_id);
+        }
+        match self.add_or_update(peer, level, now_ms) {
+            Ok(_) => Ok(was_revoked),
+            Err(error) => {
+                if was_revoked {
+                    if let Ok(reloaded) = Self::load_path(self.path.clone()) {
+                        *self = reloaded;
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) fn peer_policy(&self, device_id: &str) -> Option<TrustedPeerPolicy> {
         if !valid_device_id(device_id) {
             return None;
@@ -488,6 +538,7 @@ fn trusted_device_json(device: &TrustedDevice) -> serde_json::Value {
         "schemaVersion": device.schema_version,
         "deviceId": device.device_id,
         "publicKey": device.public_key,
+        "fingerprint": super::device_identity::fingerprint_from_public_key_str(&device.public_key).unwrap_or_default(),
         "controlCode": device.control_code,
         "name": device.name,
         "platform": device.platform,
@@ -600,6 +651,42 @@ mod tests {
             .add_or_update(peer, TrustLevel::View, 300)
             .expect_err("must stay revoked");
         assert_eq!(error.code, "trust-device-revoked");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn revoked_state_and_fingerprint_are_exposed() {
+        let path = temp_path("revoked-state");
+        let mut store = TrustedDeviceStore::load_path(path.clone()).expect("load");
+        let laptop = peer(12, "Laptop");
+        store
+            .add_or_update(laptop.clone(), TrustLevel::Control, 100)
+            .expect("add");
+        assert!(!store.is_revoked(&laptop.device_id));
+        assert!(store.revoked_at_ms(&laptop.device_id).is_none());
+        let listed = store.list_json(false);
+        let fp = listed["devices"][0]["fingerprint"].as_str().unwrap_or_default();
+        assert_eq!(fp.len(), 24);
+        assert_eq!(fp.split('-').count(), 5);
+        store.revoke(&laptop.device_id, 200).expect("revoke");
+        assert!(store.is_revoked(&laptop.device_id));
+        assert_eq!(store.revoked_at_ms(&laptop.device_id), Some(200));
+        let listed = store.list_json(true);
+        assert_eq!(listed["devices"][0]["revokedAtMs"], 200);
+        // code 授权重连: 显式返回 restored=true 并恢复 Control 信任
+        let restored = store
+            .restore_and_add_or_update(laptop.clone(), TrustLevel::Control, 300)
+            .expect("restore");
+        assert!(restored);
+        assert!(!store.is_revoked(&laptop.device_id));
+        assert_eq!(store.last_seen_at_ms(&laptop.device_id), Some(300));
+        assert_eq!(store.peer_policy(&laptop.device_id).expect("policy").level, TrustLevel::Control);
+        // 未撤销设备的普通更新不误报 restored
+        let fresh_peer = peer(13, "Phone");
+        let restored = store
+            .restore_and_add_or_update(fresh_peer.clone(), TrustLevel::View, 400)
+            .expect("fresh add");
+        assert!(!restored);
         let _ = fs::remove_file(path);
     }
 

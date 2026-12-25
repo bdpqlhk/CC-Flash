@@ -71,14 +71,27 @@ fn prepare_phone_assets() {
     );
     // harmony/airplay 组件依赖 phone-mirror: 该 feature 关闭时本块编译剔除,
     // 同时避免引用被 cfg 掉的 compress_file/compress_gzip_file。
-    #[cfg(all(feature = "phone-mirror", target_os = "macos"))]
-    if target_os == "macos" {
+    #[cfg(all(
+        feature = "phone-mirror",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    if target_os == "macos" || target_os == "windows" {
         if harmony_enabled {
-            for (source, output) in [
-                ("resources/unpack200-aarch64", "unpack200-aarch64.zst"),
-                ("resources/unpack200-x86_64", "unpack200-x86_64.zst"),
+            // unpack200 按宿主/目标平台选择: mac arm 用 arm64 版, mac-x64 与
+            // windows 用 x86_64 版(windows arm 鸿蒙未支持, 不内嵌)
+            let unpack_aarch64 = target_os == "macos" && target_arch == "aarch64";
+            let mut unpack_sources = vec![
                 ("resources/harmony-bridge.jar", "harmony-bridge.jar.zst"),
-            ] {
+            ];
+            if target_os == "windows" || (target_os == "macos" && target_arch == "x86_64") {
+                unpack_sources
+                    .push(("resources/unpack200-x86_64", "unpack200-x86_64.zst"));
+            }
+            if unpack_aarch64 {
+                unpack_sources
+                    .push(("resources/unpack200-aarch64", "unpack200-aarch64.zst"));
+            }
+            for (source, output) in unpack_sources {
                 compress_file(&manifest.join(source), &out.join(output));
             }
             #[cfg(feature = "phone-mirror")]

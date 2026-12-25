@@ -26,6 +26,9 @@ pub struct DeviceInfo {
     pub port: u16,
     pub nickname: String,
     pub platform: String,
+    /// announce caps 字段(旧版空缺省): "remote" 表示该设备支持远程控制(同一 HTTP 服务端口)。
+    #[serde(default)]
+    pub caps: Vec<String>,
     pub busy: bool,
     pub last_seen: f64,
     /// 发现报文里的会话令牌: bye 必须带回同一令牌才允许移除设备。
@@ -439,6 +442,7 @@ pub(crate) fn restore_cached_devices() {
                 port: e.port,
                 nickname: e.nickname.clone(),
                 platform: e.platform.clone(),
+                caps: Vec::new(),
                 busy: false,
                 // 重启恢复的上次设备: 显示窗口 60 秒, 但在线态必须为离线 ——
                 // 占位本质是"上次设备", 盖当前时间会让它伪装在线 12 秒误导用户
@@ -822,6 +826,23 @@ pub(crate) fn favorite_ips() -> Vec<String> {
         .collect()
 }
 /// 短代码 → 候选地址: 对本机每个 /24 前缀拼上末段数字(参考 LocalSend hashtag)。
+/// 把发现到的局域网 ip:port 规范成 HTTP 根地址(供远程设备页探测指纹/连接);
+/// 非局域网地址(公网/组播/未指定)返回 None。
+pub(crate) fn direct_lan_peer_url(ip: &str, port: u16) -> Option<String> {
+    if port == 0 {
+        return None;
+    }
+    let bare = ip.split('%').next().unwrap_or(ip);
+    let addr: std::net::IpAddr = bare.parse().ok()?;
+    let direct = match addr {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_unique_local() || v6.is_unicast_link_local() || v6.is_loopback()
+        }
+    };
+    direct.then(|| format!("http://{}", std::net::SocketAddr::new(addr, port)))
+}
+
 pub(crate) fn short_code_targets(code: &str) -> Vec<Ipv4Addr> {
     let Ok(last) = code.parse::<u8>() else {
         return vec![];
@@ -1236,6 +1257,7 @@ pub(crate) struct PeerAnnounce {
     nickname: String,
     platform: String,
     token: String,
+    caps: Vec<String>,
     busy: bool,
     proto_v: u32,
 }
@@ -1304,6 +1326,25 @@ pub(crate) fn parse_announce(
         .filter(|c| c.is_ascii_hexdigit())
         .take(64)
         .collect::<String>();
+    let caps = v
+        .get("caps")
+        .and_then(|x| x.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(|item| {
+                    item.chars()
+                        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+                        .take(16)
+                        .collect::<String>()
+                        .to_ascii_lowercase()
+                })
+                .filter(|item| !item.is_empty())
+                .take(16)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let busy = v.get("busy").and_then(|x| x.as_bool()).unwrap_or(false);
     Some(PeerAnnounce {
         id,
@@ -1312,6 +1353,7 @@ pub(crate) fn parse_announce(
         nickname,
         platform,
         token,
+        caps,
         busy,
         proto_v: peer_v,
     })
@@ -1437,6 +1479,7 @@ pub(crate) fn ingest_peer_packet_ex(
         nickname,
         platform,
         token,
+        caps,
         busy,
         proto_v: peer_v,
         ip,
@@ -1490,6 +1533,7 @@ pub(crate) fn ingest_peer_packet_ex(
             port: port as u16,
             nickname: nickname.clone(),
             platform: platform.clone(),
+            caps,
             busy,
             last_seen: now_f64(),
             token: token.clone(),
@@ -1595,6 +1639,7 @@ pub(crate) fn device_snapshot(now: f64) -> Vec<DeviceInfo> {
 pub(crate) fn device_json(d: &DeviceInfo, now: f64) -> serde_json::Value {
     let mut v = serde_json::to_value(d).unwrap_or_else(|_| serde_json::json!({}));
     v["online"] = serde_json::json!(now - d.last_seen < PEER_ONLINE_GRACE_SECS);
+    v["remoteCapable"] = serde_json::json!(d.caps.iter().any(|cap| cap == "remote"));
     v
 }
 
@@ -1603,6 +1648,18 @@ pub(crate) fn device_list_json(now: f64) -> Vec<serde_json::Value> {
         .iter()
         .map(|d| device_json(d, now))
         .collect()
+}
+
+/// 手动"重新发现": 立即重发宣告 + 探测包(组播/广播/网卡定向), 并跳过一次
+/// 零确认门控触发子网扫描。不改变既有 UDP 组播地址/端口参数。
+pub(crate) fn request_rediscovery() {
+    if cfg!(test) {
+        return;
+    }
+    discovery_log_push("manual", "", "", "手动重新发现附近设备".into());
+    send_discovery_announce();
+    send_discovery_probe();
+    scan_if_silent(true);
 }
 
 /// 1 秒合并的广播调度: 高频报文只发首包 + 尾包, 最终状态一定送达。
@@ -1754,7 +1811,7 @@ pub(crate) fn announce_packet_bytes() -> Option<Vec<u8>> {
         "port": port,
         "platform": std::env::consts::OS,
         "busy": busy,
-        "caps": ["transfer", "chat", "discover"],
+        "caps": ["transfer", "chat", "discover", "remote"],
         "dport": discovery_active_port(),
         "ts": now_f64(),
     });
@@ -4035,6 +4092,7 @@ mod ingest_pure_tests {
             nickname: "测试设备".into(),
             platform: "mac".into(),
             token: token.into(),
+            caps: Vec::new(),
             busy: false,
             proto_v: PROTO_VERSION,
         }
@@ -4047,6 +4105,7 @@ mod ingest_pure_tests {
             port: 40917,
             nickname: "旧昵称".into(),
             platform: "mac".into(),
+            caps: Vec::new(),
             busy: false,
             last_seen,
             token: token.into(),
@@ -4070,6 +4129,38 @@ mod ingest_pure_tests {
     }
 
     // ---- 决策层: 拒绝级联 ----
+
+    #[test]
+    fn announce_caps_are_sanitized_and_remote_capability_is_exposed() {
+        let mut v = pkt("dev-A", 1688, TOK);
+        v["caps"] = serde_json::json!(["transfer", "REMOTE", "remote!!", "", 7, "chat-room"]);
+        let parsed = parse_with_ip(&v, "192.168.1.5").expect("parse caps");
+        assert_eq!(parsed.caps, vec!["transfer", "remote", "remote", "chat-room"]);
+        let mut remote = dev("192.168.1.5", TOK, NOW);
+        remote.caps = parsed.caps;
+        let json = device_json(&remote, NOW);
+        assert_eq!(json["remoteCapable"], true);
+        assert_eq!(device_json(&dev("192.168.1.6", TOK, NOW), NOW)["remoteCapable"], false);
+        // 旧版本/异常 caps 字段不拖垮解析
+        let mut legacy = pkt("dev-B", 1688, TOK);
+        legacy["caps"] = serde_json::json!("remote");
+        assert!(parse_with_ip(&legacy, "192.168.1.7").expect("legacy parse").caps.is_empty());
+    }
+
+    #[test]
+    fn direct_lan_peer_url_only_accepts_lan_hosts_and_valid_ports() {
+        assert_eq!(
+            direct_lan_peer_url("192.168.1.5", 1688).as_deref(),
+            Some("http://192.168.1.5:1688")
+        );
+        assert_eq!(
+            direct_lan_peer_url("fe80::1%en0", 1688).as_deref(),
+            Some("http://[fe80::1]:1688")
+        );
+        assert_eq!(direct_lan_peer_url("192.168.1.5", 0), None);
+        assert_eq!(direct_lan_peer_url("8.8.8.8", 1688), None);
+        assert_eq!(direct_lan_peer_url("not-an-ip", 1688), None);
+    }
 
     #[test]
     fn decision_new_device_clean_table_accepted() {
