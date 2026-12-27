@@ -2295,6 +2295,12 @@ fn shared_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| reqwest::Client::builder().build().unwrap_or_default())
 }
 
+// 门控与调用方同参(12-27 CI android-check 实锤): 函数体引用门控内的
+// shared_http_client/error_value, android/ios 精简集不编译此函数。
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 async fn post_json_value_with_timeout(
     url: &str,
     body: &Value,
