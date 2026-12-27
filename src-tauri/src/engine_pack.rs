@@ -120,29 +120,29 @@ fn engine_file_name() -> &'static str {
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn engine_pack_size() -> u64 {
-    1741562 // engine 包(engine-pack 工作流自动回填 2026-12-25)
+    1741779 // engine 包(engine-pack 工作流自动回填 2026-12-27)
 }
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 fn engine_pack_sha256() -> &'static str {
-    "3d4653dc9980932a3772d92b97a2cf8546d82efc73c23837fa6d6f836231862e"
+    "8f4c561b374b324a3d663b6ee81caca084cdb70956bff34a79885c4b9b878fb6"
 }
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
 fn engine_pack_size() -> u64 {
-    1766624 // engine 包(engine-pack 工作流自动回填 2026-12-25)
+    1766539 // engine 包(engine-pack 工作流自动回填 2026-12-27)
 }
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
 fn engine_pack_sha256() -> &'static str {
-    "a713e46ef58f4e0bf01e346ad0b3aadd074f472d467e869e0e5fb5ea8e1e15dd"
+    "57a12fce0bb02d2a479e3a644db5a5c6512a7f673dc6c3ca120ac07c73113f78"
 }
 // windows 块由 engine-pack.yml 工作流自动回填(构建产出 → scripts/engine-pack-backfill.py
 // 校验并落盘 → 提交本文件); pending/0 时下载侧防呆拒绝, 不允许错误安装。
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_size() -> u64 {
-    1852510 // engine 包(engine-pack 工作流自动回填 2026-12-25)
+    1852642 // engine 包(engine-pack 工作流自动回填 2026-12-27)
 }
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_sha256() -> &'static str {
-    "89dd28f5ce9404a694f0c4ace2b9acc3ec3658fe033fbe16c4eb42299583fa21"
+    "b1463b959fcd7ae4e4120d8792c50f4b6bb54050fe47b29aa98ad1a8de2abdc3"
 }
 #[cfg(not(any(
     all(target_arch = "aarch64", target_os = "macos"),
