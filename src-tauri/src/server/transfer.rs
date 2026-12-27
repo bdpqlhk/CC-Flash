@@ -3,6 +3,8 @@
 //! crate 内路径 `crate::server::<item>` 由 server.rs 的 `pub use` 重导出保持不变。
 
 use super::*;
+#[cfg(test)]
+use crate::test_support::state_lock;
 
 #[derive(Clone)]
 pub(crate) struct ShareRun(pub(crate) String);
@@ -1253,6 +1255,7 @@ async fn upload_inner(
 #[cfg(test)]
 #[tokio::test]
 async fn committed_upload_notifies_after_request_is_dropped() {
+    let _state = state_lock();
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {

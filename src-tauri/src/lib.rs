@@ -87,6 +87,8 @@ fn write_text_atomic(path: &std::path::Path, value: &str) -> std::io::Result<()>
 
 mod config;
 pub(crate) mod logs;
+#[cfg(test)]
+mod test_support;
 #[cfg(desktop)]
 mod engine_pack;
 mod media;

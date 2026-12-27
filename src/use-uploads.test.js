@@ -84,6 +84,19 @@ function makeHarness({ responses = [], statusResponse = { ok: true, done: false,
   return { harness, uploads: harness.uploads, remoteFiles, atBottom, jumpCount, needPin, accessPin, toasts, uploadsSent, state, fileScope, serviceDown, pendingLoads, statusRequests, get aborts() { return aborts; } };
 }
 
+
+// 确定性等待: 轮询条件成立(多级宏任务链走完)而非赌固定睡眠时长 ——
+// CPU 满载(如同机 cargo 编译)下 setTimeout(10) 醒来时链路可能未走完, 曾致 10 连跑偶发 1 红。
+async function waitUntil(fn, timeoutMs = 2000, label = "") {
+  const start = Date.now();
+  while (!fn()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`waitUntil 超时(${label || "未命名"}): ${String(fn).slice(0, 120)}`);
+    }
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
+
 function makeFile(name, size) {
   return { name, size, __ccUploadId: undefined };
 }
@@ -98,8 +111,7 @@ test("并发闸: 一次入队 5 个仅 3 个在传, 完成后出队续传", asyn
   const uploading = h.uploads.value.filter((u) => u.status === "uploading");
   assert.equal(uploading.length, 3, "并发闸 3: 只有 3 个真正在传");
   // 等待首批完成释放槽位（FakeXHR onload 异步）
-  await new Promise((r) => setTimeout(r, 10));
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => h.uploads.value.filter((u) => u.status === "done").length === 5, 2000, "并发闸全部完成");
   assert.equal(h.uploads.value.filter((u) => u.status === "done").length, 5, "全部完成");
   assert.equal(h.harness.uploadCount.value, 0);
   assert.equal(h.remoteFiles.value.length, 0);
@@ -114,7 +126,9 @@ test("401 pinRequired: 清码+弹框+暂停队列; 恢复后继续泵送", async
   });
   h.accessPin.value = "123456";
   h.harness.handleFiles([makeFile("a.txt", 1), makeFile("b.txt", 2)], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => h.needPin.value === true
+  && h.uploads.value[0].status === "error"
+  && h.uploads.value[1].status === "done", 2000, "401 暂停态就绪");
   assert.equal(h.needPin.value, true, "401 弹配对框");
   assert.equal(h.state.droppedPin, 1, "旧码已清除");
   assert.equal(h.harness.uploadPinPaused.value, true, "队列已暂停");
@@ -124,11 +138,11 @@ test("401 pinRequired: 清码+弹框+暂停队列; 恢复后继续泵送", async
   assert.equal(h.uploads.value[1].status, "done", "已在途文件不受暂停影响");
   // 配对成功路径恢复: 暂停期间新入队的文件不被泵送, 恢复后继续
   h.harness.handleFiles([makeFile("c.txt", 3)], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => h.uploads.value.length >= 3 && h.uploads.value[2].status === "waiting", 2000, "暂停中新文件停在等待");
   assert.equal(h.uploads.value[2].status, "waiting", "暂停中新文件停在等待");
   h.harness.uploadPinPaused.value = false;
   h.harness.pumpUploadQueue();
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => (h.uploads.value[2] || {}).status === "done", 2000, "恢复后完成");
   assert.equal(h.uploads.value[2].status, "done", "恢复后继续上传");
 });
 
@@ -138,7 +152,7 @@ test("429 无 pinRequired(并发闸busy)不清码不暂停", async () => {
   });
   h.accessPin.value = "123456";
   h.harness.handleFiles([makeFile("a.txt", 1)], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
   assert.equal(h.needPin.value, false);
   assert.equal(h.state.droppedPin, 0, "busy 429 不清码");
   assert.equal(h.harness.uploadPinPaused.value, false);
@@ -151,7 +165,7 @@ test("同名自动改名: final 回写完整相对路径并移除重复远端卡
   });
   h.remoteFiles.value = [{ name: "docs/报告(1).pdf", size: 1, ts: 0 }];
   h.harness.handleFiles([makeFile("docs/报告.pdf", 5)], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => h.uploads.value[0].final === "docs/报告(1).pdf" && h.remoteFiles.value.length === 0, 2000, "改名回执写回");
   assert.equal(h.uploads.value[0].final, "docs/报告(1).pdf", "保存完整相对路径");
   assert.equal(h.remoteFiles.value.length, 0, "改名后移除重复远端卡");
 });
@@ -191,7 +205,7 @@ test("HTTP 200 的失败或无效回执不能显示完成，原文件保留供�
     const file = makeFile("a.txt", 3);
     const h = makeHarness({ responses: [{ status: 200, body }] });
     h.harness.handleFiles([file], { kind: "composer", targets: [] });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
     assert.equal(h.uploads.value[0].status, "error");
     assert.equal(toRaw(h.uploads.value[0].file), file);
     assert.equal(h.uploads.value[0].xhr, null);
@@ -204,7 +218,7 @@ test("HTTP 200 的失败或无效回执不能显示完成，原文件保留供�
 test("零字节文件有完整回执时正常完成", async () => {
   const h = makeHarness();
   h.harness.handleFiles([makeFile("empty.txt", 0)], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "done", 2000, "卡片完成");
   assert.equal(h.uploads.value[0].status, "done");
 });
 
@@ -220,7 +234,7 @@ test("重试查询若返回不完整或未核实的回执，不误标成功也�
     const file = makeFile("a.txt", 3);
     const h = makeHarness({ responses: [{ status: 200, body: { ok: false } }], statusResponse });
     h.harness.handleFiles([file], { kind: "composer", targets: [] });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
     await h.harness.retryUpload(h.uploads.value[0]);
     assert.equal(h.uploads.value[0].status, "error");
     assert.equal(toRaw(h.uploads.value[0].file), file);
@@ -231,9 +245,9 @@ test("重试查询若返回不完整或未核实的回执，不误标成功也�
 test("明确未找到回执时复用原标识重试", async () => {
   const h = makeHarness({ responses: [{ status: 200, body: { ok: false } }] });
   h.harness.handleFiles([makeFile("a.txt", 3)], { kind: "composer", targets: [] });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
   await h.harness.retryUpload(h.uploads.value[0]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => h.uploadsSent.length === 2, 2000, "重试后第二次发送");
   assert.equal(h.uploadsSent.length, 2);
   assert.ok(h.uploadsSent[0].headers["X-Upload-Id"]);
   assert.equal(h.uploadsSent[1].headers["X-Upload-Id"], h.uploadsSent[0].headers["X-Upload-Id"]);
@@ -246,7 +260,7 @@ test("重试查询拿到完整完成回执后恢复成功，不重复上传", as
     statusResponse: { ok: true, done: true, publicationVerified: true, name: "a(1).txt", size: 3, shareRun: "initial" },
   });
   h.harness.handleFiles([file], { kind: "composer", targets: [] });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
   await h.harness.retryUpload(h.uploads.value[0]);
   assert.equal(h.uploads.value[0].status, "done");
   assert.equal(h.uploads.value[0].final, "a(1).txt");
@@ -260,7 +274,7 @@ test("scoped upload requires the publishing router's run before marking the card
       status: 200, body: { ok: true, final: "note.txt", size: 1, shareRun },
     }] });
     h.harness.handleFiles([makeFile("note.txt", 1)]);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await waitUntil(() => ["done", "error"].includes((h.uploads.value[0] || {}).status), 2000, "回执链路收束");
     assert.equal(h.uploadsSent[0].headers["X-CC-Share-Run"], "initial");
     const matched = shareRun === "initial";
     assert.equal(h.uploads.value[0].status, matched ? "done" : "error");
@@ -281,7 +295,7 @@ test("system browser download URL keeps its ticket and carries the file run", ()
 test("completed cards are pruned on a run change and the next batch has its own scope", async () => {
   const h = makeHarness();
   h.harness.handleFiles([makeFile("first.txt", 1)]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "done", 2000, "卡片完成");
   const first = h.uploads.value[0];
   assert.equal(first.status, "done");
   assert.equal(first.fileScope.run, "initial");
@@ -289,7 +303,8 @@ test("completed cards are pruned on a run change and the next batch has its own 
   h.harness.discardStaleUploads();
   assert.equal(h.uploads.value.length, 0);
   h.harness.handleFiles([makeFile("second.txt", 1)]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => h.uploads.value.length === 1 && h.uploads.value[0].status === "done"
+  && h.uploads.value[0].fileScope.run === "next", 2000, "下一批次完成");
   assert.equal(h.uploads.value[0].fileScope.run, "next");
   assert.notEqual(h.uploads.value[0].batch, first.batch);
 });
@@ -297,7 +312,7 @@ test("completed cards are pruned on a run change and the next batch has its own 
 test("瞬断未核实会话只悬挂完成卡不剪除, run 重新发布后按原样恢复", async () => {
   const h = makeHarness();
   h.harness.handleFiles([makeFile("keep.txt", 1)]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "done", 2000, "卡片完成");
   const card = h.uploads.value[0];
   assert.equal(card.status, "done");
   // 模拟 WS 瞬断: resetFilesInflight 清发布 run → verifiedScope 为 null
@@ -376,7 +391,7 @@ test("offline preserves active, scheduled, and queued files until the original r
 
   h.fileScope.value = { ...h.fileScope.value, run: "initial" };
   h.harness.resumeSuspendedUploads();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await waitUntil(() => h.uploads.value.length === 5 && h.uploads.value.every(u => u.status === "done"), 2000, "恢复后五卡全部完成");
   assert.deepEqual(h.uploads.value.map(u => u.status), Array(5).fill("done"));
   assert.deepEqual(h.uploadsSent.map(r => r.headers["X-Upload-Id"]), ids);
   assert.deepEqual(h.uploadsSent.map(r => toRaw(r.body)), files);
@@ -425,7 +440,7 @@ test("an interrupted upload with no completion receipt is not resent", async () 
   assert.equal(h.statusRequests.length, 0);
   h.needPin.value = false;
   h.harness.resumeSuspendedUploads();
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "unknown" && h.uploads.value[0].checking === false, 2000, "中断查询收束");
   const row = h.uploads.value[0];
   assert.equal(row.status, "unknown");
   assert.match(h.harness.uploadStatusText(row), /未重新发送/);
@@ -456,7 +471,7 @@ test("a reachable endpoint and a stale run cannot admit or dispatch files in a n
 
   h.fileScope.value = { ...h.fileScope.value, run: "initial" };
   h.harness.resumeSuspendedUploads();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "done" && h.uploadsSent.length === 1, 2000, "恢复发送完成");
   assert.equal(h.uploads.value[0].status, "done");
   assert.equal(h.uploadsSent.length, 1);
   assert.equal(h.uploadsSent[0].headers["X-CC-Share-Run"], "initial");
@@ -470,7 +485,7 @@ test("ambiguous XHR failures preserve the file and only query receipts, even on 
     const file = makeFile("interrupted.txt", 1);
     const h = makeHarness({ responses: [response] });
     h.harness.handleFiles([file]);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await waitUntil(() => (h.uploads.value[0] || {}).status === "unknown" && h.uploads.value[0].checking === false, 2000, "中断查询收束");
     const row = h.uploads.value[0];
     assert.equal(row.status, "unknown");
     assert.equal(toRaw(row.file), file);
@@ -513,13 +528,13 @@ test("receipt recovery restarts on each verified generation and ignores stale su
   const receipt = { ok: true, done: true, publicationVerified: true, name: "first(1).txt", size: 1, shareRun: "initial" };
   receipts[0](receipt);
   receipts[1]({ ok: true, done: false, shareRun: "initial" });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await waitUntil(() => row.status === "unknown" && row.checking === true, 2000, "回执悬置 unknown+checking");
   assert.equal(row.status, "unknown");
   assert.equal(row.checking, true);
   assert.equal(toRaw(row.file), file);
   assert.equal(h.state.refreshes, 0);
   receipts[2](receipt);
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await waitUntil(() => row.status === "done" && row.checking === false && row.final === receipt.name, 2000, "第三代回执收束 done");
   assert.equal(row.status, "done");
   assert.equal(row.checking, false);
   assert.equal(row.final, receipt.name);
@@ -536,7 +551,7 @@ test("an explicit retry interrupted during receipt lookup resumes as receipt-onl
     statusResponse: () => new Promise(resolve => receipts.push(resolve)),
   });
   h.harness.handleFiles([makeFile("first.txt", 1)]);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await waitUntil(() => (h.uploads.value[0] || {}).status === "error", 2000, "首传落 error");
   const row = h.uploads.value[0];
   const retry = h.harness.retryUpload(row);
   await Promise.resolve();
@@ -551,7 +566,7 @@ test("an explicit retry interrupted during receipt lookup resumes as receipt-onl
   assert.equal(row.status, "unknown");
   assert.equal(row.checking, true);
   receipts[1]({ ok: true, done: false, shareRun: "initial" });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await waitUntil(() => row.status === "unknown" && row.checking === false, 2000, "中断重试收束");
   assert.equal(row.status, "unknown");
   assert.equal(row.checking, false);
   assert.equal(h.state.refreshes, 0);

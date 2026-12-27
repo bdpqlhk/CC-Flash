@@ -32,7 +32,7 @@
 | DELETE | `/api/clipboard` | 清空共享剪贴板 | — |
 | POST | `/api/share-ticket` | 生成一次性分享链接 | `{name}`；10 分钟、绑定大小/ETag、下载即焚 |
 | POST | `/api/media-session` | 预览媒体短时令牌 | 绑定来源；缩略图/预览 |
-| GET | `/api/voice/status` | 语音输入配置状态（`configured`） | 本地凭证（`XFYUN_*` 或 `~/.ccflash-cloud.json` 等，热读取）或云端代理（`CCFLASH_RELAY_URL`/`CCFLASH_RELAY_HOST_TOKEN`）任一可用即 `true` |
+| GET | `/api/voice/status` | 语音输入可用状态（`configured`） | 内置云端代理可用即 `true`（2026-12-26 起语音/OCR 全走云端，零本地配置） |
 | GET | `/api/voice/iat` | 语音输入 WebSocket（讯飞实时转写代理） | 16k PCM 二进制直传；未配置回 `not_configured`；并发闸限 2、单来源槽位、64KiB 帧限幅 |
 | GET | `/share` | 桌面共享 viewer 页（`share-desktop` feature 门控） | 单内联脚本页面，随分享/连接码进入 |
 | POST | `/api/share/v5/claim` | 桌面共享会话认领（票据换会话） | ticket 一次性 → claim → resume cookie → WS hello 链 |
@@ -90,17 +90,17 @@ curl -H "Range: bytes=0-1023" "http://127.0.0.1:1688/api/download/报告%20v1.pd
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/voice/status` | GET | 返回 `{"configured":bool}` —— 服务端是否已配置讯飞凭证 |
+| `/api/voice/status` | GET | 返回 `{"configured":bool}` —— 云端语音代理是否就绪 |
 | `/api/voice/iat` | WebSocket | 语音转写代理：客户端上行二进制帧（16k/16bit/单声道 raw PCM），下行文本帧（JSON：ready/结果/end/error）；**仅限本机来源**（is_local_source），并发闸 2，帧上限 64KiB，30s 空闲回收 |
-| `/api/ocr/baidu` | POST | 云端文字识别代理（百度通用文字识别）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px，原始上限 3MB），回 `{"text"}`；未配置凭证回 503；经 PIN/Origin 中间件与 body 闸约束 |
+| `/api/ocr/baidu` | POST | 文字识别（百度通用文字识别，经云端代理）：body 为图片字节（jpeg/png/bmp，客户端缩至 1600px，原始上限 3MB），回 `{"text"}`；云端未就绪回 503；经 PIN/Origin 中间件与 body 闸约束 |
 
-- 凭证只存服务端：统一配置 `~/.ccflash-cloud.json`（0600；`xfyun` 段 app_id/api_key/api_secret、`baidu_ocr` 段 api_key/secret_key）或环境变量 `XFYUN_*` / `BAIDU_OCR_API_KEY`,`BAIDU_OCR_SECRET_KEY`；旧独立凭证文件兼容。
-- **本地凭据优先，云端代理回退**：本机无凭据且设置了 `CCFLASH_RELAY_URL`（基址）+ `CCFLASH_RELAY_HOST_TOKEN`（≥32 字符访问令牌）时，OCR/语音自动转发到自部署云端 Key 代理（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`，Bearer 鉴权）；百度/讯飞 Key 只存云端代理，客户端只持有基址与令牌。`configured` 对本地或云端任一可用即为 `true`。详见 [cloud-proxy/README.md](../cloud-proxy/README.md)。
+- 讯飞/百度上游密钥只存云端代理容器（2026-12-26 起语音/OCR 全走云端，客户端零配置零凭证；云端按来源 IP 限流防滥用）。
+- **全走云端代理（2026-12-26 起零本地配置）**：OCR/语音固定转发到内置云端代理（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`）；百度/讯飞 Key 只存云端代理容器，客户端零凭证零环境变量；云端按来源 IP 限流防滥用。自部署与替换见 [cloud-proxy/README.md](../cloud-proxy/README.md)。
 - 未配置时 `/api/voice/iat` 仍可升级，但首帧即回 `{"type":"error","code":"not_configured"}` 后关闭。
 - 客户端协议：文本 `"stop"` = 结束；下行结果为讯飞大模型版原始结果帧（`msg_type:"result"`，文本在 `data.cn.st.rt[].ws[].cw[].w`），末尾 `{"type":"end","reason":"done"}` 表示正常说完。
 - 未发送音频就停止时返回 `end/no_audio`；上游发送失败、超时或音频队列满时返回 `error/xf_send` 并结束，不返回 `end/done`。
 - 用户停止后，客户端立即关闭麦克风，最多等待 8 秒接收剩余文字。收尾出错、意外断开或超时时提示识别未完成，已回填的文字仍保留。
-- 错误形态（本地直连与云端代理一致）：云端代理握手 `401/403` → `xf_auth`（提示检查访问令牌）、`503` → 未就绪提示、`404` → 提示检查 `CCFLASH_RELAY_URL`；OCR 云端 `401/403` 一律映射为 503/502 返回给前端（不用 401，避免被当作配对失效清码），百度 `error_code` 17/19 仍为 429 配额提示。
+- 错误形态：云端代理握手 `401/403` → `xf_auth`（提示云端令牌配置有误，联系服务维护者）、`503` → 未就绪提示、`404` → 入口不存在提示；OCR 云端 `401/403` 一律映射为 503/502 返回给前端（不用 401，避免被当作配对失效清码），百度 `error_code` 17/19 仍为 429 配额提示。
 
 ## 6. 限制与约定
 

@@ -16,7 +16,7 @@
 
 use crate::protocol::video_protocol::{
     IceServerSpecJson, VideoCommand, VideoEventMsg, VIDEO_PROTOCOL_VERSION, FRAME_HEADER_LEN,
-    FRAME_KIND_VIDEO, MAX_FRAME_BYTES,
+    FRAME_KIND_VIDEO, FRAME_KIND_PING, MAX_FRAME_BYTES,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -717,6 +717,17 @@ fn spawn_frame_writer(
             }
             while !stopped.load(Ordering::Acquire) {
                 let Ok(sample) = frames_rx.recv_timeout(Duration::from_secs(1)) else {
+                    // 空闲保活: 采集静默(锁屏/卡顿/USB 抖动)时每 ≤1s 发心跳空帧,
+                    // 引擎 10s 读超时只用于"对端真死"检测, 不误杀健康空闲会话
+                    // (12-25 实测回归: 静默 ≥10s 即"画面通道已断开")。
+                    let mut ping = [0u8; FRAME_HEADER_LEN];
+                    ping[0..4].copy_from_slice(&(FRAME_HEADER_LEN as u32).to_le_bytes());
+                    ping[4] = FRAME_KIND_PING;
+                    if stream.write_all(&ping).is_err() {
+                        feedback.record_write_error();
+                        feedback.set_flowing(false);
+                        return;
+                    }
                     continue;
                 };
                 let queue_wait = sample.enqueued_at.elapsed().as_micros() as u64;
@@ -747,6 +758,41 @@ fn spawn_frame_writer(
 #[cfg(test)]
 mod bridge_tests {
     use super::*;
+    use crate::protocol::video_protocol::FRAME_TOKEN_LEN;
+
+    /// 采集静默(发送端已撤)时, 帧写线程必须持续发保活空帧 —— 引擎 10s 读超时
+    /// 只负责"对端真死"检测, 健康空闲不得被误杀(2026-12-25 画面通道回归实锤)。
+    #[test]
+    fn idle_frame_writer_sends_keepalive_pings() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_cell = Arc::new(std::sync::OnceLock::new());
+        port_cell.set(listener.local_addr().unwrap().port()).unwrap();
+        let (tx, rx) = mpsc::sync_channel::<VideoSample>(1);
+        drop(tx);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let handle = spawn_frame_writer(
+            rx,
+            Arc::clone(&port_cell),
+            Arc::new(VideoFeedback::default()),
+            Arc::clone(&stopped),
+            "t".repeat(FRAME_TOKEN_LEN),
+        )
+        .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut token = vec![0u8; FRAME_TOKEN_LEN];
+        std::io::Read::read_exact(&mut stream, &mut token).unwrap();
+        assert_eq!(token.as_slice(), "t".repeat(FRAME_TOKEN_LEN).as_bytes());
+        let mut header = [0u8; FRAME_HEADER_LEN];
+        std::io::Read::read_exact(&mut stream, &mut header).unwrap();
+        let total = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+        assert_eq!(header[4], FRAME_KIND_PING);
+        assert_eq!(total, FRAME_HEADER_LEN);
+        stopped.store(true, Ordering::Release);
+        handle.join().unwrap();
+    }
 
     fn test_writer() -> (VideoWriter, mpsc::Receiver<VideoSample>) {
         let (tx, rx) = mpsc::sync_channel::<VideoSample>(FRAME_QUEUE_CAPACITY);

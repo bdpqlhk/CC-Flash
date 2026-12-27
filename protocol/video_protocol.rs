@@ -18,6 +18,10 @@ pub(crate) const VIDEO_PROTOCOL_VERSION: u8 = 1;
 pub(crate) const FRAME_HEADER_LEN: usize = 4 + 1 + 8;
 /// 帧类别: H.264 AnnexB 视频帧。
 pub(crate) const FRAME_KIND_VIDEO: u8 = 1;
+/// 帧类别: 保活空帧(2026-12-26)。采集静默(锁屏/卡顿/USB 抖动)时主进程每 ≤1s
+/// 发一帧, 让引擎 10s 读超时只负责"对端真死"检测, 不再把健康空闲会话误杀
+/// (12-25 P2-1 加超时后实测回归: 静默 ≥10s 即"画面通道已断开")。
+pub(crate) const FRAME_KIND_PING: u8 = 2;
 /// 单帧上限(1080p 关键帧约数百 KiB, 余量防畸形流)。
 pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// 帧通道鉴权 token 长度(128bit 随机, ASCII 十六进制)。

@@ -25,16 +25,30 @@ VERSION="${1:-$DEFAULT_VERSION}"
 IFS=. read -r vM vN vP vB <<< "$VERSION"
 BUNDLE_VER="$vM.$vN.$((10#$vP * 100 + 10#$vB))"
 VCODE=$((10#$vM * 10000000 + 10#$vN * 100000 + 10#$vP * 100 + 10#$vB))
-CONFIG_OVERRIDE="$(printf '{"identifier":"com.ccflash.debug","productName":"CC-Flash-debug","bundle":{"macOS":{"bundleVersion":"%s"},"android":{"versionCode":%d},"version":"%s"}}' "$BUNDLE_VER" "$VCODE" "$VERSION")"
+# 版本注入口径与官方发布同形: tauri.conf 顶层 version 缺省回退 Cargo(三段),
+# 四段走 CCFLASH_BUILD_VERSION(api/info 与应用内展示); CFBundleVersion 用
+# M.N.(P*100+B) 编码第四段; bundle 下不允许 version 字段(2026-12-25 实锤)
+CONFIG_OVERRIDE="$(printf '{"identifier":"com.ccflash.debug","productName":"CC-Flash-debug","bundle":{"macOS":{"bundleVersion":"%s"},"android":{"versionCode":%d}}}' "$BUNDLE_VER" "$VCODE")"
 echo "==> debug 包版本: $VERSION(versionCode=$VCODE, bundleVersion=$BUNDLE_VER)"
 
 echo "==> ① D 角标图标切换"
+restore_icons() {
+  cd src-tauri && for f in 32x32.png 128x128.png 128x128@2x.png icon.icns icon.png; do
+    [ -f "icons/$f.pre-dbg" ] && mv "icons/$f.pre-dbg" "icons/$f"
+  done
+  cd ..
+}
+restore_icons_on_death() {
+  restore_icons
+  echo "✘ 构建中断, 图标已还原" >&2
+}
 cd src-tauri
 for f in 32x32.png 128x128.png 128x128@2x.png icon.icns; do
   cp "icons/$f" "icons/$f.pre-dbg" && cp "debug-icons/$f" "icons/$f"
 done
 cp icons/icon.png icons/icon.png.pre-dbg && cp debug-icons/512x512.png icons/icon.png
 cd ..
+trap restore_icons_on_death EXIT
 
 echo "==> ② 构建(dist-full 全功能 + com.ccflash.debug + CCFLASH_BUILD_VERSION)"
 set +e
@@ -54,6 +68,10 @@ if [ "$RC" -ne 0 ]; then
   exit "$RC"
 fi
 DMG="$(find target/debug/bundle/dmg -name '*.dmg' -newer scripts/build-debug.sh 2>/dev/null | head -1)"
+if [ -n "$DMG" ]; then
+  RENAMED="${DMG/_1.3.3_aarch64./_${VERSION}_aarch64.}"
+  mv "$DMG" "$RENAMED" && DMG="$RENAMED"
+  echo "✔ DMG: $DMG"
+fi
 echo "✔ 完成: target/debug/bundle/macos/CC-Flash-debug.app"
-[ -n "$DMG" ] && echo "✔ DMG: $DMG"
 echo "✔ 记得冒烟: 启动 app → api/info 版本应为 $VERSION → 干净退出; 并同步 /Applications 副本"

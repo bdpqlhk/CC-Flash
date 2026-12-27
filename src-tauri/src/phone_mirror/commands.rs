@@ -916,6 +916,7 @@ pub fn phone_mirror_feature_components_cmd(
             "android-pair" => vec!["adb"],
             "harmony-connect" => vec!["hdc"],
             "mirror-harmony" => vec!["engine", "hdc", "harmony"],
+            "mirror-ios" => vec!["engine"],
             "mirror-airplay" => vec!["engine", "airplay"],
             "share-desktop" => vec!["engine"],
             other => {

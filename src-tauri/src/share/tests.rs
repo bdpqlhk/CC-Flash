@@ -1,5 +1,6 @@
 use super::model::{MediaQuality, PermissionMode, ShareSource, ShareState, WorkerCapabilityState};
 use super::supervisor::{ApproveDecision, ControlAction, ShareAppearance, ShareSupervisor};
+use crate::test_support::state_lock;
 use super::worker_protocol::{
     parse_worker_command, parse_worker_event, WorkerCommand, WorkerEvent,
 };
@@ -76,6 +77,7 @@ fn create_control_requestable() -> (ShareSupervisor, String, String) {
 
 #[test]
 fn delayed_share_after_service_restart_does_not_create_session() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let error = supervisor
         .create_with_target_and_theme(
@@ -95,6 +97,7 @@ fn delayed_share_after_service_restart_does_not_create_session() {
 
 #[test]
 fn created_session_snapshot_carries_host_appearance() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_with_target_and_theme(
@@ -135,6 +138,7 @@ fn mark_input_ready(supervisor: &ShareSupervisor, session_id: &str) {
 
 #[test]
 fn ticket_can_only_be_claimed_once() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create(ShareSource::Screen, PermissionMode::ViewOnly, None)
@@ -151,6 +155,7 @@ fn ticket_can_only_be_claimed_once() {
 
 #[test]
 fn resume_only_authenticates_and_never_elevates_permission() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let before = supervisor.status().expect("session");
     assert_eq!(before.state, ShareState::WaitingApproval);
@@ -166,6 +171,7 @@ fn resume_only_authenticates_and_never_elevates_permission() {
 
 #[test]
 fn control_is_disabled_until_view_and_control_are_approved_twice() {
+    let _state = state_lock();
     inject_trust_hook();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
@@ -202,6 +208,7 @@ fn control_is_disabled_until_view_and_control_are_approved_twice() {
 
 #[test]
 fn control_share_grants_control_after_single_view_approval() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_with_target(
@@ -235,6 +242,7 @@ fn control_share_grants_control_after_single_view_approval() {
 
 #[test]
 fn trusted_connection_auto_approves_view_and_control_on_claim() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_trusted_with_target(
@@ -257,6 +265,7 @@ fn trusted_connection_auto_approves_view_and_control_on_claim() {
 
 #[test]
 fn trusted_resume_keeps_control_lease_epoch_consistent() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_trusted_with_target(
@@ -294,6 +303,7 @@ fn trusted_resume_keeps_control_lease_epoch_consistent() {
 
 #[test]
 fn hd_quality_is_exposed_and_degrades_under_encoder_pressure() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_with_target(
@@ -350,6 +360,7 @@ fn hd_quality_is_exposed_and_degrades_under_encoder_pressure() {
 
 #[test]
 fn weak_network_degrades_quality_after_three_samples() {
+    let _state = state_lock();
     let supervisor = ShareSupervisor::new();
     let created = supervisor
         .create_with_target(
@@ -409,6 +420,7 @@ fn weak_network_degrades_quality_after_three_samples() {
 
 #[test]
 fn webrtc_offer_requires_approval_and_disconnect_fails_closed() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let mut realtime = supervisor.subscribe_realtime();
     let sdp = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99\r\n";
@@ -461,6 +473,7 @@ fn webrtc_offer_requires_approval_and_disconnect_fails_closed() {
 
 #[test]
 fn source_revision_change_releases_active_control() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let waiting = auth.snapshot;
@@ -495,6 +508,7 @@ fn source_revision_change_releases_active_control() {
 
 #[test]
 fn input_stays_off_without_worker_heartbeat() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let waiting = auth.snapshot;
@@ -527,6 +541,7 @@ fn input_stays_off_without_worker_heartbeat() {
 
 #[test]
 fn heartbeat_alone_cannot_enable_input_without_capability() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let waiting = auth.snapshot;
@@ -569,6 +584,7 @@ fn heartbeat_alone_cannot_enable_input_without_capability() {
 
 #[test]
 fn pause_releases_control_and_resume_never_restores_it() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let waiting = auth.snapshot;
@@ -610,6 +626,7 @@ fn pause_releases_control_and_resume_never_restores_it() {
 
 #[test]
 fn viewer_disconnect_releases_control_before_resume() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
     let phone = |seq| supervisor.phone_control_epoch(&session_id, &auth.viewer_id, seq);
@@ -656,6 +673,7 @@ fn viewer_disconnect_releases_control_before_resume() {
 
 #[test]
 fn end_destroys_ticket_and_resume_material() {
+    let _state = state_lock();
     let (supervisor, session_id, resume) = create_control_requestable();
     supervisor.authenticate(&session_id, &resume).expect("auth");
     let ended = supervisor
@@ -724,6 +742,7 @@ async fn api_only_exposes_viewer_entrypoints() {
 
 #[tokio::test]
 async fn claim_consumes_ticket_and_sets_http_only_cookie() {
+    let _state = state_lock();
     let supervisor = super::supervisor::supervisor();
     if let Some(existing) = supervisor.status() {
         let _ = supervisor.control(&existing.session_id, ControlAction::End);
@@ -765,6 +784,7 @@ async fn claim_consumes_ticket_and_sets_http_only_cookie() {
 
 #[test]
 fn local_emergency_stop_ends_global_session_without_worker_ack() {
+    let _state = state_lock();
     let supervisor = super::supervisor::supervisor();
     if let Some(existing) = supervisor.status() {
         let _ = supervisor.control(&existing.session_id, ControlAction::End);

@@ -294,7 +294,8 @@ pub(crate) fn component_base_url(data_dir: &Path) -> Result<String, String> {
 }
 
 /// 下载单个组件：系统 curl（macOS/Windows 10+ 自带，零包体增量）——
-/// -f 非 200 即失败、--retry 网络抖动重试、-C - 断点续传。
+/// -f 非 200 即失败、--retry 网络抖动重试；中断即整包重下（temp 含 pid,
+/// 跨进程不续传; 完整性由 sha256 兜底）。
 /// 进度：轮询临时文件大小。sha256 校验通过后原子 rename。
 /// 组件下载全局进度汇点(2026-12-23 可见性 A 档): 引擎/adb/hdc/投屏组件四条
 /// 下载面全部经 download_component 单点, 在此注入一次即全量可见。
@@ -312,18 +313,26 @@ pub(crate) fn notify_component_progress(label: &str, received: u64, total: u64) 
     }
 }
 
+/// 同进程下载互斥(12-27 深检 R14): 双击触发两次下载会交错写同一 temp,
+/// sha256 双双失败并报误导性的"校验失败"—— 全局锁串行化, 后到者等前者结果。
+static DOWNLOAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn download_component(
     data_dir: &Path,
     spec: &ComponentSpec,
     progress: &impl Fn(u64),
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    let _download_guard = DOWNLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let url = format!("{}/{}/{}", component_base_url(data_dir)?, spec.platform, spec.file);
     let dir = component_dir(data_dir, spec.platform);
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建组件目录失败: {error}"))?;
     let temp = dir.join(format!(".{}.{}.tmp", spec.file, std::process::id()));
 
-    let mut command = std::process::Command::new("curl");
+    // 钉绝对路径: Windows 恒 System32 curl.exe, macOS/Linux 恒 /usr/bin/curl ——
+    // 不经 PATH 解析, 消除 PATH 劫持面(12-27 深检 L-curl)
+    let curl_path = if cfg!(target_os = "windows") { "C:\\Windows\\System32\\curl.exe" } else { "/usr/bin/curl" };
+    let mut command = std::process::Command::new(curl_path);
     command
         .args([
             "-fSL",
@@ -441,6 +450,18 @@ pub(crate) fn read_component(path: &Path) -> Result<Vec<u8>, String> {
 mod repo_url_tests {
     use super::*;
 
+    /// 每测试唯一目录: 共用 {pid} 目录时, 一方收尾的 remove_dir_all 会端掉
+    /// 另一方正在读写的目录(2026-12-25 并行 flake 实锤)。
+    static DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn unique_repo_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ccflash-repo-url-{}-{}",
+            std::process::id(),
+            DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
     /// 工具组件(adb/hdc)指纹合法性: size>0 且 sha256 为 64 位十六进制,
     /// 不允许 pending 出现在已产包平台上(2026-12-23 中改: 全新设备开箱即用)。
     #[test]
@@ -468,7 +489,7 @@ mod repo_url_tests {
     /// 优先级链: 无 env 无配置文件 → 内置默认(公开 Gitee 仓库, 开箱即用)。
     #[test]
     fn missing_config_falls_back_to_builtin_repo() {
-        let dir = std::env::temp_dir().join(format!("ccflash-repo-url-{}", std::process::id()));
+        let dir = unique_repo_dir();
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");
@@ -480,7 +501,7 @@ mod repo_url_tests {
     /// 持久化配置优先于内置默认(用户自定义源覆盖)。
     #[test]
     fn persisted_config_overrides_builtin() {
-        let dir = std::env::temp_dir().join(format!("ccflash-repo-url-{}", std::process::id()));
+        let dir = unique_repo_dir();
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         std::env::remove_var("CCFLASH_COMPONENT_REPO_URL");

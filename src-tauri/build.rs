@@ -71,19 +71,16 @@ fn prepare_phone_assets() {
     );
     // harmony/airplay 组件依赖 phone-mirror: 该 feature 关闭时本块编译剔除,
     // 同时避免引用被 cfg 掉的 compress_file/compress_gzip_file。
-    #[cfg(all(
-        feature = "phone-mirror",
-        any(target_os = "macos", target_os = "windows")
-    ))]
-    if target_os == "macos" || target_os == "windows" {
+    #[cfg(all(feature = "phone-mirror", target_os = "macos"))]
+    if target_os == "macos" {
         if harmony_enabled {
-            // unpack200 按宿主/目标平台选择: mac arm 用 arm64 版, mac-x64 与
-            // windows 用 x86_64 版(windows arm 鸿蒙未支持, 不内嵌)
-            let unpack_aarch64 = target_os == "macos" && target_arch == "aarch64";
+            // 鸿蒙组件仅 macOS 发行包(12-27 深检: Windows 运行时恒拒绝, 不再嵌入死重)
+            // unpack200 按目标架构选择: arm 用 arm64 版, mac-x64 用 x86_64 版
+            let unpack_aarch64 = target_arch == "aarch64";
             let mut unpack_sources = vec![
                 ("resources/harmony-bridge.jar", "harmony-bridge.jar.zst"),
             ];
-            if target_os == "windows" || (target_os == "macos" && target_arch == "x86_64") {
+            if target_arch == "x86_64" {
                 unpack_sources
                     .push(("resources/unpack200-x86_64", "unpack200-x86_64.zst"));
             }
@@ -94,7 +91,6 @@ fn prepare_phone_assets() {
             for (source, output) in unpack_sources {
                 compress_file(&manifest.join(source), &out.join(output));
             }
-            #[cfg(feature = "phone-mirror")]
             compress_gzip_file(
                 &manifest.join("resources/hosscrcpy.pack.gz"),
                 &out.join("hosscrcpy.pack.zst"),
@@ -140,9 +136,9 @@ fn compress_file(source: &std::path::Path, destination: &std::path::Path) {
     );
 }
 
-// 调用点: macOS/windows 鸿蒙段(build.rs 的 cfg 按 HOST 解析, 而 target 平台经
-// CARGO_CFG_* 运行时变量判断 —— 2026-12-25 windows 鸿蒙开通后调用面随嵌入块放宽)
-#[cfg(all(feature = "phone-mirror", any(target_os = "macos", target_os = "windows")))]
+// 调用点: macOS 鸿蒙段(build.rs cfg 按 HOST 解析, target 平台经 CARGO_CFG_* 判断;
+// 12-27 鸿蒙收回 macos 后调用面同步收窄)
+#[cfg(all(feature = "phone-mirror", target_os = "macos"))]
 fn compress_gzip_file(source: &std::path::Path, destination: &std::path::Path) {
     use flate2::read::GzDecoder;
     use std::fs::File;

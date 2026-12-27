@@ -133,6 +133,10 @@ jobs:
         run: npm run build
       - name: Rust 平台编译检查
         run: cargo check --manifest-path src-tauri/Cargo.toml
+      # windows×mirror-harmony 组合此前零门禁(仅发版日 windows leg 首编)——补腿,
+      # 门控模块破坏不再拖到发版窗口(12-27 深检片5 P2)
+      - name: Rust 平台编译检查（dist-full 全功能组合）
+        run: cargo check --manifest-path src-tauri/Cargo.toml --lib --features dist-full
       # mirror-* 门控模块带 target_os="macos" cfg: Linux 上的 dist-full 作业编译不到
       # 它们——macOS 腿必须以 dist-full 跑 lint, 否则门控模块破坏恒绿到发版日(二轮遍6高1)
       - name: Rust clippy（macOS 全功能组合）

@@ -21,8 +21,8 @@
 - **远程设备（仅桌面 App）**：两台装了 CC Flash 的电脑互为远近端——一端发起共享桌面，另一端凭连接码或局域网发现接入，实时观看对方画面；授权后可远程键鼠控制，输入权限只在本次会话有效期内生效，可随时暂停、恢复或安全结束。WebRTC 端到端加密；仅支持同一局域网内直连，不提供公网中继。采集/编码/推流引擎与手机投屏共用，首次使用时按功能提示从内置组件仓库下载（约 1.4 MB，一次下载后离线可用）。
 - **手机投屏（仅桌面 App）**：Android 手机 USB / 无线投屏（支持 Android 11+ 无线配对）；鸿蒙走原生投屏组件，支持无线调试 IP 直连；iPhone / iPad 无线投送（AirPlay 接收，可自定义接收名并开启四位 PIN）。注意：AirPlay 接收组件仅提供 Apple Silicon 版本，Intel Mac 不含该功能；鸿蒙投屏组件当前也仅提供 macOS 版（Windows 适配就绪、HDC 工具组件待供料，暂不可用）。投屏组件按需下载：主包保持轻量（macOS DMG 约 3 MB），首次点击鸿蒙/iPhone 无线投屏等功能时弹确认框列出所需组件，一键下载（内置组件仓库 Gitee 源，可在设置覆盖；联网一次后离线可用）；adb/hdc 调试工具严格使用应用下载的组件，不依赖本机环境；Android 投屏不受影响。
 - **桌面悬浮码**：屏幕边缘常驻二维码圆点，扫码即开；支持多显示器、贴边吸附和服务状态提示。
-- **语音输入（仅桌面 App）**：输入框麦克风点击开始/再点结束，按讯飞语音识别（流式）边说边出字，中英混说；服务端持密钥代理，密钥不进前端；本机无凭证时可改走自部署云端 Key 代理（`CCFLASH_RELAY_URL` + `CCFLASH_RELAY_HOST_TOKEN`，本地凭据始终优先）；两者都未配置时尝试浏览器自带识别（多数环境不可用）。
-- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；文字 OCR 走**百度智能云通用文字识别**（在电脑端统一配置 `~/.ccflash-cloud.json` 的 `baidu_ocr` 段或环境变量 `BAIDU_OCR_API_KEY/SECRET_KEY` 即启用，凭证只存电脑端、不经前端；本机无凭证且配置了云端代理 `CCFLASH_RELAY_URL`/`CCFLASH_RELAY_HOST_TOKEN` 时自动转发到云端代理，百度 Key 只存云端；旧 `~/.ccflash-baidu-ocr.json` 兼容；两者都未配置时仅识别二维码）。
+- **语音输入（仅桌面 App）**：输入框麦克风点击开始/再点结束，边说边出字（讯飞实时语音转写·大模型版，中英混说），**开箱即用、零配置**——语音经本机服务转发到官方云端代理完成识别，上游密钥只存云端、不进前端与本机；云端侧按来源 IP 限流防滥用。
+- **图中二维码识别**：对图片文件右键 / 长按，自动检测二维码并提取内容一键复制；手机浏览器输入框扫码入口支持**二维码 + 文字 OCR（中英混合）**双路识别，内容填入输入框——HTTPS / localhost 环境为实时取景扫码，局域网 HTTP 下自动降级为调系统相机拍照识别；文字 OCR 走**百度智能云通用文字识别**，**零配置开箱即用**——图片经本机服务转发到官方云端代理完成识别，百度 Key 只存云端、不经前端；云端侧按来源 IP 限流防滥用。
 - **共享剪贴板**：可选开启系统剪贴板同步，或通过发送面板把文本投递到指定设备。
 - **多端一致**：macOS / Windows / Android App，以及电脑和手机浏览器，共用同一套时间线与交互。
 - **外观统一**：六套低饱和配色 × 亮色 / 暗色 / 跟随系统，浏览器与手机 App 跟随桌面端的配色选择；触屏 16px 输入、40px 热区、320–1280px 视口适配。
@@ -46,10 +46,10 @@
 
 | 平台 | 文件 | 下载量 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `CC-Flash_1.3.3.2_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.2/CC-Flash_1.3.3.2_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
-| **macOS (Intel)** | `CC-Flash_1.3.3.2_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.2/CC-Flash_1.3.3.2_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
-| **Windows** | `CC-Flash_1.3.3.2_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.2/CC-Flash_1.3.3.2_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
-| **Android** | `CC-Flash-v1.3.3.2-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.2/CC-Flash-v1.3.3.2-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
+| **macOS (Apple Silicon)** | `CC-Flash_1.3.3.3_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.3/CC-Flash_1.3.3.3_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_1.3.3.3_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.3/CC-Flash_1.3.3.3_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
+| **Windows** | `CC-Flash_1.3.3.3_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.3/CC-Flash_1.3.3.3_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.3.3-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.3/CC-Flash-v1.3.3.3-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 

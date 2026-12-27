@@ -57,31 +57,15 @@ bash scripts/verify-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg/CC-Fla
 
 安装窗为 640×480 内容区：`CC Flash.app` 左、`Applications` 右、说明文字居中、帮助文档在说明文字下方右侧。`.background/` 与 `.VolumeIcon.icns` 是必需的点文件，Finder 默认隐藏。布局由构建期直接写 `.DS_Store` 完成（macOS 15 的 Finder 不再持久化磁盘映像视图设置）：依赖 `scripts/vendor` 内置的 `ds_store`/`mac_alias`（MIT）与模板 `src-tauri/dmg-assets/ds-store-template`，`verify-dmg.sh` 会校验 `.DS_Store` 大小。`hdiutil attach/detach` 带重试；卷被 Finder 提前卸载按已卸载处理，不中止构建。
 
-### 语音识别（讯飞实时转写）配置
+### 语音识别与文字 OCR（开箱即用，零配置）
 
-语音输入仅桌面 App 提供；要启用讯飞「实时语音转写（大模型版）」，在**运行 App 的机器**上配置凭证（推荐统一文件 `~/.ccflash-cloud.json` 的 `xfyun` 段；或环境变量）：
+语音输入仅桌面 App 提供。语音转写（讯飞实时语音转写·大模型版）与拍照/选图的文字 OCR（百度通用文字识别）**默认经官方云端代理完成，无需在运行机器上配置任何凭证或环境变量**——上游密钥只存在云端代理容器，客户端只持有代理基址（已内置）。
 
-1. 环境变量：`XFYUN_APP_ID` / `XFYUN_API_KEY` / `XFYUN_API_SECRET`（console.xfyun.cn → 应用 → 实时语音转写大模型版）。
-2. 凭证文件：`~/.ccflash-xfyun.json`（Windows 为 `%USERPROFILE%\.ccflash-xfyun.json`）：
+- 云端侧按来源 IP 限流防滥用；语音并发会话有名额上限。
+- 自部署云端代理见 [cloud-proxy/README.md](../cloud-proxy/README.md)（`/cloud/ocr`、`/cloud/iflytek` 两个端点，Bearer 访问令牌由云端 `CCFLASH_CLOUD_TOKEN` 配置）。
+- 自建/替换云端入口属于源码级定制（内置基址为编译期常量），普通使用无需关心。
 
-```json
-{ "app_id": "…", "api_key": "…", "api_secret": "…" }
-```
-
-建议 `chmod 600`。文件每次连接热读取，改完即生效，无需重启。密钥只存在服务端，不进前端分发物。
-文字识别（百度通用文字识别）同样配置在统一文件 `baidu_ocr` 段（`{"api_key","secret_key"}`），或环境变量 `BAIDU_OCR_API_KEY`/`BAIDU_OCR_SECRET_KEY`。拍照或选图后先在本地识别二维码；未命中时，这张图片只有在用户确认后才会通过本机服务上传做文字识别。
-
-#### 云端 Key 代理（可选回退）
-
-没有本地百度/讯飞 Key 时，可改用自部署的云端 Key 代理（部署见 [cloud-proxy/README.md](../cloud-proxy/README.md)）：
-在**运行 App 的环境**设置两个变量（沿用旧中继配置语义，不是百度/讯飞 Key）：
-
-- `CCFLASH_RELAY_URL`：服务基址（http/https，可带路径前缀），例如 `https://cloud.example.com`；
-- `CCFLASH_RELAY_HOST_TOKEN`：访问令牌（≥32 字符，与服务端 `CCFLASH_CLOUD_TOKEN` 同值）。
-
-客户端即把文字 OCR 与语音转写转发到该服务的 `/cloud/ocr`、`/cloud/iflytek`，上游 Key 只存在云端代理。
-**本地凭据始终优先**：任一上游配了本地凭证就直连官方接口。注意桌面 App 从 Finder/Dock 启动不继承 shell 环境变量，
-macOS 用 `launchctl setenv CCFLASH_RELAY_URL …` 后重启 App（或从终端启动），Windows 配置用户级环境变量后重启。
+拍照或选图后先在本地识别二维码；未命中时，这张图片只有在用户确认后才会通过本机服务上传做文字识别。
 
 Android（需 SDK/NDK；签名由环境变量注入，未设置时产出 unsigned 包）：
 

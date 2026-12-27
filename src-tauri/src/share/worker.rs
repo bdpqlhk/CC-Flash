@@ -909,6 +909,7 @@ fn cancelled_startup_cannot_claim_a_replacement_reservation() {
 #[cfg(test)]
 #[test]
 fn pending_worker_with_old_generation_does_not_spawn() {
+    let _state = crate::test_support::state_lock();
     let supervisor = super::supervisor::ShareSupervisor::new();
     let session_id = supervisor
         .create(

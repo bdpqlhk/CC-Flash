@@ -62,7 +62,7 @@ src-tauri/
                        #   ws(事件总线) runtime(启停) paths(路径安全/工具)
                        #   clipboard(共享剪贴板) diagnostics(诊断包)
                        #   commands(Tauri 命令) assets(静态资源) tests(自检)
-                       #   contracts(类型化契约) voice(讯飞语音转写代理)
+                       #   contracts(类型化契约) voice(语音转写云端代理) cloud_proxy(云端 Key 代理客户端)
   src/logs.rs          # 日志子系统(warn/普通双 FIFO 环、写入家族、来源限流、清空)
   src/config.rs        # 服务端常量（与 config.js 成对）
   src/lib.rs           # Tauri 装配、托盘、窗口、命令注册

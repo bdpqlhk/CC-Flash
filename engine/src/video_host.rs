@@ -486,8 +486,12 @@ fn spawn_frame_accept(
                 loop {
                     let frame_deadline =
                         std::time::Instant::now() + FRAME_READ_TIMEOUT;
-                    let Ok((duration, data)) = read_frame(&mut stream, frame_deadline) else {
+                    let Ok(frame) = read_frame(&mut stream, frame_deadline) else {
                         break;
+                    };
+                    // 保活空帧: 采集静默期主进程的心跳, 不入帧管线(循环重置读超时)。
+                    let FrameIn::Video(duration, data) = frame else {
+                        continue;
                     };
                     let writer = frame_writer
                         .lock()
@@ -534,7 +538,13 @@ fn would_block(error: &std::io::Error) -> bool {
 }
 
 /// 读一帧: 头(total_len/kind/duration) + payload; EOF/超时/畸形头均为 Err(断链)。
-fn read_frame(stream: &mut TcpStream, deadline: std::time::Instant) -> std::io::Result<(Duration, Vec<u8>)> {
+/// 帧通道输入: 视频帧或保活空帧(2026-12-26 空闲静默误杀回归修复)。
+enum FrameIn {
+    Video(Duration, Vec<u8>),
+    Ping,
+}
+
+fn read_frame(stream: &mut TcpStream, deadline: std::time::Instant) -> std::io::Result<FrameIn> {
     let mut header = [0u8; crate::protocol::video_protocol::FRAME_HEADER_LEN];
     read_exact(stream, &mut header, deadline)?;
     let total_len =
@@ -544,6 +554,15 @@ fn read_frame(stream: &mut TcpStream, deadline: std::time::Instant) -> std::io::
         header[5], header[6], header[7], header[8], header[9], header[10], header[11],
         header[12],
     ]);
+    if kind == crate::protocol::video_protocol::FRAME_KIND_PING {
+        if total_len != crate::protocol::video_protocol::FRAME_HEADER_LEN {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid ping frame length",
+            ));
+        }
+        return Ok(FrameIn::Ping);
+    }
     if kind != crate::protocol::video_protocol::FRAME_KIND_VIDEO {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -561,7 +580,79 @@ fn read_frame(stream: &mut TcpStream, deadline: std::time::Instant) -> std::io::
     }
     let mut data = vec![0u8; total_len - crate::protocol::video_protocol::FRAME_HEADER_LEN];
     read_exact(stream, &mut data, deadline)?;
-    Ok((Duration::from_micros(duration_us), data))
+    Ok(FrameIn::Video(Duration::from_micros(duration_us), data))
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use crate::protocol::video_protocol::{FRAME_HEADER_LEN, FRAME_KIND_PING, FRAME_KIND_VIDEO};
+    use std::io::Write;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        (client, server)
+    }
+
+    fn header(kind: u8, total_len: u32) -> [u8; FRAME_HEADER_LEN] {
+        let mut header = [0u8; FRAME_HEADER_LEN];
+        header[0..4].copy_from_slice(&total_len.to_le_bytes());
+        header[4] = kind;
+        header
+    }
+
+    #[test]
+    fn ping_frame_is_accepted_without_payload() {
+        let (mut tx, mut rx) = pair();
+        tx.write_all(&header(FRAME_KIND_PING, FRAME_HEADER_LEN as u32))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        assert!(matches!(read_frame(&mut rx, deadline), Ok(FrameIn::Ping)));
+    }
+
+    #[test]
+    fn ping_with_payload_is_rejected() {
+        let (mut tx, mut rx) = pair();
+        tx.write_all(&header(
+            FRAME_KIND_PING,
+            (FRAME_HEADER_LEN + 4) as u32,
+        ))
+        .unwrap();
+        tx.write_all(b"junk!").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        assert!(read_frame(&mut rx, deadline).is_err());
+    }
+
+    #[test]
+    fn video_frame_still_parses_after_ping() {
+        let (mut tx, mut rx) = pair();
+        tx.write_all(&header(FRAME_KIND_PING, FRAME_HEADER_LEN as u32))
+            .unwrap();
+        let payload = b"abcd";
+        let total = (FRAME_HEADER_LEN + payload.len()) as u32;
+        tx.write_all(&header(FRAME_KIND_VIDEO, total)).unwrap();
+        tx.write_all(payload).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        assert!(matches!(read_frame(&mut rx, deadline), Ok(FrameIn::Ping)));
+        match read_frame(&mut rx, deadline) {
+            Ok(FrameIn::Video(duration, data)) => {
+                assert_eq!(data, payload);
+                assert_eq!(duration, Duration::ZERO);
+            }
+            _ => panic!("video frame expected after ping"),
+        }
+    }
+
+    #[test]
+    fn unknown_kind_is_rejected() {
+        let (mut tx, mut rx) = pair();
+        tx.write_all(&header(9, FRAME_HEADER_LEN as u32)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        assert!(read_frame(&mut rx, deadline).is_err());
+    }
 }
 
 /// 读满 buf; deadline 内未读满 → Err(断链由上层统一处理)。

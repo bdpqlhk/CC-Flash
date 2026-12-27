@@ -1,26 +1,22 @@
-//! 云端 Key 代理(cloud-proxy)客户端配置: 本机没有百度/讯飞凭据时的显式回退。
+//! 云端 Key 代理(cloud-proxy)客户端配置: 语音/OCR 的唯一上游通道。
 //!
-//! 客户端只持有服务基址与访问令牌, 绝不配置上游 Key:
-//!   CCFLASH_RELAY_URL          服务基址(http/https, 可带路径前缀, 如 https://cloud.example.com)
-//!   CCFLASH_RELAY_HOST_TOKEN   访问令牌(≥32 字符; 与服务端 CCFLASH_CLOUD_TOKEN 同一值)
-//!
-//! 本地凭据始终优先: 只要本机存在任一上游凭证就直连官方接口, 不会走这里。
-//! 任一变量缺失/非法即视为未配置(返回 None), 错误信息不包含令牌原文。
+//! 客户端只持有服务基址(内置常量, 非机密); 讯飞/百度 Key 只存云端容器, 绝不进客户端。
+//! 运行时零配置(2026-12-26 用户拍板): 不读配置文件、不读环境变量;
+//! 防滥用由云端 per-IP 限流与并发名额兜底。
 
 use reqwest::Url;
 
-pub(crate) const RELAY_URL_ENV: &str = "CCFLASH_RELAY_URL";
-pub(crate) const RELAY_TOKEN_ENV: &str = "CCFLASH_RELAY_HOST_TOKEN";
+// 内置云端代理地址: 用户自有云(腾讯云, Caddy /cloud/* → cloud-proxy; 讯飞/百度 Key 只存云端容器)。
+// 地址即全部配置(2026-12-26 用户拍板: 云端去令牌改公开+Caddy/cloud-proxy 限流;
+// 不入源码/不进二进制的机密不存在——防滥用由服务端 per-IP 限流与并发名额兜底)。
+const BUILT_IN_CLOUD_PROXY_URL: &str = "http://62.234.52.102";
 pub(crate) const OCR_PATH: &str = "/cloud/ocr";
 pub(crate) const IFLYTEK_PATH: &str = "/cloud/iflytek";
-pub(crate) const MIN_TOKEN_LEN: usize = 32;
-pub(crate) const MAX_TOKEN_LEN: usize = 4096;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CloudProxyConfig {
     /// 规范化后的基址: 无尾斜杠(保留路径前缀), 如 `https://cloud.example.com[/ccflash]`。
     base_url: String,
-    token: String,
 }
 
 impl std::fmt::Debug for CloudProxyConfig {
@@ -28,7 +24,6 @@ impl std::fmt::Debug for CloudProxyConfig {
         // 令牌不进日志/panic 输出
         f.debug_struct("CloudProxyConfig")
             .field("base_url", &self.base_url)
-            .field("token", &"<redacted>")
             .finish()
     }
 }
@@ -73,38 +68,20 @@ impl CloudProxyConfig {
         Ok(normalized)
     }
 
-    /// 校验访问令牌: 32..=4096 个可见 ASCII 字符(HTTP 头安全, 无空白/控制字符)。
-    pub(crate) fn validate_token(raw: &str) -> Result<String, String> {
-        let token = raw.trim();
-        if token.len() < MIN_TOKEN_LEN {
-            return Err(format!("访问令牌长度不足(至少 {MIN_TOKEN_LEN} 字符)"));
-        }
-        if token.len() > MAX_TOKEN_LEN {
-            return Err(format!("访问令牌过长(上限 {MAX_TOKEN_LEN} 字符)"));
-        }
-        if !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("访问令牌包含空白、控制字符或非 ASCII 字符".to_string());
-        }
-        Ok(token.to_string())
-    }
-
-    pub(crate) fn from_parts(base_url: &str, token: &str) -> Result<Self, String> {
+    pub(crate) fn from_parts(base_url: &str) -> Result<Self, String> {
         Ok(Self {
             base_url: Self::parse_base_url(base_url)?,
-            token: Self::validate_token(token)?,
         })
     }
 
-    /// 从进程环境读取; 任一变量缺失/非法都返回 None(不 panic, 不打印令牌)。
-    pub(crate) fn from_env() -> Option<Self> {
-        let base = std::env::var(RELAY_URL_ENV).ok()?;
-        let token = std::env::var(RELAY_TOKEN_ENV).ok()?;
-        Self::from_parts(&base, &token).ok()
+
+    /// 内置云端代理(2026-12-26 用户拍板: 语音/OCR 全走云端, 零运行时配置——
+    /// 不读配置文件、不读环境变量)。令牌缺失(产物未注入)时返回 None →
+    /// 调用方走 not_configured 干净降级。不 panic, 不打印令牌。
+    pub(crate) fn built_in() -> Option<Self> {
+        Self::from_parts(BUILT_IN_CLOUD_PROXY_URL).ok()
     }
 
-    pub(crate) fn token(&self) -> &str {
-        &self.token
-    }
 
     /// 云端 HTTP 端点: `{base}{path}`(path 以 `/` 开头)。
     pub(crate) fn http_url(&self, path: &str) -> Result<Url, String> {
@@ -133,9 +110,6 @@ impl CloudProxyConfig {
 mod tests {
     use super::*;
 
-    fn token(ch: char, len: usize) -> String {
-        std::iter::repeat(ch).take(len).collect()
-    }
 
     #[test]
     fn base_url_normalizes_trailing_slash_and_keeps_prefix() {
@@ -178,11 +152,7 @@ mod tests {
 
     #[test]
     fn endpoints_derive_from_base_and_prefix() {
-        let cfg = CloudProxyConfig::from_parts(
-            "https://cloud.example.com/ccflash/",
-            &token('a', MIN_TOKEN_LEN),
-        )
-        .unwrap();
+        let cfg = CloudProxyConfig::from_parts("https://cloud.example.com/ccflash/").unwrap();
         assert_eq!(
             cfg.http_url(OCR_PATH).unwrap().as_str(),
             "https://cloud.example.com/ccflash/cloud/ocr"
@@ -192,11 +162,7 @@ mod tests {
             "wss://cloud.example.com/ccflash/cloud/iflytek"
         );
 
-        let plain = CloudProxyConfig::from_parts(
-            "http://127.0.0.1:8787",
-            &token('b', MIN_TOKEN_LEN + 4),
-        )
-        .unwrap();
+        let plain = CloudProxyConfig::from_parts("http://127.0.0.1:8787").unwrap();
         assert_eq!(
             plain.http_url(OCR_PATH).unwrap().as_str(),
             "http://127.0.0.1:8787/cloud/ocr"
@@ -208,72 +174,6 @@ mod tests {
         assert!(plain.ws_url("cloud/iflytek").is_err());
     }
 
-    #[test]
-    fn token_validation_bounds_and_charset() {
-        assert!(CloudProxyConfig::validate_token(&token('x', MIN_TOKEN_LEN)).is_ok());
-        assert!(CloudProxyConfig::validate_token(&token('x', MIN_TOKEN_LEN - 1)).is_err());
-        assert!(CloudProxyConfig::validate_token(&token('x', MAX_TOKEN_LEN)).is_ok());
-        assert!(CloudProxyConfig::validate_token(&token('x', MAX_TOKEN_LEN + 1)).is_err());
-        assert!(CloudProxyConfig::validate_token("").is_err());
-        // 首尾空白被 trim; 中间空白/控制字符/非 ASCII 一律拒绝
-        assert_eq!(
-            CloudProxyConfig::validate_token(&format!("  {}  \n", token('k', 40))).unwrap(),
-            token('k', 40)
-        );
-        for bad in [
-            format!("{} {}", token('a', 20), token('b', 20)),
-            format!("{}\n{}", token('a', 20), token('b', 20)),
-            format!("{}\r{}", token('a', 20), token('b', 20)),
-            format!("{}中{}", token('a', 16), token('b', 16)),
-        ] {
-            let err = CloudProxyConfig::validate_token(&bad).unwrap_err();
-            assert!(err.contains("空白、控制字符或非 ASCII"), "{err}");
-        }
-    }
 
-    #[test]
-    fn debug_redacts_token() {
-        let secret = token('s', 40);
-        let cfg = CloudProxyConfig::from_parts("https://cloud.example.com", &secret).unwrap();
-        let shown = format!("{cfg:?}");
-        assert!(shown.contains("https://cloud.example.com"));
-        assert!(!shown.contains(&secret));
-        assert!(shown.contains("redacted"));
-        assert_eq!(cfg.token(), secret);
-        assert_eq!(cfg.base_url, "https://cloud.example.com");
-    }
 
-    #[test]
-    fn from_env_requires_both_valid_values() {
-        // 仅本测试模块读写这两个变量; 用锁防止自身测试并行互扰, 结束后恢复现场。
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old_url = std::env::var(RELAY_URL_ENV).ok();
-        let old_token = std::env::var(RELAY_TOKEN_ENV).ok();
-        let restore = |url: Option<String>, tok: Option<String>| {
-            match url {
-                Some(v) => std::env::set_var(RELAY_URL_ENV, v),
-                None => std::env::remove_var(RELAY_URL_ENV),
-            }
-            match tok {
-                Some(v) => std::env::set_var(RELAY_TOKEN_ENV, v),
-                None => std::env::remove_var(RELAY_TOKEN_ENV),
-            }
-        };
-
-        std::env::set_var(RELAY_URL_ENV, " https://cloud.example.com/ ");
-        std::env::remove_var(RELAY_TOKEN_ENV);
-        assert!(CloudProxyConfig::from_env().is_none());
-
-        std::env::set_var(RELAY_TOKEN_ENV, token('t', 16)); // 太短
-        assert!(CloudProxyConfig::from_env().is_none());
-
-        let good = token('g', 32);
-        std::env::set_var(RELAY_TOKEN_ENV, &good);
-        let cfg = CloudProxyConfig::from_env().expect("有效基址+令牌应被识别");
-        assert_eq!(cfg.base_url, "https://cloud.example.com");
-        assert_eq!(cfg.token(), good);
-
-        restore(old_url, old_token);
-    }
 }

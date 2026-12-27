@@ -68,13 +68,9 @@ pub(crate) fn pin_global_fail(now: std::time::Instant) {
 /// 不做 /64 聚合，IPv4 也没有前缀聚合。这里再叠一层主机级"焦油坑"：
 /// 失败累计到阈值后，所有局域网 PIN 尝试统一加延迟(不硬锁，避免攻击者
 /// 用少量错误把正常用户永久锁在门外)。900k 组合在 1-5s/次下需要数天到数十天。
+/// 焦土坑延迟阈值(per-IP 失败数): ≥60 次 1s / ≥200 次 2s / ≥600 次 5s。
+/// 原 600/200/600 全局窗口语义已随 per-IP 化移除(窗口由 pin_fails 表自身管理)。
 pub(crate) const PIN_LAN_SLOW_FREE: u32 = 60;
-pub(crate) const PIN_LAN_WINDOW_SECS: u64 = 600;
-
-pub(crate) fn pin_lan_state() -> &'static Mutex<(u32, std::time::Instant)> {
-    static G: OnceLock<Mutex<(u32, std::time::Instant)>> = OnceLock::new();
-    G.get_or_init(|| Mutex::new((0, std::time::Instant::now())))
-}
 
 /// 纯函数便于单测: 0/1/2/5 秒四档
 pub(crate) fn pin_lan_delay_for(count: u32) -> std::time::Duration {
@@ -90,26 +86,21 @@ pub(crate) fn pin_lan_delay_for(count: u32) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-pub(crate) fn pin_lan_delay(now: std::time::Instant) -> std::time::Duration {
-    let g = pin_lan_state().lock().unwrap_or_else(|e| e.into_inner());
-    if now.duration_since(g.1).as_secs() >= PIN_LAN_WINDOW_SECS {
-        return std::time::Duration::ZERO;
-    }
-    pin_lan_delay_for(g.0)
+/// 焦土坑延迟(12-27 深检改 per-IP): 判据 = 该 IP 自身的失败数, 不再是主机级全局数 ——
+/// 原全局坑会让同网段任一设备刷满 60 次失败后, 所有零失败的正常用户(NAT 共享出口/
+/// 新加入设备)每次提交都先睡 1-5s。per-IP 化后: 攻击者单 IP 仍被拖慢且 8 次免费额度
+/// 锁定不变; 轮换源地址绕过拖慢的攻击由 per-IP 锁定与(公网)全局预算兜底。
+pub(crate) fn pin_lan_delay_for_peer(peer: std::net::IpAddr) -> std::time::Duration {
+    let count = pin_fails()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&peer)
+        .map(|(count, _)| *count)
+        .unwrap_or(0);
+    pin_lan_delay_for(count)
 }
 
-pub(crate) fn pin_lan_fail(now: std::time::Instant) {
-    let mut g = pin_lan_state().lock().unwrap_or_else(|e| e.into_inner());
-    if now.duration_since(g.1).as_secs() >= PIN_LAN_WINDOW_SECS {
-        *g = (0, now);
-    }
-    g.0 = g.0.saturating_add(1);
-    g.1 = now;
-}
 
-pub(crate) fn pin_lan_reset(now: std::time::Instant) {
-    *pin_lan_state().lock().unwrap_or_else(|e| e.into_inner()) = (0, now);
-}
 
 /// IPv6 聚合键: /64 前缀(同网段设备同前缀, 隐私扩展只换接口标识); v4 与已折叠的
 /// v4-mapped 返回 None —— v4 无轮换诉求, 单 IP 层足够
@@ -232,7 +223,7 @@ pub(crate) fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
             if is_public {
                 *pin_global_fails().lock().unwrap_or_else(|e| e.into_inner()) = (0, now);
             } else {
-                pin_lan_reset(now);
+                // per-IP 成功清零由下方 m.remove(&peer) 完成(焦土坑已 per-IP 化)
             }
             m.remove(&peer);
             drop(m);
@@ -250,7 +241,7 @@ pub(crate) fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
             pin_global_fail(now);
         } else {
             // 局域网来源: 记录主机级失败数, 后续请求进入焦油坑延迟
-            pin_lan_fail(now);
+            // 焦土坑延迟判据改为 pin_fails 单 IP 计数(上方已记), 无需全局累加
         }
         if let Some(p) = pfx {
             let mut pm = pin_prefix_fails().lock().unwrap_or_else(|e| e.into_inner());

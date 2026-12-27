@@ -126,7 +126,17 @@ async fn local_device_resolve(
             issued.to_string().as_bytes(),
         ],
     );
-    (StatusCode::OK, Json(serde_json::json!({
+    // 码绑定证明(12-27 深检 P0): 应答方对自己 access_code 与查询方 nonce 的 HMAC
+    // 再做设备签名 —— 客户端用"用户输入的码"重算 HMAC 后验签, 证明应答者持有该码。
+    // 没有它, 恶意邻居可自签自洽登记冒充解析结果并截获用户填的授权码。
+    let code_proof = code.as_ref().and_then(|code| {
+        let nonce = body.get("nonce").and_then(Value::as_str)?;
+        Some(identity.sign_fields(
+            b"CCFLASH-CODE-PROOF-V1\0",
+            &[code.as_bytes(), nonce.as_bytes()],
+        ))
+    });
+    let mut response = serde_json::json!({
         "ok": true,
         "device": {
             "deviceId": identity.device_id(), "publicKey": identity.public_key(),
@@ -134,7 +144,11 @@ async fn local_device_resolve(
             "platform": platform, "issuedAtMs": issued
         },
         "signature": signature
-    }))).into_response()
+    });
+    if let Some(proof) = code_proof {
+        response["codeProof"] = Value::String(proof);
+    }
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 /// 控制码只有六位；按来源限速，成功也不能绕过正在生效的锁定窗口。

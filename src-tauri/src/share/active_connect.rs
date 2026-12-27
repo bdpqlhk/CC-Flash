@@ -1179,6 +1179,7 @@ fn replay_cache() -> &'static Mutex<HashMap<String, Instant>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::state_lock;
     use crate::share::trust_store::PeerDescriptor;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1232,6 +1233,7 @@ mod tests {
 
     #[test]
     fn signed_request_is_trusted_once_and_replay_is_rejected() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(41);
         let peer = DeviceIdentity::from_test_seed(42);
@@ -1250,6 +1252,7 @@ mod tests {
 
     #[test]
     fn control_requires_control_trust() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(43);
         let peer = DeviceIdentity::from_test_seed(44);
@@ -1267,6 +1270,7 @@ mod tests {
 
     #[test]
     fn connection_code_authorizes_control_without_existing_trust() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(61);
         let peer = DeviceIdentity::from_test_seed(62);
@@ -1286,6 +1290,7 @@ mod tests {
 
     #[test]
     fn connection_code_authorization_rejects_wrong_host_code() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(63);
         let peer = DeviceIdentity::from_test_seed(64);
@@ -1312,6 +1317,7 @@ mod tests {
 
     #[test]
     fn public_device_code_cannot_authorize_control() {
+        let _state = state_lock();
         let host = DeviceIdentity::from_test_seed(71);
         let peer = DeviceIdentity::from_test_seed(72);
         assert_ne!(host.control_code(), host.access_code());
@@ -1324,6 +1330,7 @@ mod tests {
 
     #[test]
     fn request_rejects_control_code_not_derived_from_public_key() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(51);
         let peer = DeviceIdentity::from_test_seed(52);
@@ -1346,6 +1353,7 @@ mod tests {
 
     #[test]
     fn request_rejects_bidi_device_name_spoofing() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(53);
         let peer = DeviceIdentity::from_test_seed(54);
@@ -1364,6 +1372,7 @@ mod tests {
 
     #[test]
     fn signed_response_binds_share_url_and_lan_origin() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(45);
         let peer = DeviceIdentity::from_test_seed(46);
@@ -1420,6 +1429,7 @@ mod tests {
 
     #[test]
     fn response_remains_valid_for_its_advertised_lifetime() {
+        let _state = state_lock();
         let now = super::super::model::unix_ms();
         let response = ConnectResponse {
             schema_version: CONNECT_SCHEMA_VERSION,
@@ -1436,6 +1446,7 @@ mod tests {
 
     #[test]
     fn pending_connect_stays_pending_while_deciding_and_reports_denial() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(47);
         let peer = DeviceIdentity::from_test_seed(48);
@@ -1465,6 +1476,7 @@ mod tests {
 
     #[test]
     fn newer_request_replaces_old_pending_from_same_device() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(59);
         let peer = DeviceIdentity::from_test_seed(60);
@@ -1484,6 +1496,7 @@ mod tests {
 
     #[test]
     fn restoring_failed_decision_clears_deciding_flag() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(49);
         let peer = DeviceIdentity::from_test_seed(50);
@@ -1500,6 +1513,7 @@ mod tests {
 
     #[test]
     fn revoking_device_clears_only_that_devices_pending_completed_and_outgoing() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(85);
         let peer = DeviceIdentity::from_test_seed(86);
@@ -1592,6 +1606,7 @@ mod tests {
 
     #[test]
     fn service_stop_clears_pending_completed_and_outgoing_state() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(55);
         let peer = DeviceIdentity::from_test_seed(56);
@@ -1627,6 +1642,7 @@ mod tests {
 
     #[test]
     fn service_stop_rejects_late_enqueue_and_completion() {
+        let _state = state_lock();
         clear_runtime();
         let host = DeviceIdentity::from_test_seed(57);
         let peer = DeviceIdentity::from_test_seed(58);

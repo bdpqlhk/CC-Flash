@@ -3,6 +3,10 @@
 // 点功能入口被缺组件拦下时, 由功能触发确认框列出该功能缺的组, 勾选下载后自动续做;
 // 下载进度经全局 component://progress 汇点 toast 呈现。
 import { ref } from "vue";
+import {
+  ensureComponentProgressListener,
+  resetComponentProgress,
+} from "./useComponentProgress.js";
 
 export function useComponents({ invoke } = {}) {
   const downloading = ref({}); // 组 id -> true(下载中)
@@ -17,11 +21,13 @@ export function useComponents({ invoke } = {}) {
   async function download(id) {
     if (downloading.value[id]) return;
     downloading.value = { ...downloading.value, [id]: true };
+    ensureComponentProgressListener();
     try {
       const d = await invoke("phone_mirror_component_download_cmd", { id });
       if (!d?.ok) throw new Error(d?.error || "组件下载失败");
     } finally {
       downloading.value = { ...downloading.value, [id]: false };
+      resetComponentProgress();
     }
   }
 

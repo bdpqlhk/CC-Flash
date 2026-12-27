@@ -15,6 +15,9 @@
 # =====================================================================
 set -euo pipefail
 
+# 远端路径安全引用: DEST 含单引号时仍安全(12-27 深检 L-scp)
+sh_quote() { printf "'%s'" "${1//\'/\\\'}"; }
+
 HOST="${1:?用法: $0 <用户@服务器> [组件目录]}"
 DEST="${2:-/srv/ccflash/components}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,9 +47,9 @@ for entry in "${ENGINE_FILES[@]:-}"; do
   name="$(basename "$rel")"
   sha_local="$(shasum -a 256 "$src" | awk '{print $1}')"
   echo "上传 $name ($(du -h "$src" | cut -f1)) sha256=${sha_local:0:12}…"
-  ssh "$HOST" "mkdir -p '$DEST/desktop-engine'"
-  scp -q "$src" "$HOST:$DEST/desktop-engine/$name"
-  sha_remote="$(ssh "$HOST" "sha256sum '$DEST/desktop-engine/$name'" | awk '{print $1}')"
+  ssh "$HOST" "mkdir -p $(sh_quote "$DEST/desktop-engine")"
+  scp -q "$src" "$HOST:$(sh_quote "$DEST/desktop-engine/$name")"
+  sha_remote="$(ssh "$HOST" "sha256sum $(sh_quote "$DEST/desktop-engine/$name")" | awk '{print $1}')"
   [ "$sha_local" = "$sha_remote" ] || { echo "✘ $name 远端校验不一致"; exit 1; }
   echo "  ✓ 已上传并校验"
 done

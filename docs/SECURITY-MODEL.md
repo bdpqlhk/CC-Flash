@@ -63,18 +63,12 @@ CC Flash 是**局域网内、本地优先**的工具：一台设备启动本地 
 
 请使用 [GitHub Security Advisories](https://github.com/bdpqlhk/CC-Flash/security/advisories/new)，不要公开开 Issue。报告请附版本/平台/复现/PoC/影响。响应预期见 [SECURITY.md](../SECURITY.md)。
 
-## 语音识别代理（/api/voice/iat）
-
-- 凭证（讯飞 APPID/APIKey/APISecret）只存服务端环境变量或本机凭证文件（权限 600），**绝不进前端分发物**；前端只拿到转写文本。
-- **云端 Key 代理回退（可选）**：本机无讯飞/百度凭据且设置了 `CCFLASH_RELAY_URL` + `CCFLASH_RELAY_HOST_TOKEN` 时，
-  OCR 与语音自动转发到自部署 cloud-proxy（`{base}/cloud/ocr`、`{base 推导 ws(s)}/cloud/iflytek`）。客户端只持有
-  代理基址与访问令牌，上游 Key 只存云端代理；本地凭据始终优先，`/api/voice/status` 对任一路可用即为 true。
-  公网入口必须以 TLS 终止（明文 HTTP 下访问令牌与语音内容可被嗅探）。
-- 端点受与其他 `/api/*` 一致的 Origin/PIN 中间件约束；并发闸限 2/来源、帧上限 64KiB、30s 空闲回收、停服 kick 协同——不可被空闲连接占满或灌大帧。
-
-## 桌面共享与手机投屏（share / phone_mirror）
-
-- **身份与配对**：设备身份为 ed25519 密钥对，私钥进系统安全存储（keyring），不落普通配置文件；连接码携带签名链，验证通过即获得该会话的最高控制权（`trust.rs` 对已验证连接恒 allowed）——因此连接码等同凭据，只通过线下渠道传递。
+## 语音识别与文字 OCR 代理（/api/voice/iat、/api/ocr/baidu）
+  本机服务只做转发：语音 PCM 与 OCR 图片经内置云端代理（`{base}/cloud/iflytek`、`{base}/cloud/ocr`）
+  到上游（讯飞/百度），上游 Key 只存云端代理容器。2026-12-26 起客户端零配置零凭证
+  （不读本地凭证文件与环境变量）；云端按来源 IP 限流防滥用，语音并发会话有名额上限。
+  公网入口建议以 TLS 终止（明文 HTTP 下语音内容可被嗅探；绑定域名后 Caddy 自动证书）。
+即获得该会话的最高控制权（`trust.rs` 对已验证连接恒 allowed）——因此连接码等同凭据，只通过线下渠道传递。2026-12-27 起填码直连的解析响应强制携带码绑定证明（`CCFLASH-CODE-PROOF-V1` 签名：access_code+nonce），客户端以用户输入码验签——恶意局域网应答方无法再冒充解析结果截获授权码；旧版本对端（无该证明）不适用填码直连，请使用附近设备点选（带指纹人工核对）或配对邀请。
 - **会话链**：ticket（一次性，10 分钟）→ claim → resume cookie（5 分钟滑动 TTL）→ WS hello；控制租约 30s 需 `start_input` 心跳续期，输入注入只在租约有效期内生效。
 - **viewer 页面**：单内联脚本页面，CSP `script-src 'unsafe-inline'` 为单文件伺服所必需（已知取舍）；其余安全头与主站一致。
 - **局域网直连**：桌面共享与手机投屏的 WebRTC 均不配置公网中继（ICE 服务器列表为空），只使用同一局域网内直连。

@@ -3909,7 +3909,7 @@ pub(crate) async fn log_middleware(
                 // 拖慢"轮换源地址 + 8 次免费额度"的暴力穷举。公网来源已有
                 // 全局失败预算, 不再叠加延迟。
                 if is_lan_peer(peer) {
-                    let d = pin_lan_delay(std::time::Instant::now());
+                    let d = pin_lan_delay_for_peer(peer);
                     if !d.is_zero() {
                         tokio::time::sleep(d).await;
                     }

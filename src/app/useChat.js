@@ -156,7 +156,7 @@ export function useChat({
       console.error(e);
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数,
       // 把本机 IP 推进退避锁定(与其他 needPin 短路口径一致, 2026-12-07 审查 P1)
-      if (e && e.status === 401) { if (epoch === sessionEpochOf()) loadingChat = false; reloadChatQueued = false; return; }
+      if (e && e.status === 401) { if (epoch === sessionEpochOf()) { loadingChat = false; reloadChatQueued = false; } return; }
       // WS 在线时轮询已停：一次事件触发的加载失败不能永久留下旧时间线。
       chatRetryMs = Math.min(chatRetryMs * 2, 30000);
       const wait = chatRetryMs;

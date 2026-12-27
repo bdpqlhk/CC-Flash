@@ -272,6 +272,44 @@
     @media (prefers-reduced-motion: reduce) {
       .button { transition: none; }
     }
+      /* 手机投屏面板(2026-12-27 深检 R4: 主题批次丢失的样式回归补齐) */
+      .phone-panel { margin-top: 18px; }
+      .phone-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-weight: 600;
+        margin-bottom: 10px;
+        color: var(--text, inherit);
+      }
+      .phone-stage {
+        position: relative;
+        min-height: 320px;
+        border: 1px solid var(--card-border, rgba(0, 0, 0, 0.12));
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--card, rgba(0, 0, 0, 0.03));
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        outline: none;
+      }
+      .phone-stage.streaming { min-height: 0; background: #000; }
+      .phone-stage canvas { width: 100%; height: auto; display: block; }
+      .phone-hint {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 16px;
+        color: var(--muted, rgba(0, 0, 0, 0.45));
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .phone-stage.streaming .phone-hint { display: none; }
   </style>
 </head>
 <body>
@@ -300,7 +338,6 @@
             <div class="fact"><span>恢复</span><b>当前控制窗口 / 5 分钟</b></div>
           </div>
         </div>
-      </section>
       </section>
 
       <section id="phoneMirrorPanel" class="panel phone-panel" hidden>

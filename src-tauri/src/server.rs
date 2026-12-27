@@ -85,7 +85,6 @@ pub(crate) mod assets;
 pub(crate) mod baidu_ocr;
 pub(crate) mod chat;
 pub(crate) mod clipboard;
-pub(crate) mod cloud_creds;
 pub(crate) mod cloud_proxy;
 pub(crate) mod commands;
 pub(crate) mod contracts;

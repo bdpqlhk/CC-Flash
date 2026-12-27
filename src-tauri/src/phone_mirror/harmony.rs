@@ -110,10 +110,13 @@ impl SessionDirectory {
         let root = std::env::temp_dir()
             .join("ccflash-harmony-session");
         // panic/线程失败路径会绕过 Drop 留下残留(二轮深检低): 建新目录时顺手
-        // 清掉修改时间超过 24h 的旧会话目录。
+        // 清掉修改时间超过 7 天的旧会话目录。窗口取 7d 而非 24h —— 目录 mtime 只在
+        // 子项增删时刷新, 投屏超 24h 且期间无快照落盘的活跃会话, 其目录 mtime 停在
+        // 创建时刻, 24h 窗口会被另一台设备新开会话时端掉(12-27 深检 R15: 多会话
+        // 是 12-21 明确支持的能力, 老会话画面通道会被误删中断)。
         if let Ok(entries) = std::fs::read_dir(&root) {
             let cutoff = std::time::SystemTime::now()
-                - std::time::Duration::from_secs(24 * 3600);
+                - std::time::Duration::from_secs(7 * 24 * 3600);
             for entry in entries.flatten() {
                 let stale = entry
                     .metadata()
@@ -1226,7 +1229,11 @@ mod tests {
             file_sha256(&jar).expect("jar checksum"),
             HOSCRCPY_JAR_SHA256
         );
-        assert_eq!(materialize_hosscrcpy(&root, &root).expect("reuse hosscrcpy"), jar);
+        assert_eq!(
+            materialize_hosscrcpy(&root, &root, &root.join("bin").join("java"))
+                .expect("reuse hosscrcpy"),
+            jar
+        );
         assert!(!root.join("hosscrcpy.pack").exists());
         assert!(!root.join("unpack200").exists());
         let _ = std::fs::remove_dir_all(root);

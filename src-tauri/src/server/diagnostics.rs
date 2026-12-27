@@ -110,7 +110,9 @@ pub(crate) fn mask_ip_token(token: &str) -> String {
                 .unwrap_or((rest, String::new()));
             let (host, port) = if let Some(stripped) = hostport.strip_prefix('[') {
                 if let Some(end) = stripped.find(']') {
-                    (&stripped[..end], &hostport[end + 2..])
+                    // hostport[end+2..] 形如 ":1688"(含端口冒号); 去掉前置冒号,
+                    // 统一由下方 format!(":{port}") 拼接 —— 否则 IPv6 地址脱敏输出双冒号畸形
+                    (&stripped[..end], hostport[end + 2..].trim_start_matches(':'))
                 } else {
                     (hostport, "")
                 }

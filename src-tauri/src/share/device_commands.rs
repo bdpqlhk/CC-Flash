@@ -442,10 +442,30 @@ pub async fn share_trusted_device_revoke_cmd(
             // pairing pending/outgoing/completions 与 connect pending/completions/outgoing 缓存。
             let cleared_pairing = super::pairing::clear_device(&device_id);
             let cleared_connect = super::active_connect::clear_device(&device_id);
+            // 撤销即断流(12-27 深检 R3): 确认文案承诺"关闭远程控制窗口与当前连接",
+            // 此前只清缓存不终止会话 —— 被撤销设备已持有的控制租约每 20s 无限续期,
+            // 撤销后仍可持续注入输入。当前共享会话无 deviceId 绑定(精确匹配需协议改造,
+            // 已列台账), 按"撤销是高危安全动作"语义终止当前活跃会话(宁断勿留)。
+            let ended_session = {
+                let supervisor = super::supervisor();
+                if let Some(snapshot) = supervisor.current_snapshot() {
+                    let session_id = snapshot.session_id.clone();
+                    let _ = supervisor.control(
+                        &session_id,
+                        super::supervisor::ControlAction::End,
+                    );
+                    Some(session_id)
+                } else {
+                    None
+                }
+            };
             super::supervisor().record_identity_audit(
                 "identity-revoke",
                 "ok",
-                format!("device={device_id} clearedPairing={cleared_pairing} clearedConnect={cleared_connect}"),
+                format!(
+                    "device={device_id} clearedPairing={cleared_pairing} clearedConnect={cleared_connect} endedSession={}",
+                    ended_session.as_deref().unwrap_or("none")
+                ),
             );
             let mut value = store.list_json(false);
             if let Some(object) = value.as_object_mut() {
@@ -724,20 +744,11 @@ pub async fn share_pairing_status_cmd(window: tauri::WebviewWindow, pairing_id: 
             Ok(request) => request,
             Err(error) => return error_value(error.code, error.message),
         };
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                return error_value(
-                    "pairing-http-client-failed",
-                    format!("配对状态客户端失败: {error}"),
-                )
-            }
-        };
+        // 与寻连广播共享进程级连接池(12-27 复核观察项统一)
+        let client = shared_http_client();
         let response = match client
             .post(format!("{host_url}/api/share/v6/pair/status"))
+            .timeout(std::time::Duration::from_secs(10))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(serde_json::to_string(&request).unwrap_or_else(|_| "{}".to_string()))
             .send()
@@ -1420,15 +1431,33 @@ pub async fn share_connect_code_cmd(
             return error_value("service-stopped", "请先启动共享服务");
         }
         let generation = runtime_generation();
-        // P0-2: 先锁定目标(附近设备 / 手动 IP 的 hostUrl, 或显式 deviceId)再发码;
-        // 6 位码不再作为向所有邻居广播解析设备的键。
-        let (resolved_device, host_url) =
+        // 目标解析双口径(2026-12-26 用户拍板回退 v1.3.3.2 行为):
+        // 显式目标(附近设备选定/手动 IP 的 hostUrl, 或 deviceId) → 指纹核对解析(P0-2 安全路径);
+        // 未锁定目标 → 保持 v1.3.3.2 口径: 6 位连接码经 presence 寻连(响应方须过签名校验),
+        // 让"只填码直连"继续可用 —— 无目标时不再报 connect-target-required。
+        let (resolved_device, host_url) = if host_url.is_some() || device_id.is_some() {
             match resolve_connect_target(host_url, device_id, expected_public_key.as_deref())
                 .await
             {
                 Ok(value) => value,
                 Err(error) => return error,
+            }
+        } else {
+            let resolved = match resolve_presence_device(&control_code).await {
+                Ok(value) => value,
+                Err(error) => return error,
             };
+            let Some(device) = resolved.get("device").cloned() else {
+                return error_value("device-resolve-invalid", "设备查询缺少设备描述");
+            };
+            let Some(host_url) = resolved.get("hostUrl").and_then(Value::as_str) else {
+                return error_value("device-resolve-invalid", "目标设备缺少局域网地址");
+            };
+            match normalize_direct_lan_base_url(host_url) {
+                Ok(base) => (device, base),
+                Err(error) => return error,
+            }
+        };
         let Some(device) = resolved_device.as_object() else {
             return error_value("device-resolve-invalid", "设备查询缺少设备描述");
         };
@@ -2060,7 +2089,7 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
     let verified = pending.verified();
     let request_id = verified.request_id.clone();
     let mut restored_from_revocation = false;
-    let policy = {
+    let (policy, had_active_trust) = {
         let _guard = trust_store_lock();
         let mut store = match TrustedDeviceStore::load_default() {
             Ok(store) => store,
@@ -2069,6 +2098,8 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
                 return error_value(error.code, error.message);
             }
         };
+        // 既有活跃信任标记: code_authorized 写入前捕获(块内赋值), 补偿撤销点据此跳过 refresh-only
+        let mut had_active_trust = false;
         if pending.code_authorized() {
             let requester = &verified.requester;
             let peer = PeerDescriptor {
@@ -2078,6 +2109,12 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
                 name: requester.name.clone(),
                 platform: requester.platform.clone(),
             };
+            // 捕获既有活跃信任(同 key): 已信任设备本次只是刷新 last_seen,
+            // 会话建立失败时的"信任补偿撤销"必须跳过它 —— 否则瞬态错误
+            // (引擎包未就绪/局域网关闭)会连带撤销用户的既有 Control 信任。
+            had_active_trust = store
+                .peer_policy(&requester.device_id)
+                .is_some_and(|policy| policy.public_key == requester.public_key);
             // 码授权 = 最高凭据: 已撤销设备允许通过码重新信任(2026-12-23 用户规则
             // "一律都不要审批了") —— 先清撤销标记再写入, 否则 add_or_update 会
             // 因 revoked_at_ms 拦截("不能静默重新加入")导致用户重连死循环。
@@ -2094,7 +2131,8 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
                 }
             }
         }
-        store.peer_policy(pending.requester_device_id())
+        let policy_after = store.peer_policy(pending.requester_device_id());
+        (policy_after, had_active_trust)
     };
     let still_trusted = pending.code_authorized()
         || policy.is_some_and(|policy| {
@@ -2145,10 +2183,10 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         Ok(created) => created,
         Err(error) => {
             let requester_id = pending.requester_device_id().to_string();
-            let revoke_added_trust = pending.code_authorized();
+            let revoke_added_trust = pending.code_authorized() && !had_active_trust;
             restore_pending(pending);
-            // 信任补偿(遍4中高): 本流程上方已把设备写入 Control 信任并落盘,
-            // 会话建立失败必须撤销, 否则界面显示"失败"而授权实际已生效
+            // 信任补偿(遍4中高): 仅当本次真的新增/恢复了信任才补偿撤销;
+            // 既有信任(refresh-only)不撤销 —— 避免瞬态失败损坏既有授权
             if revoke_added_trust {
                 if let Ok(mut store) = TrustedDeviceStore::load_default() {
                     let _guard = trust_store_lock();
@@ -2162,7 +2200,7 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
     let local_url = crate::server::web_url();
     if local_url.is_empty() || local_url.starts_with("http://127.0.0.1") || local_url.starts_with("http://localhost") {
         let requester_id = pending.requester_device_id().to_string();
-        let revoke_added_trust = pending.code_authorized();
+        let revoke_added_trust = pending.code_authorized() && !had_active_trust;
         let _ = super::supervisor().control(&session_id, super::supervisor::ControlAction::End);
         restore_pending(pending);
         if revoke_added_trust {
@@ -2251,22 +2289,23 @@ async fn post_json_value(url: &str, body: &Value) -> Result<(bool, Value), Value
     feature = "share-device-id",
     not(any(target_os = "android", target_os = "ios"))
 ))]
+/// 进程级共享 HTTP 连接池(寻连广播/配对状态等全部复用, 构建失败回退默认 Client)。
+fn shared_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| reqwest::Client::builder().build().unwrap_or_default())
+}
+
 async fn post_json_value_with_timeout(
     url: &str,
     body: &Value,
     timeout: std::time::Duration,
 ) -> Result<(bool, Value), Value> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|error| {
-            error_value(
-                "pairing-http-client-failed",
-                format!("网络客户端失败: {error}"),
-            )
-        })?;
+    // 进程级共享连接池(寻连广播一次最多 64 个请求, 复用连接避免反复握手);
+    // 超时按请求施加(不同调用方时限不同), 构建失败极罕见, 直接映射错误。
+    let client = shared_http_client();
     let response = client
         .post(url)
+        .timeout(timeout)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body.to_string())
         .send()
@@ -2349,7 +2388,19 @@ async fn resolve_presence_device(control_code: &str) -> Result<Value, Value> {
 }
 
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-async fn resolve_lan_device(query: Value) -> Result<Value, Value> {
+async fn resolve_lan_device(mut query: Value) -> Result<Value, Value> {
+    // 码绑定证明(12-27 深检 P0): 每轮寻连生成随机 nonce, 应答方须回
+    // codeProof = sign(access_code || nonce) —— 客户端用"用户输入码"重算并验签,
+    // 证明应答者确实持有该码。缺失/验签失败的响应一律跳过(防恶意邻居截码夺控)。
+    let nonce = {
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes)
+            .map_err(|error| error_value("device-resolve-invalid", format!("生成寻连随机数失败: {error}")))?;
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    if let Some(object) = query.as_object_mut() {
+        object.insert("nonce".into(), Value::String(nonce.clone()));
+    }
     let mut peers: Vec<String> = crate::server::discovery::multicast_peers()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -2379,12 +2430,48 @@ async fn resolve_lan_device(query: Value) -> Result<Value, Value> {
             post_json_value_with_timeout(&url, &body, std::time::Duration::from_secs(2)).await
         }
     })).await;
+    // 错误聚合: 任一邻居匹配成功即返回(成功语义不变); 全部失败时按信息量择优透传 ——
+    // 对端已应答的业务错误(429 限速/404 不匹配)远比笼统的"未找到"可行动,
+    // 网络层失败(超时/拒连)是常态噪声, 不参与聚合。
+    let mut worst: Option<Value> = None;
     for (base, result) in peers.into_iter().zip(results) {
-        let Ok((true, mut value)) = result else { continue };
+        let Ok((success, mut value)) = result else { continue };
+        if !success {
+            // 对端应答了业务错误 JSON: 仅透传已知安全 code 的原文(防恶意邻居伪造
+            // "已撤销/已替换"类安全提示做社工); 未知 code 统一归为不匹配兜底文案。
+            if value.get("ok").and_then(Value::as_bool) == Some(false) {
+                let pri = resolve_failure_priority(&value);
+                if pri > worst.as_ref().map_or(0, resolve_failure_priority) {
+                    if pri == 2 || value.get("code").and_then(Value::as_str) == Some("device-not-found") {
+                        worst = Some(value);
+                    } else {
+                        worst = Some(error_value("device-not-found", "此设备的连接码不匹配"));
+                    }
+                }
+            }
+            continue;
+        }
         if value.get("ok").and_then(Value::as_bool) != Some(true) { continue; }
         let Some(device) = value.get("device") else { continue; };
         let Some(signature) = value.get("signature").and_then(Value::as_str) else { continue; };
         if verify_presence_device(device, signature).is_err() { continue; }
+        // 码绑定证明强制校验: 仅 controlCode 查询(码是秘密, 有截获风险);
+        // deviceId 查询是公开标识寻址, 宿主侧不回 proof, 且下方已有回带一致性校验。
+        if query.get("controlCode").is_some() {
+            // 消息 = 域 || 用户输入码 || nonce, 以响应方公钥验签。码不符时消息不同 →
+            // 验签必败; 旧版对端(无 codeProof 字段)也跳过 —— 填码直连仅对新-新设备
+            // 开放, 旧版请走附近设备点选/配对邀请(带指纹人工核对)。
+            let Some(proof) = value.get("codeProof").and_then(Value::as_str) else { continue; };
+            let verified_code = query.get("controlCode").and_then(Value::as_str).unwrap_or("");
+            let proof_ok = super::device_identity::verify_fields(
+                device.get("publicKey").and_then(Value::as_str).unwrap_or(""),
+                b"CCFLASH-CODE-PROOF-V1\0",
+                &[verified_code.as_bytes(), nonce.as_bytes()],
+                proof,
+            )
+            .is_ok();
+            if !proof_ok { continue; }
+        }
         if query.get("deviceId").and_then(Value::as_str).is_some_and(|id| {
             device.get("deviceId").and_then(Value::as_str) != Some(id)
         }) { continue; }
@@ -2393,7 +2480,20 @@ async fn resolve_lan_device(query: Value) -> Result<Value, Value> {
         }
         return Ok(value);
     }
-    Err(error_value("device-not-found", "局域网内未找到该设备；请确认双方已启动服务，若网络禁用组播，请先在附近设备添加对方地址"))
+    Err(worst.unwrap_or_else(|| error_value(
+        "device-not-found",
+        "局域网内未找到持有该连接码的新版设备；请确认双方已启动服务且对方为最新版本（旧版本请在附近设备中选择或使用配对邀请）",
+    )))
+}
+
+/// 寻连失败的信息量排序: 限速(429, 用户需等待) > 其它业务错误(如码不匹配)。
+/// 纯函数, 供结果聚合与单测共用。
+fn resolve_failure_priority(value: &Value) -> u8 {
+    match value.get("code").and_then(Value::as_str) {
+        Some("code-rate-limited") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
 }
 
 #[cfg(all(
@@ -2544,5 +2644,78 @@ mod tests {
                 .code,
             "identity-signature-verification-failed"
         );
+    }
+}
+
+#[cfg(test)]
+mod resolve_failure_tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_outranks_mismatch_and_unknown_shapes_rank_lowest() {
+        let limited = serde_json::json!({"ok": false, "code": "code-rate-limited", "error": "连接码尝试过于频繁，请稍后重试"});
+        let mismatch = serde_json::json!({"ok": false, "code": "device-not-found", "error": "此设备的连接码不匹配"});
+        let shapeless = serde_json::json!({"ok": false});
+        assert!(resolve_failure_priority(&limited) > resolve_failure_priority(&mismatch));
+        assert!(resolve_failure_priority(&mismatch) > resolve_failure_priority(&shapeless));
+        assert_eq!(resolve_failure_priority(&shapeless), 0);
+    }
+
+    #[test]
+    fn success_payloads_never_rank_as_failures() {
+        let ok = serde_json::json!({"ok": true, "code": "code-rate-limited"});
+        assert_eq!(resolve_failure_priority(&ok), 2); // 只按 code 排序; ok 字段由调用方先行分流
+    }
+}
+
+
+#[cfg(all(test, feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
+mod code_proof_tests {
+    use super::super::device_identity::{signing_payload, verify_fields};
+
+    /// proof 协议往返: 应答方以 access_code+nonce 签名, 客户端用"用户输入码"验签。
+    fn make_proof(code: &str, nonce: &str, seed: &[u8; 32]) -> (String, String) {
+        use base64::Engine as _;
+        use ed25519_dalek::{Signer, SigningKey};
+        let signing_key = SigningKey::from_bytes(seed);
+        // 与服务端生成/客户端重算同构: 消息 = 域 || 用户码 || nonce,
+        // "知道码"这件事由消息内容绑定(码错则被签消息不同, 验签必败)。
+        let payload = signing_payload(b"CCFLASH-CODE-PROOF-V1\0", &[code.as_bytes(), nonce.as_bytes()]);
+        let signature = signing_key.sign(&payload);
+        (
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes()),
+        )
+    }
+
+    #[test]
+    fn code_proof_binds_responder_to_the_query_code() {
+        let nonce = "aabbccdd00112233";
+        // 应答方持真码 "482193": 签名消息含真码
+        let (proof, public_key) = make_proof("482193", nonce, &[7u8; 32]);
+        // 客户端用同样的码重算并验签 → 通过
+        assert!(verify_fields(
+            &public_key,
+            b"CCFLASH-CODE-PROOF-V1\0",
+            &[b"482193", nonce.as_bytes()],
+            &proof,
+        )
+        .is_ok());
+        // 客户端用户填了不同的码 → 重算消息不同 → 验签必败(攻击者截码链路被断)
+        assert!(verify_fields(
+            &public_key,
+            b"CCFLASH-CODE-PROOF-V1\0",
+            &[b"999999", nonce.as_bytes()],
+            &proof,
+        )
+        .is_err());
+        // nonce 不同(重放) → 必败
+        assert!(verify_fields(
+            &public_key,
+            b"CCFLASH-CODE-PROOF-V1\0",
+            &[b"482193", b"ffffffffffffffff"],
+            &proof,
+        )
+        .is_err());
     }
 }

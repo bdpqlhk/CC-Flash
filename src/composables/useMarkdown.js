@@ -1,7 +1,12 @@
 // 聊天 Markdown 渲染 composable: 从 App.vue 抽出的纯函数域(零状态依赖)。
 
 /* 聊天文本链接化: 先转义防 XSS, 再把 URL 包成可点击链接(桌面走系统浏览器) */
-function escHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+function escHtml(s) {
+  // 剔除占位/控制字符: 用户消息里的字面 \u0000-\u0002 会与内部占位符机制冲突,
+  // 造成合法标签错位还原(12-27 深检 P4 转正修复)。
+  s = String(s).replace(/[\u0000-\u0002]/g, "");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
 /* 轻量 Markdown(行内): 行内代码 / [文字](链接) / 裸链接 / 粗体 / 斜体 / 删除线。
    输入已整体转义, 这里只把匹配片段换成自己生成的标签, 内容无法注入 HTML。 */
 function mdInline(s) {

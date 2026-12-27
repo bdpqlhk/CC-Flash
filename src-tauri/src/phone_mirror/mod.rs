@@ -13,12 +13,10 @@ mod airplay;
 mod events;
 #[cfg(all(feature = "phone-mirror", desktop))]
 pub(crate) mod component_store;
-// Windows 鸿蒙投屏开通(2026-12-25): 83a3214 已备 Windows hdc/java 候选与组件规格
-#[cfg(all(
-    feature = "phone-mirror",
-    desktop,
-    any(target_os = "macos", target_os = "windows")
-))]
+// 鸿蒙投屏仅 macOS(2026-12-27 深检收回 Windows 开通: provider_for_platform 运行时
+// 恒拒绝 Windows, 四处口径矛盾且发行包嵌 ≈4.3MB 永不可达组件 —— 诚实化为 mac-only,
+// Windows hdc/java 候选与组件规格保留在 git 历史可随时恢复)
+#[cfg(all(feature = "phone-mirror", desktop, target_os = "macos"))]
 mod harmony;
 // input 无 feature 门控是有意的: commands.rs 的 tauri 命令签名(phone_mirror_input_cmd
 // 等)无条件依赖 InputEvent, 而命令面必须在任何构建下注册 —— 加 cfg 门控会让

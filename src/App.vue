@@ -16,7 +16,10 @@ watch(hasUnsavedMirrorRecording, (unsaved) => {
   if (unsaved) window.addEventListener("beforeunload", warnBeforeRecordingLoss);
   else window.removeEventListener("beforeunload", warnBeforeRecordingLoss);
 });
-onUnmounted(() => window.removeEventListener("beforeunload", warnBeforeRecordingLoss));
+onUnmounted(() => {
+  window.removeEventListener("beforeunload", warnBeforeRecordingLoss);
+  if (dayTickTimer) clearInterval(dayTickTimer);
+});
 // 二维码库只在需要出码时动态加载: 手机浏览器/聊天首屏不必下载 qrcode 整包,
 // 主 bundle 更小、首屏更快; 真正点二维码/桌面悬浮码时才拉取该 chunk。
 let qrLibPromise = null;
@@ -904,9 +907,18 @@ const { THEMES, theme, currentThemeName, THEME_MODES, themeMode, themeModeName, 
 const mq = window.matchMedia(`(max-width: ${NARROW_MAX_PX}px)`);
 const isNarrow = ref(mq.matches);
 // 纯触屏设备: 回车换行、点发送按钮提交(与手机微信一致); 桌面键盘回车发送
-const touchOnly = window.matchMedia("(hover: none)").matches;
+const dayTick = ref(Math.floor(Date.now() / 1000));
+let dayTickTimer = 0;
+onMounted(() => {
+  // 空时间线日期分隔的跨午夜刷新(12-27 深检 L7): 轻量分钟级 tick, 卸载清理
+  dayTickTimer = window.setInterval(() => { dayTick.value = Math.floor(Date.now() / 1000); }, 60_000);
+});
+const touchMedia = window.matchMedia("(hover: none)");
+const touchOnly = ref(touchMedia.matches);
+const onTouchMediaChange = (event) => { touchOnly.value = event.matches; };
+appLifecycle.addListener(touchMedia, "change", onTouchMediaChange);
 /* 扫码入口仅手机浏览器显示(桌面壳/手机 App 有更直接的连接方式, 桌面浏览器非触屏) */
-const scanEntryVisible = computed(() => !isDesktop && touchOnly);
+const scanEntryVisible = computed(() => !isDesktop && touchOnly.value);
 function onMqChange(e) {
   isNarrow.value = e.matches;
   if (!e.matches) {
@@ -1440,7 +1452,12 @@ function pickQrPhoto(capture = false) {
         showToast("二维码内容已填入", "success");
         return;
       }
-      if (!window.confirm("本地未识别到二维码。是否将这张图片通过本机服务上传到百度云进行文字识别？选择取消不会上传图片。")) return;
+      const yes = await appConfirm({
+      title: "上传图片做云端识别？",
+      message: "本地未识别到二维码。将把这张图片通过本机服务上传到百度云进行文字识别；选择取消不会上传图片。",
+      confirmText: "上传识别",
+    });
+    if (!yes) return;
       showToast("正在识别中…", "success", { ms: 4000 });
       // OCR 走云端百度通用文字识别: 拍照图(jpeg 1600px)→本机服务→百度→文字回传。
       // decodeQrFromCanvas 会就地缩小传入 canvas(1600→1200→900), 直接拿 cv 上传
@@ -2764,14 +2781,19 @@ const clearedId = ref(0);          // 清空显示水位: 服务端消息 id 口
 const chatInput = ref("");
 const pwaChunkRecovery = ref(false);
 
-function reloadPwa() {
+async function reloadPwa() {
   if (chatInput.value || manualText.value || manualFiles.value.length ||
       manualSendOpen.value || manualSending.value || sending.value ||
       uploads.value.some(({ status }) => status === "uploading" || status === "waiting")) {
     showToast("请先保存或发送草稿，并等待当前传输完成，再刷新。", "error", { ms: 5000 });
     return;
   }
-  if (window.confirm("刷新会重新打开当前页面。请先保存其他未完成的工作。现在刷新？")) location.reload();
+  const yes = await appConfirm({
+    title: "刷新网页版？",
+    message: "刷新会重新打开当前页面。请先保存其他未完成的工作。",
+    confirmText: "刷新",
+  });
+  if (yes) location.reload();
 }
 const chatInputEl = ref(null);
 // 与服务端一致的 Unicode 字符计数(不能直接用 .length: 浏览器按 UTF-16 码元算)
@@ -2844,7 +2866,12 @@ async function toggleVoiceInput() {
       const err = ev && ev.error;
       if (err === "no-speech" || err === "aborted") return; // 无语音/手动停止: 静默结束, 不打扰
       const denied = err === "not-allowed" || err === "service-not-allowed";
-      showToast(denied ? "麦克风权限被拒绝，请改用键盘输入" : "语音识别失败，请改用键盘输入", "error");
+      // 非安全上下文(HTTP LAN 页)浏览器一律 not-allowed, 误报"权限被拒绝"会误导用户去翻系统设置
+      if (denied && typeof window !== "undefined" && window.isSecureContext === false) {
+        showToast("当前页面为非安全上下文(HTTP)，浏览器不提供麦克风；请改用键盘输入或使用桌面/手机 App", "error");
+        return;
+      }
+      showToast(denied ? micDeniedHint() : "语音识别失败，请改用键盘输入", "error");
     };
     voiceRec.onend = () => { voiceListening.value = false; voiceRec = null; };
     voiceRec.start();
@@ -3454,6 +3481,7 @@ async function directSendFiles(p, files, opts = {}) {
 const peerAttempts = new WeakMap();
 const discoveryInfo = ref({ started: false, joined: false, error: "" });
 const peersRefreshing = ref(false);
+let peersReloadQueued = false;
 let peersSeq = 0;
 let lastWsDevicesAt = 0;   // WS 最近一次推送设备表的时刻(单调时钟用 Date.now)
 async function refreshPeers() {
@@ -3461,7 +3489,7 @@ async function refreshPeers() {
   if (!isDesktop && !PREVIEW_MOBILE) { peers.value = []; return; }
   // 浏览器端 apiBase 为空表示相对路径; 移动壳服务未就绪时才跳过
   if (serviceDown() || (isDesktop && !apiBase.value)) { peers.value = []; return; }
-  if (peersRefreshing.value) return;   // 半开网络下避免 3s 心跳叠出多个 30s 请求
+  if (peersRefreshing.value) { peersReloadQueued = true; return; }   // 在途时排队, 完成后补拉一次(与 loadChat/loadFiles 同款)
   const epoch = sessionEpoch;   // 切换电脑后旧服务的迟到列表不得写回新会话
   const seq = ++peersSeq;
   const fetchStart = Date.now();
@@ -3480,7 +3508,14 @@ async function refreshPeers() {
   } catch (e) {
     diagTick("peers:fetch", e);
   } finally {
-    if (seq === peersSeq) peersRefreshing.value = false;
+    if (seq === peersSeq) {
+      peersRefreshing.value = false;
+      // 半开连接恢复后补拉一次, 设备上下线感知不再被 30s 挂起拖长(12-27 深检 F2)
+      if (peersReloadQueued) {
+        peersReloadQueued = false;
+        void refreshPeers();
+      }
+    }
   }
 }
 /* 主动探测: 让同网段设备立即单播回宣告, 不再等对方下一次 5s 广播 */
@@ -3849,7 +3884,7 @@ function onEnterKey(e, fn) {
 function onChatEnter(e) {
   if (e.isComposing || e.keyCode === 229) return;
   // 触屏: 回车换行(点发送按钮提交); 桌面: 回车发送, Shift+回车换行
-  if (touchOnly || e.shiftKey) return;
+  if (touchOnly.value || e.shiftKey) return;
   e.preventDefault();
   sendChat();
 }
@@ -4240,13 +4275,19 @@ const { loadFiles, resetFileBaseline, resetFilesInflight, listGeneration } = use
   markPetNotify, petActivity, isQrPetWindow,
 });
 watch([fileShareRun, dirEpoch, apiBase, listGeneration], ([run], [previousRun]) => {
+  // 会话真切换(非空→非空)才作废预览/票据/菜单一整套; WS 瞬断把 run 置空时
+  // 保留预览与票据缓存(服务未重启, 票据仍有效) —— 移动端锁屏/切后台是高频路径,
+  // 原实现每次瞬断都炸掉用户正开着的预览/菜单/删除确认(12-27 深检 F1)。
+  const sessionSwitched = !!previousRun && !!run && run !== previousRun;
   if (fileMenu.value && !fileActionCurrent(fileMenu.value)) closeFileMenu();
   if (contextMenu.value?.file && !fileActionCurrent(contextMenu.value.fileScope)) closeContextMenu();
-  if (showDel.value && !fileActionCurrent(deleteSnapshot)) closeDel();
-  closePreview();
-  locatedName.value = "";
+  if (sessionSwitched && showDel.value && !fileActionCurrent(deleteSnapshot)) closeDel();
+  if (sessionSwitched) {
+    closePreview();
+    locatedName.value = "";
+    clearShareTicketCache();
+  }
   discardStaleUploads();
-  clearShareTicketCache();
   if (run && run !== previousRun) loadChat();
 }, { flush: "sync" });
 wsBus.on("ws:open", () => {
@@ -5073,7 +5114,7 @@ async function refreshStatus() {
       <PhoneMirror
         v-if="(isRealDesktop || PREVIEW_MIRROR) && view === 'mirror'"
         :preview-mirror="PREVIEW_MIRROR"
-        @toast="(message, type) => showToast(message, type)"
+        @toast="(message, type, ms) => showToast(message, type, ms ? { ms } : undefined)"
         @back="setView('transfer')"
       />
 
@@ -5297,7 +5338,7 @@ async function refreshStatus() {
             <div v-if="moreOpen" class="tx-menu-backdrop" @click="moreOpen = false"></div>
 
             <div class="tx-list" ref="chatBox" @scroll="onTimelineScroll" @click.self="activeMsgKey = ''">
-              <div v-if="!timelineItems.length" class="tx-date">{{ running ? fmtDay(Date.now() / 1000) : "服务已停止" }}</div>
+              <div v-if="!timelineItems.length" class="tx-date">{{ running ? fmtDay(dayTick) : "服务已停止" }}</div>
               <div v-if="!timelineItems.length" class="tx-empty">
                 <div class="tx-empty-ic" aria-hidden="true">
                   <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>

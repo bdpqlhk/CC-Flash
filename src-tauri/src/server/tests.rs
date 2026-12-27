@@ -235,6 +235,7 @@ fn pin_lan_tarpit_escalates_with_failures() {
 }
 
 use super::*;
+use crate::test_support::state_lock;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
@@ -278,9 +279,11 @@ fn http_raw(port: u16, req: &str) -> (u16, String, Vec<u8>) {
     (status, head, buf[pos + 4..].to_vec())
 }
 
-/// 服务是全局单例(running_slot): 两个 e2e 并行跑会互相关掉对方的服务,
-/// 用串行锁保证同一时刻只有一个测试在操作服务
-pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 服务是全局单例(running_slot), server 运行时 LIFECYCLE 标志(stop_generation/
+/// stopping)同时被 share/worker 域测试消费 —— 全部并入 crate 级测试状态锁
+/// test_support::STATE_LOCK(同一把锁): 任一时刻只有一个测试在操作这些全局。
+/// 本名保留为重导出别名, 既有调用点(SERIAL.lock())零改动。
+pub(crate) use crate::test_support::STATE_LOCK as SERIAL;
 
 /// 共享目录里的符号链接不能被递归进列表（否则可列出/遍历界外目录，甚至成环）。
 #[cfg(unix)]
@@ -1827,6 +1830,7 @@ fn publication_exclusive_fallback_preserves_collisions() {
 
 #[test]
 fn publication_http_preserves_existing_marker() {
+    let _state = state_lock();
     let fixture = PublicationFixture::new("http");
     let marker = fixture.0.join(".note.ccup");
     std::fs::write(&marker, b"personal notes").unwrap();
@@ -1849,6 +1853,7 @@ fn publication_http_preserves_existing_marker() {
 
 #[test]
 fn publication_legacy_recovery_preserves_ambiguous_and_occupied_names() {
+    let _state = state_lock();
     let fixture = PublicationFixture::new("recovery");
     let dir = &fixture.0;
     for (name, data) in [

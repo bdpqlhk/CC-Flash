@@ -279,14 +279,24 @@ mod tests {
     #[test]
     fn encodes_synthetic_rgba_to_h264() {
         let mut pipeline = H264Pipeline::new(EncodeOptions::default()).expect("H.264 encoder");
-        let packet = pipeline
-            .encode_rgba(gradient_rgba(128, 72), 128, 72, 0)
-            .expect("encode")
-            .expect("packet");
+        // VT 异步产出首帧受整机负载影响, 可能超生产路径 1s 等待窗(设计: 超时按
+        // 丢帧返回 None, 管线自恢复)。测试重试至多 5 帧; 每帧强制关键帧,
+        // 保证首个产出的包满足关键帧断言(2026-12-25 负载下 1/6 flake 实锤)。
+        let mut packet = None;
+        for frame in 0..5_u64 {
+            pipeline.force_keyframe().expect("force keyframe");
+            packet = pipeline
+                .encode_rgba(gradient_rgba(128, 72), 128, 72, frame * 33)
+                .expect("encode");
+            if packet.is_some() {
+                break;
+            }
+        }
+        let packet = packet.expect("packet within retries");
         assert!(!packet.data.is_empty());
         assert!(packet.keyframe);
         assert_eq!((packet.width, packet.height), (128, 72));
         assert!(packet.encode_us > 0);
-        assert_eq!(pipeline.stats().frames, 1);
+        assert!(pipeline.stats().frames >= 1);
     }
 }

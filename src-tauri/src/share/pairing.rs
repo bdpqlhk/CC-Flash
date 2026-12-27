@@ -1290,6 +1290,7 @@ fn unix_epoch_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::share::device_identity::signing_payload;
+    use crate::test_support::state_lock;
     use ed25519_dalek::{Signer, SigningKey};
 
     struct TestIdentity {
@@ -1347,6 +1348,7 @@ mod tests {
 
     #[test]
     fn clear_device_drops_pending_pairing_requests_for_that_device() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(91);
         let peer = TestIdentity::new(92);
@@ -1367,6 +1369,7 @@ mod tests {
 
     #[test]
     fn signed_claim_becomes_pending_without_trusting_immediately() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(1);
         let peer = TestIdentity::new(2);
@@ -1409,6 +1412,7 @@ mod tests {
 
     #[test]
     fn remote_offer_rotation_preserves_local_offers() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(21);
         let local = create_offer(&host).expect("local offer");
@@ -1429,6 +1433,7 @@ mod tests {
 
     #[test]
     fn tampered_claim_consumes_attempts_and_never_verifies() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(3);
         let peer = TestIdentity::new(4);
@@ -1444,6 +1449,7 @@ mod tests {
 
     #[test]
     fn self_pairing_is_rejected() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(5);
         let offer = create_offer(&host).expect("offer");
@@ -1482,6 +1488,7 @@ mod tests {
 
     #[test]
     fn pairing_status_requires_token_and_reports_denial() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(11);
         let peer = TestIdentity::new(12);
@@ -1510,6 +1517,7 @@ mod tests {
 
     #[test]
     fn pairing_invite_roundtrips_and_produces_verifiable_claim() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(8);
         let peer = super::super::device_identity::DeviceIdentity::from_test_seed(9);
@@ -1533,6 +1541,7 @@ mod tests {
 
     #[test]
     fn expired_or_credentialed_pairing_invites_are_rejected() {
+        let _state = state_lock();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(10);
         let offer = create_offer(&host).expect("offer");
         assert!(encode_invite(&host, &offer, "http://user:pass@host.local").is_err());
@@ -1575,6 +1584,7 @@ mod tests {
 
     #[test]
     fn approval_proof_is_signed_by_host_and_trust_is_persisted() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(6);
         let peer = TestIdentity::new(7);
@@ -1619,6 +1629,7 @@ mod tests {
 
     #[test]
     fn outgoing_pairing_verifies_host_approval_receipt() {
+        let _state = state_lock();
         clear_runtime();
         let host = super::super::device_identity::DeviceIdentity::from_test_seed(12);
         let peer = TestIdentity::new(13);

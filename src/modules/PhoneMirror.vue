@@ -10,6 +10,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useComponents } from "../app/useComponents.js";
+import { componentProgress } from "../app/useComponentProgress.js";
 import { translateEngineMessage } from "../app/engineMessages.js";
 
 const props = defineProps({
@@ -73,6 +74,9 @@ async function confirmComponentGate() {
     componentGateBusy.value = false;
   }
 }
+// 下载进度进对话框本体(确认框开着时全局 toast 被遮罩挡住, "下载中…"无百分比)
+const gateProgressPct = computed(() => componentProgress.value?.pct ?? 0);
+const gateProgressLabel = computed(() => componentProgress.value?.label ?? "");
 const startElapsed = ref(0);
 const inventory = ref({
   available: false,
@@ -233,6 +237,8 @@ function spawnRipple(clientX, clientY) {
 // 用户看到"光标+圆点"两个指针), 改用 tauri 原生 setCursorVisible——
 // 进操控画面隐藏 mac 光标, AssistiveTouch 圆点即唯一光标(2026-12-21 实锤修正)
 let stageCursorHidden = false;
+// 输入响应超时定时器集合: 组件卸载时统一清除, 防卸载后 reject 触发无主拒绝
+const pendingInputTimers = new Set();
 async function setStageCursorVisible(visible) {
   try {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -481,8 +487,8 @@ function saveQuality(value) {
   try { localStorage.setItem(QUALITY_KEY, value); } catch (e) {}
 }
 
-function toast(message, type = "info") {
-  emit("toast", message, type);
+function toast(message, type = "info", ms) {
+  emit("toast", message, type, ms);
 }
 
 function transportLabel(device) {
@@ -775,7 +781,8 @@ async function startMirror(deviceOverride = null) {
   if (disposed || !device || device.status !== "ready" || busy.value) return;
   // 功能触发组件门控: 缺组件先弹确认框(只列该功能缺的), 装完自动续做
   const feature = device.platform === "android" ? "mirror-android"
-    : device.platform === "harmony" ? "mirror-harmony" : "mirror-airplay";
+    : device.platform === "harmony" ? "mirror-harmony"
+    : device.platform === "ios" ? "mirror-ios" : "mirror-airplay";
   await ensureFeatureComponents(feature, () => doStartMirror(device));
 }
 
@@ -1158,10 +1165,22 @@ async function drainInputQueue(sessionId) {
         normalizeResult(
           // 5s 超时(遍A中2): 设备侧 socket 挂起时 inputInFlight 恒 true,
           // 电脑操控手机整体失效且零反馈——超时按失败计入重试/丢弃逻辑
-          Promise.race([
-            invoke("phone_mirror_input_cmd", { sessionId, event }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("输入响应超时")), 5000)),
-          ]),
+          (() => {
+            // 12-27 深检 L9(复核 E 转正): 超时定时器句柄入集合, 删除挂在 race 结果上
+            // (settle 即清); 组件卸载时 onUnmounted 遍历 clear 真正悬挂的定时器。
+            let inputTimer = 0;
+            const attempt = Promise.race([
+              invoke("phone_mirror_input_cmd", { sessionId, event }),
+              new Promise((_, reject) => {
+                inputTimer = setTimeout(() => reject(new Error("输入响应超时")), 5000);
+                pendingInputTimers.add(inputTimer);
+              }),
+            ]);
+            void attempt.finally(() => {
+              if (inputTimer) { pendingInputTimers.delete(inputTimer); inputTimer = 0; }
+            });
+            return attempt;
+          })(),
           "电脑操控手机失败",
         );
         inputBusyRetries.delete(event);   // 送达成功: 清掉重试计数(WeakMap 无泄漏面)
@@ -2110,7 +2129,7 @@ async function openHarmonyConnect() {
 async function submitHarmonyConnect() {
   if (busy.value) return;
   const address = harmonyAddress.value.trim();
-  if (!/^[^\s:]+:\d{2,5}$/.test(address)) {
+  if (!/^(\[[0-9a-fA-F:]+\]|[^\s:]+):\d{2,5}$/.test(address)) {
     error.value = "请输入鸿蒙设备的 IP:端口";
     return;
   }
@@ -2339,6 +2358,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  // 输入响应超时定时器随组件卸载统一清除(12-27 深检 L9)
+  for (const timer of pendingInputTimers) clearTimeout(timer);
+  pendingInputTimers.clear();
   disposed = true;
   stopStartTimer();
   stopTelemetryTimer();
@@ -2856,12 +2878,16 @@ onUnmounted(() => {
             <span class="pm-gate-size">{{ group.supported === false ? "—" : formatBytes(group.totalBytes) }}</span>
           </label>
           <p v-if="componentGate.missing.length > 1" class="pm-gate-hint">只下载勾选项；完成后自动继续刚才的操作。</p>
+          <div v-if="componentGateBusy" class="pm-gate-bar" role="progressbar" :aria-valuenow="gateProgressPct" aria-valuemin="0" aria-valuemax="100">
+            <i :style="{ width: gateProgressPct + '%' }"></i>
+            <span>{{ gateProgressLabel }} {{ gateProgressPct }}%</span>
+          </div>
         </div>
         <footer class="pm-gate-foot">
           <span v-if="componentGate.missing.length > 1" class="pm-gate-sum">已选 {{ componentGate.missing.filter(group => componentGate.checked[group.id]).length }}/{{ componentGate.missing.length }} 项 · {{ formatBytes(gateDownloadSize) }}</span>
           <button class="pm-gate-cancel" type="button" :disabled="componentGateBusy" @click="componentGate = null">取消</button>
           <button class="pm-method-primary" type="button" :disabled="componentGateBusy || !componentGate.missing.some(group => group.supported !== false && (componentGate.missing.length === 1 || componentGate.checked[group.id]))" @click="confirmComponentGate">
-            {{ componentGateBusy ? "下载中…" : "下载并继续" }}
+            {{ componentGateBusy ? `下载中 ${gateProgressPct}%` : "下载并继续" }}
           </button>
         </footer>
       </section>

@@ -180,8 +180,8 @@ jobs:
           - os: macos-latest
             targets: "aarch64-apple-darwin:aarch64 x86_64-apple-darwin:x64"
           - os: windows-latest
-            # mirror-* 仅 macOS 门控生效(airplay/harmony 模块 cfg(target_os = "macos"));
-            # Windows 带上是为了与全功能组合保持一致占位, 非 Windows 实际不会编译进包
+            # mirror-harmony/airplay 模块 cfg(target_os = "macos"): Windows 上不编译不嵌入
+            # (12-27 深检收回 windows 鸿蒙开通: 运行时恒拒绝且嵌入 ≈4.3MB 死重)
             args: --features phone-mirror,mirror-harmony,mirror-airplay --bundles nsis --config target/windows-version/config.json
             arch: x64-win
     runs-on: ${{ matrix.os }}
