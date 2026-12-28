@@ -138,11 +138,11 @@ fn engine_pack_sha256() -> &'static str {
 // 校验并落盘 → 提交本文件); pending/0 时下载侧防呆拒绝, 不允许错误安装。
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_size() -> u64 {
-    1852599 // engine 包(engine-pack 工作流自动回填 2026-12-28)
+    1852642 // engine 包(engine-pack 工作流自动回填 2026-12-27)
 }
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 fn engine_pack_sha256() -> &'static str {
-    "1b5463756c695e60c1e79ca46135935ec0181e390da6221841a7fd4d5088bc8e"
+    "b1463b959fcd7ae4e4120d8792c50f4b6bb54050fe47b29aa98ad1a8de2abdc3"
 }
 #[cfg(not(any(
     all(target_arch = "aarch64", target_os = "macos"),
