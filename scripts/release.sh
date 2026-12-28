@@ -95,6 +95,8 @@ echo "仓库: $REPO"
 
 version_files=(src-tauri/Cargo.toml src-tauri/Cargo.lock src/config.js
                package.json package-lock.json src-tauri/tauri.conf.json)
+# 脚本会机械改写的文档全集(版本串/下载链接/日期): 备份、回滚、提交面共用
+DOC_FILES="$(ls README.md README.en.md docs/*.md docs/site/*.html docs/guides/*.html docs/spec/*.html src/Intro.vue 2>/dev/null || true)"
 index=$(git rev-parse --git-path index)
 index="$(cd "$(dirname "$index")" && pwd)/$(basename "$index")"
 candidate="$index.lock"
@@ -102,14 +104,23 @@ candidate="$index.lock"
 (set -C; : > "$candidate") || { echo "✘ 无法锁定 index，请检查其他 Git 操作"; exit 1; }
 VERSION_CHANGED=0
 COMMITTED=0
+RESTORE_DIR=""
+RESTORE_PATHS=()
+# 失败回滚: 按运行前的 worktree 快照逐个恢复脚本改写过的文件。旧实现用
+# `git checkout-index -f` 从 index 还原, 会把未暂存/未提交的文档改动一起抹掉
+# (2026-12-27 实锤: 一次门禁失败清空当天下午整批未提交文档同步)。快照回滚不碰
+# index 里的用户暂存内容, 也保留尚未提交的文档改动。
 restore_on_fail() {
-  local rc=$?
+  local rc=$? f
   if [ "$COMMITTED" = 0 ]; then
-    if [ "$VERSION_CHANGED" = 1 ]; then
-      GIT_INDEX_FILE="$index" git checkout-index -f -- "${version_files[@]}" ${DOC_FILES:-} || rc=1
+    if [ "$VERSION_CHANGED" = 1 ] && [ -n "$RESTORE_DIR" ] && [ "${#RESTORE_PATHS[@]}" -gt 0 ]; then
+      for f in "${RESTORE_PATHS[@]}"; do
+        cp -p -- "$RESTORE_DIR/$f" "$f" || rc=1
+      done
     fi
     rm -f -- "$candidate"
   fi
+  if [ -n "$RESTORE_DIR" ]; then rm -rf -- "$RESTORE_DIR"; fi
   return "$rc"
 }
 trap restore_on_fail EXIT
@@ -122,11 +133,10 @@ for f in "${version_files[@]}"; do
     exit 1
   fi
 done
-# 三个文档文件由 1.5 节整文件改写、失败时 trap 按整文件回滚: 未暂存的既有改动会被
-# checkout-index -f 静默清掉(git 无法找回), 发版前必须先处理干净(终审 P1)
+# 三个文档文件由 1.5 节整文件改写并随发版提交: 发版前必须先处理干净(终审 P1)
 for f in docs/README.md docs/site/官网页面.html README.md; do
   if ! git diff-files --quiet -- "$f"; then
-    echo "✘ $f 有未暂存修改, 发版回滚会清掉它; 请先提交或 git stash" >&2
+    echo "✘ $f 有未暂存修改, 请先提交或 git stash 后再发版" >&2
     exit 1
   fi
 done
@@ -139,7 +149,18 @@ if [ "$TAG_VERSION" = "$CUR" ] && [ "${FORCE_REPUBLISH:-0}" != "1" ]; then
   exit 1
 fi
 echo "应用版本: $CUR → ${APP_VERSION}, tag: v$TAG_VERSION"
-# 一旦开始改版本文件, 后续任何失败(缺 cargo/hook 拒绝/网络中断)都由 trap 回滚
+# 改任何文件前先快照 worktree 原内容; 失败时 trap 按快照恢复(保留未提交改动)。
+# 备份失败时尚未动过任何文件, 直接中止。
+RESTORE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ccflash-release-restore.XXXXXX")" || { echo "✘ 无法创建回滚快照目录"; exit 1; }
+for f in "${version_files[@]}"; do
+  mkdir -p -- "$(dirname -- "$RESTORE_DIR/$f")" && cp -p -- "$f" "$RESTORE_DIR/$f" || { echo "✘ 无法备份 $f 到回滚快照"; exit 1; }
+  RESTORE_PATHS+=("$f")
+done
+for f in $DOC_FILES; do
+  mkdir -p -- "$(dirname -- "$RESTORE_DIR/$f")" && cp -p -- "$f" "$RESTORE_DIR/$f" || { echo "✘ 无法备份 $f 到回滚快照"; exit 1; }
+  RESTORE_PATHS+=("$f")
+done
+# 一旦开始改版本文件, 后续任何失败(缺 cargo/hook 拒绝/网络中断)都由 trap 按快照回滚
 VERSION_CHANGED=1
 # 只改 [package] 段: 未来出现 [workspace.package].version 或多行依赖版本时,
 # 行首全局替换会把依赖版本一起改成应用版本。
@@ -182,12 +203,15 @@ echo "config.js  → $(grep -m1 'APP_VERSION_FALLBACK' src/config.js)"
 PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | head -1)"
 # Cargo 版本 = tag 前三段(四段 tag 的第四段是构建号, 不进引擎包文件名)
 EXPECTED_CARGO_VER="$(echo "$TAG_VERSION" | awk -F. '{if (NF>=4) print $1"."$2"."$3; else print $0}')"
-DOC_FILES="$(ls README.md README.en.md docs/*.md docs/site/*.html docs/guides/*.html docs/spec/*.html src/Intro.vue 2>/dev/null || true)"
 # 暂存面说明: 文档替换在 worktree 进行, §2 的 git add -- $DOC_FILES 会把替换后
 # 内容一并入库 —— 预期流程是发版前完成文档同步(或接受脚本内机械版本替换)。
 if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
   OLD_TAG="$PREV_TAG"
   OLD_APP="${PREV_TAG#v}"
+  # 残留门禁按字面量版本号匹配: 转义点号, 否则 "1.3.3.3" 会命中 CSS 里的
+  # 1.33333rem 造成假红(2026-12-27 实测); perl 替换侧用 \Q...\E 本就是字面量
+  OLD_TAG_RE="${OLD_TAG//./\\.}"
+  OLD_APP_RE="${OLD_APP//./\\.}"
   for f in $DOC_FILES; do
     # (?![0-9.]) 负向断言: 1.3.3 → 1.3.3.1 这类"超集版本"重跑时不得把已替换的
     # v1.3.3.1 再咬成 v1.3.3.1.1; 同时保护 1.3.300 这类 bundleVersion 串(审查发版实测)
@@ -219,7 +243,7 @@ if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v$TAG_VERSION" ]; then
   LEFT=""
   for f in $DOC_FILES; do
     # 边界匹配: "1.3.3.1" 含子串 "1.3.3" 但不是残留 —— 前后都不能是数字/点
-    if grep -qE "(^|[^0-9.])${OLD_APP}([^0-9.]|$)" "$f" 2>/dev/null || grep -qE "(^|[^0-9.])${OLD_TAG}([^0-9.]|$)" "$f" 2>/dev/null; then
+    if grep -qE "(^|[^0-9.])${OLD_APP_RE}([^0-9.]|$)" "$f" 2>/dev/null || grep -qE "(^|[^0-9.])${OLD_TAG_RE}([^0-9.]|$)" "$f" 2>/dev/null; then
       LEFT="$LEFT $f"
     fi
   done
@@ -295,6 +319,7 @@ COMMITTED=1   # 已提交: 后续失败不再回滚版本文件(否则工作区�
 mv -f -- "$candidate" "$index" || { rm -f -- "$candidate"; echo "✘ 提交已创建，无法安装 index（临时锁已清理），请检查 git status"; exit 1; }
 export GIT_INDEX_FILE="$index"
 trap - EXIT
+if [ -n "$RESTORE_DIR" ]; then rm -rf -- "$RESTORE_DIR"; RESTORE_DIR=""; fi
 
 # ---------- 3) 打标签移至门禁后(2026-12-25 深检 P1): 见下方 §2.45 ----------
 
@@ -328,11 +353,12 @@ if [ "${RELEASE_NO_TAG:-0}" != "1" ] && [ -n "${PREV_TAG:-}" ]; then
   # 触发条件一: engine/protocol 源码漂移; 条件二: 应用版本变更(引擎包文件名
   # engine-<CARGO 版本>-<平台>.zst 嵌版本, 仅 bump 版本同样需要新引擎包, 否则
   # 公开 Release 首用下载 404 直到 engine-pack 补产 —— 2026-12-25 深检 P2-3)
-  PREV_CARGO_VER="$(git show "v$PREV_TAG:src-tauri/Cargo.toml" 2>/dev/null | grep -m1 '^version' | sed -E 's/version = "([^"]+)"/\1/')"
+  # PREV_TAG 取自 git tag, 本身已带 v 前缀(此前误写成 v$PREV_TAG → vv1.3.3.3 必失败)
+  PREV_CARGO_VER="$(git show "$PREV_TAG:src-tauri/Cargo.toml" 2>/dev/null | grep -m1 '^version' | sed -E 's/version = "([^"]+)"/\1/')"
   if [ -n "$PREV_CARGO_VER" ] && [ "$EXPECTED_CARGO_VER" != "$PREV_CARGO_VER" ]; then
     ENGINE_DRIFT="(应用版本 $PREV_CARGO_VER → $EXPECTED_CARGO_VER, 引擎包文件名随版本变更)"
   else
-    ENGINE_DRIFT=$(git diff --name-only "v$PREV_TAG..HEAD" -- engine/ protocol/ 2>/dev/null | head -5)
+    ENGINE_DRIFT=$(git diff --name-only "$PREV_TAG..HEAD" -- engine/ protocol/ 2>/dev/null | head -5)
   fi
   if [ -n "$ENGINE_DRIFT" ]; then
     echo "✘ 检测到引擎侧源码相对 $PREV_TAG 有变更, 单相发版会产出引擎包指纹错位的 tag:" >&2
@@ -441,7 +467,7 @@ echo "      ② 仓库为 Public 时, 版本更新检查与对外下载才生效
 # ---------- 7) 写入 Release 说明(从 CHANGELOG 提取当前版本条目) ----------
 echo
 echo "写入 Release 说明..."
-RELEASE_NOTES=$(python3 - "$ROOT/CHANGELOG.md" "$TAG_VERSION" "$ROOT/scripts/release-notes-template.md" <<'PYEOF'
+RELEASE_NOTES=$(python3 - "$ROOT/CHANGELOG.md" "$TAG_VERSION" "$ROOT/scripts/release-notes-template.md" "$PREV_TAG" <<'PYEOF'
 import sys, re, datetime
 changelog, ver = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2]
 template = open(sys.argv[3], encoding="utf-8").read()
