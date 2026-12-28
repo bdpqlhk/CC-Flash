@@ -19,7 +19,7 @@ CI 的 `prepare` job 会校验 tag 与上述版本；四段 tag 前三位必须�
 bash scripts/release.sh 1.3.2 "本次变更摘要"
 ```
 
-脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），触发 `.github/workflows/release.yml`；发版后后台监控 CI（只监控不发布——发布唯一入口是 workflow 的 publish 作业）。注意：`README.md`、`docs/README.md`、`docs/site/官网页面.html` 三个文件必须先处理完未暂存修改，否则脚本拒绝执行（回滚机制会按整文件还原）。
+脚本会同步版本与文档、校验、提交、推送 tag 并触发 CI（产物构建在 CI 完成），触发 `.github/workflows/release.yml`；发版后后台监控 CI（只监控不发布——发布唯一入口是 workflow 的 publish 作业）。注意：`README.md`、`docs/README.md`、`docs/site/官网页面.html` 三个文件必须先处理完未暂存修改，否则脚本拒绝执行（版本串/下载链接会被脚本机械改写并随发版提交）。脚本失败回滚按运行前快照恢复被改写文件，保留未提交的文档修改，也不动 index 里的暂存内容。
 
 ### 2.1 引擎包分相发版（engine/ 或 protocol/ 有源码变更时必须）
 

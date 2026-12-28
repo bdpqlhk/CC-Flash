@@ -10,7 +10,7 @@ npm run check                         # cargo check（workspace 两 crate）
 cargo clippy -p wlan-flash-transfer-tauri --lib --features dist-full -- -D warnings  # 主程序零警告门禁（CI 同口径）
 cargo clippy -p ccflash-engine --lib --bins -- -D warnings                           # 引擎 crate 零警告门禁
 npm test                              # Rust 单测，串行（见下方原因）
-cargo test -p ccflash-engine          # 引擎 crate 单测（29 项）
+cargo test -p ccflash-engine          # 引擎 crate 单测（35 项，1 忽略）
 # 能力包/引擎桥端到端（网络依赖，手动跑；详见测试内注释）：
 cargo test -p wlan-flash-transfer-tauri --lib -- --ignored engine_pack_downloads   # 引擎包下载→安装→执行全链路（内置默认 Gitee 仓库）
 cargo test -p wlan-flash-transfer-tauri --lib -- --ignored mirror_bridge_         # 手机投屏视频桥（需 CCFLASH_ENGINE_PATH）
