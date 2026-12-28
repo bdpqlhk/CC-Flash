@@ -1,0 +1,38 @@
+# 临时运维工作流(2026-12-28): 把 Gitee 组件仓库的 Windows 引擎包恢复为 2026-12-27
+# 旧 blob, 使其 sha256 与已发布 v1.3.3.4 内嵌指纹(b1463b…)一致。恢复完成后删除本文件。
+name: 临时-恢复 Gitee 引擎包(v1.3.3.4 指纹对齐)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_SLUG: yihangshixiong/ccflash-components
+    steps:
+      - name: 恢复 Windows 引擎包为 2026-12-27 旧包(sha b1463b…)
+        if: env.GITEE_TOKEN != ''
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git clone "https://yihangshixiong:${GITEE_TOKEN}@gitee.com/${GITEE_SLUG}.git" components
+          cd components
+          git checkout b202a45 -- desktop-engine/engine-1.3.3-windows-x86_64.zst
+          got=$(sha256sum desktop-engine/engine-1.3.3-windows-x86_64.zst | awk '{print $1}')
+          test "$got" = "b1463b959fcd7ae4e4120d8792c50f4b6bb54050fe47b29aa98ad1a8de2abdc3"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add desktop-engine/engine-1.3.3-windows-x86_64.zst
+          if git diff --cached --quiet; then
+            echo "Gitee 已是目标旧包, 无需恢复"
+            exit 0
+          fi
+          git commit -m "engine-pack: 恢复 windows 包(对齐 v1.3.3.4 内嵌指纹 b1463b)"
+          git push origin HEAD:master
+          echo "✔ 已恢复 Gitee Windows 引擎包"
