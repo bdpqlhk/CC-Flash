@@ -31,10 +31,10 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "infoPlist": "Info.plist",
-      "bundleVersion": "1.3.304"
+      "bundleVersion": "1.3.305"
     },
     "android": {
-      "versionCode": 10300304
+      "versionCode": 10300305
     },
     "windows": {
       "webviewInstallMode": {
