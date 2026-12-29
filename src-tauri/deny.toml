@@ -8,10 +8,6 @@ ignore = [
     # RUSTSEC-2026-0620: curve25519-dalek AVX-512 后端标量乘错误——1.1.0~5.0.0 全版本受影响,
     # 上游暂无修复版; AVX-512 后端需显式 target feature, 本项目所有构建均不启用该后端。
     "RUSTSEC-2026-0620",
-    # RUSTSEC-2026-0724: zbus 未知 header 字段导致 D-Bus 连接中断——zbus 6.x 已升 6.9.0,
-    # 5.x 依赖链(tauri-plugin-*/notify-rust, Linux)已升 5.19.1(上游 release 注明含本 CVE 修复);
-    # advisory-db 的 patched 范围尚未补 5.19.1(待 rustsec/advisory-db#3841 合并后删除本条)。
-    "RUSTSEC-2026-0724",
 ]
 
 [licenses]
