@@ -95,7 +95,7 @@
 - `src/ws-events-contract.test.js` 禁止该组件引用 `wsBus`；自动刷新全部走轮询 + DOM 事件。
 - 填码直连码绑定（2026-12-27 深检 P0）：resolve 响应强制携带 `codeProof`（CCFLASH-CODE-PROOF-V1：access_code+nonce 的设备签名），客户端以用户输入码验签——防恶意局域网应答方截码；仅 controlCode 查询强制，deviceId 公开寻址不涉；旧版对端无 proof，填码直连对其断开（文案引导走附近设备/配对邀请）。
 - 页面形态（2026-12-26 按用户指令回退）：远程设备页整体回退至 v1.3.3.2（tag 70694f9）单体版（`RemoteWorkspace.vue` 1933 行），12-25 深检批起的拆分/组合式抽取全部撤除（`src/modules/remote/`、`deviceUi.js`、`remotePreview.js`、`usePolling.js` 及其单测已删）；`useComponentProgress.js` 因被手机投屏页引用保留。
-- 共享引擎能力包缺失时的页内确认框（`engineGate` / `ensureEnginePack` / `confirmEngineGate`）保留在可信设备连接入口；组件内提供 `formatBytes`。下载中在框内就地呈现进度条与百分比（`component://progress` → `app/useComponentProgress.js` 单例桥）：确认框遮罩会挡住全局 toast，进度不能只靠 toast 呈现（2026-12-26）。
+- 共享引擎能力包安装位置（2026-12-28 用户报障修复）：共享 worker 只在被控端（宿主）拉起，引擎能力包必须装在宿主而非发起端；`RemoteWorkspace.vue` 不再在连接前于发起端检测/下载引擎包（12-27 的 `ensureEnginePack()` 已移除），改由宿主 `approve_pending_connect` 在批准连接前调用 `engine_pack::ensure_engine_installed()` 按需自愈（进度经 `component://progress` → `app/useComponentProgress.js` 汇点 toast 可见；失败回滚待批并返回 `engine-pack-unavailable`）。旧版宿主（≤v1.3.3.4）的 `worker-start-failed` +「共享能力包」报错由发起端 `connectFailureText` 翻成可操作指引；填码直连超时宿主 60s / 前端 IPC 75s 以覆盖首次下载。
 
 ## 命令清单
 
