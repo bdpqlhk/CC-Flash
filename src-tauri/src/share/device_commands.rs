@@ -1507,10 +1507,11 @@ pub async fn share_connect_code_cmd(
             return error_value(error.code, error.message);
         }
         let request_id = request.request_id().to_string();
+        // 宿主首次接待可能现场下载共享能力包(约 1.7MB), 超时放宽到 60s(前端 IPC 75s)
         let (success, value) = match post_json_value_with_timeout(
             &format!("{host_url}/api/share/v6/connect/request"),
             &payload,
-            std::time::Duration::from_secs(25),
+            std::time::Duration::from_secs(60),
         )
         .await
         {
@@ -2088,6 +2089,16 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
 
     let verified = pending.verified();
     let request_id = verified.request_id.clone();
+    // 被控端(宿主)引擎能力包自愈(2026-12-28 用户截图): 共享 worker 只在宿主拉起,
+    // 引擎包必须装在宿主而非发起端; 填码直连/可信连接批准前按需补齐, 失败回滚待批
+    // 并返回可读原因(尚未写信任库, 不触发下方信任补偿)。
+    if let Err(error) = crate::engine_pack::ensure_engine_installed() {
+        restore_pending(pending);
+        return error_value(
+            "engine-pack-unavailable",
+            format!("被控端共享能力包准备失败：{error}"),
+        );
+    }
     let mut restored_from_revocation = false;
     let (policy, had_active_trust) = {
         let _guard = trust_store_lock();

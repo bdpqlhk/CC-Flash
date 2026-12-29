@@ -8,7 +8,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { diagTick } from "../diag.js";
-import { ensureComponentProgressListener } from "../app/useComponentProgress.js";
 
 const props = defineProps({
   serviceRunning: { type: Boolean, default: false },
@@ -815,30 +814,16 @@ function cancelConnect() {
   busy.value = "";
 }
 
-// 引擎能力包前置门控(12-27 用户报障修复): 填码直连/可信连接此前绕过
-// "查看画面/共享桌面"入口的组件门控, 会话创建后才报"未安装共享能力包" ——
-// 现在提交前检测缺失并自动下载(进度经全局汇点可见), 装完自动续连。
-async function ensureEnginePack() {
-  if (!isTauri) return true;
-  ensureComponentProgressListener();
-  let requirements = null;
-  try {
-    requirements = await invoke("phone_mirror_feature_components_cmd", { feature: "share-desktop" });
-  } catch (_) { return true; }   // 检测失败不阻断连接(交给后端原有报错)
-  const missing = (requirements?.missing || []).filter((group) => group.supported !== false);
-  if (!missing.length) return true;
-  const totalMb = requirements.totalBytes ? (requirements.totalBytes / 1024 / 1024).toFixed(1) : "1";
-  toast(`正在下载共享能力包（约 ${totalMb} MB），完成后自动继续连接…`, "success", 8000);
-  try {
-    for (const group of missing) {
-      await invoke("phone_mirror_component_download_cmd", { id: group.id });
-    }
-  } catch (error) {
-    toast(`共享能力包下载失败：${error?.message || error}。请稍后重试连接`, "error", 6000);
-    return false;
+// 共享能力包装在被控端(宿主)而非发起端(2026-12-28 用户截图双 toast 根因):
+// 共享 worker 由宿主拉起, 发起端只开控制窗口看画面, 本地下载引擎包既无用又误导;
+// 宿主在批准连接前自行按需补齐。旧版宿主(≤v1.3.3.4)不会自愈时把其 worker 报错
+// 翻成发起端可理解的指引。
+function connectFailureText(result) {
+  const message = String(result?.error || "");
+  if (result?.code === "worker-start-failed" && message.includes("共享能力包")) {
+    return "对方设备未安装「共享能力包」：请在对方设备上准备组件（手机投屏页可下载）或升级对方设备到最新版后重试";
   }
-  toast("共享能力包就绪", "success");
-  return true;
+  return message || "连接码控制失败";
 }
 
 async function connectByCode() {
@@ -846,7 +831,6 @@ async function connectByCode() {
   pairingCodeInput.value = controlCode;
   if (controlCode.length !== 6 || busy.value) return;
   if (controllerWindowOpening) { toast(controllerWindowPending, "error", 4200); return; }
-  if (!(await ensureEnginePack())) return;
   const generation = ++connectGeneration;
   busy.value = "code-connect";
   canCancelConnect.value = true;
@@ -865,11 +849,11 @@ async function connectByCode() {
       "share_connect_code_cmd",
       // quality: 连接会话生效链路待协议 capability 批次(老版本 deny_unknown_fields 兼容门禁), 先随请求携带
       { controlCode, quality: shareQuality.value },
-      50000,
+      75000,
     );
     if (generation !== connectGeneration) return;
     if (!result?.ok) {
-      toast(result?.error || "连接码控制失败", "error", 4200);
+      toast(connectFailureText(result), "error", 4200);
       return;
     }
     if (!result.shareUrl) {
@@ -944,7 +928,6 @@ function cancelTrustedConnect() {
 }
 
 async function handleDeviceConnect(device) {
-  if (!(await ensureEnginePack())) return;   // 引擎包缺失时先下载再连
   if (!device?.deviceId || busy.value) return;
   if (controllerWindowOpening) { toast(controllerWindowPending, "error", 4200); return; }
   if (!device.controlTrusted) {

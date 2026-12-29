@@ -201,6 +201,30 @@ pub(crate) fn ensure_engine_resolved() -> Result<PathBuf, String> {
     engine_executable(data_dir).ok_or_else(|| "引擎包安装状态异常, 请重试".to_string())
 }
 
+/// 宿主接待连接时自愈引擎能力包(2026-12-28 用户截图): 共享 worker 只在被控端(宿主)
+/// 拉起, 引擎包必须装在宿主而非发起端。填码直连/可信连接在批准前调用: 已安装直接
+/// 返回, 缺失则按需下载安装(进度经 component://progress 汇点)。同步阻塞, 调用方必须
+/// 已在 blocking 线程内。
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) fn ensure_engine_installed() -> Result<PathBuf, String> {
+    let data_dir = resolved_data_dir()?;
+    ensure_engine_installed_at(data_dir)
+}
+
+#[cfg(all(
+    feature = "share-device-id",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn ensure_engine_installed_at(data_dir: &Path) -> Result<PathBuf, String> {
+    if !(engine_available(data_dir) && engine_executable(data_dir).is_some()) {
+        install_engine(data_dir)?;
+    }
+    engine_executable(data_dir).ok_or_else(|| "引擎包安装状态异常, 请重试".to_string())
+}
+
 /// 引擎能力包校验: 已安装则放行; 缺失/pending 直接报错并指引功能触发下载。
 pub(crate) fn require_engine(data_dir: &Path) -> Result<(), String> {
     if engine_available(data_dir) && engine_executable(data_dir).is_some() {
@@ -350,5 +374,27 @@ mod tests {
         assert_eq!(spec.platform, ENGINE_PLATFORM);
         assert!(spec.file.contains(env!("CARGO_PKG_VERSION")));
         assert!(spec.file.contains(ENGINE_TARGET));
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    fn ensure_engine_installed_reuses_existing_engine_without_download() {
+        let dir = std::env::temp_dir().join(format!(
+            "ccflash-engine-ready-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine_dir = engine_dir(&dir);
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        let binary = engine_dir.join(ENGINE_BINARY);
+        std::fs::write(&binary, b"fake-engine").unwrap();
+        std::fs::write(installed_marker_path(&dir), env!("CARGO_PKG_VERSION")).unwrap();
+
+        let resolved = ensure_engine_installed_at(&dir).expect("已安装引擎应直接复用");
+        assert_eq!(resolved, binary);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
