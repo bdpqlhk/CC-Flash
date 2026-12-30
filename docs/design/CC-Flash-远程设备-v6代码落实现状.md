@@ -65,6 +65,15 @@
 - `share_connect_status_cmd({ requestId })`：`pending`（含 `expiresInSec`）/ `approved`（`{ ok, available, requestId, state, shareUrl }`，不再带 device / fingerprint）/ `denied`。前端轮询约 24 × 750 ms，期间可"停止等待"（作废 generation，不再打开窗口）。
 - 宿主侧待批准列表 `share_connect_pending_cmd` → `{ available, pending: [{ requestId, device, fingerprint, level, createdAtMs, expiresInSec, deciding }] }`（TTL 5 分钟）；`share_connect_decide_cmd({ requestId, decision: approve | deny })`，approve 返回 `{ ok, available, requestId, state: "approved", sessionId, shareUrl, restoredFromRevocation }`，deny 返回 `state: "denied"`，信任被撤销时返回 `connect-trust-revoked`。
 
+## 无感重连（AirHand 式，2026-12-30）
+
+对齐 AirHand 的「一次配对长期有效、掉线按退避自动重连、只有宿主显式撤销才停」模型，分两层：
+
+- 会话内重连（`viewer.html`）：控制页 WS 非自愿断开时按 1/2/4/8s 退避自动 `hello` 恢复同一会话（恢复窗口 5 分钟，宿主侧 `viewer.connected` 在线位见 `PublicViewer.connected`）；宿主回 `session-ended`（恢复窗口超时 / 宿主重启 / 引擎异常 / 宿主结束）即切「已结束」态并显示原因，不再自动重连。
+- 会话级重连（`share/auto_reconnect.rs`）：连接码直连 / 可信设备连接成功后记住目标（`requestId` + 宿主设备/公钥/地址），`share_open_controller_cmd` 打开控制窗口即启动监测：每 2s `POST /api/share/v6/connect/session`（`ConnectSessionRequest`，签名域 `CCFLASH-CONNECT-SESSION-V1`，`action=status|end`，只认创建该会话的发起设备——会话 `connect_origin` 绑定 `request_id + requester_device_id`）。判定（纯函数 `decide`，单测覆盖）：会话仍在 → 不干预；非用户意图结束（`resume-expired` / `media-reconnect-timeout` / `worker-*` / `service-stopped`）或会话不存在且宿主空闲 → 用可信设备凭据重新发起 `control` 直连（`reconnect`：请求 → 自动批准 → 状态 → `verify_response`），成功后把控制窗口导航到新会话并提示「已自动重新连接「X」」；用户意图结束（`host-ended` / `viewer-ended` / `host-denied` / `controller-closed`）→ 静默停止；宿主被他人占用（`connect-session-missing` + `active=true`，或重连得 `session-active` 除外）→ 停止并提示；宿主不可达 → 4s 后按 2/4/8s 退避拨号（地址经发现刷新一次），连续 10 分钟放弃并提示；宿主拒绝信任（`connect-trust-*` / `connect-device-revoked` / `connect-public-key-mismatch`）→ 停止并提示；旧版宿主（端点 404）→ 静默停用。
+- 用户关闭控制窗口 → `WindowEvent::Destroyed` → `action=end` 结束宿主会话（`controller-closed`），不留 5 分钟占位；控制页「断开」→ WS `end` 帧 → `viewer-ended`（连接已断时用一次性短连接送达）。
+- 发起端在新一轮连接开始（`share_connect_code_cmd` / `share_trusted_device_connect_cmd`）或 `share_close_controller_cmd` 时停止旧监测，避免误重连到已换掉的目标。
+
 ## P1-3 配对与邀请（ccflash-pair-v1）
 
 - 邀请格式 `ccflash-pair-v1.<Base64URL JSON>`，由宿主 Ed25519 私钥签名（域 `CCFLASH-PAIR-INVITE-V1\0`），字段含 `pairingId / challenge / code / expiresAtMs / hostDeviceId / hostPublicKey / hostControlCode / hostName / hostPlatform / hostUrl`。TTL 5 分钟（`PAIRING_OFFER_TTL`），待批准 TTL 2 分钟（`PAIRING_PENDING_TTL`）。
@@ -110,7 +119,7 @@
 | `share_pairing_create_cmd` / `inspect` / `join` / `status` | 邀请生成、校验、加入、状态 |
 | `share_pairing_pending_cmd` / `approve` / `cancel` / `claim` | 宿主侧配对审批 |
 | `share_trusted_devices_cmd` / `share_trusted_device_revoke_cmd` | 信任列表与撤销清理 |
-| `share_open_controller_cmd` / `share_close_controller_cmd` | 控制窗口 |
+| `share_open_controller_cmd` / `share_close_controller_cmd` | 控制窗口（打开后启动会话级自动重连监测，关闭即结束宿主会话） |
 
 ## 安全不变量
 

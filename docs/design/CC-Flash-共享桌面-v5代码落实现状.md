@@ -23,6 +23,7 @@
 - 暂停、撤销和结束会先撤销控制 lease、递增 epoch；结束同时销毁 ticket、resume、安全码和 controller lease。
 - 当前 `safetyCode` 是控制面阶段生成的“会话核对码”，不是 DTLS 证书指纹。媒体接入后才允许把它升级为 DTLS 指纹短码，UI 已按这个口径展示。
 - 观看页在 sessionStorage 保留 sessionId；配合 HttpOnly session Cookie，页面刷新后可在服务端 5 分钟恢复窗口内重新连接。控制是否恢复由本次共享创建时的策略决定。
+- 无感重连（2026-12-30，AirHand 式）：观看页 WS 非自愿断开按 1/2/4/8s 退避自动重连同一会话；「断开」改为结束会话（WS `end` 帧 → `viewer-ended`），不再保留可恢复占位；可信直连的会话级重连由发起端 App 承担（`auto_reconnect.rs`：签名查询 `/api/share/v6/connect/session`，非用户意图结束或宿主重启后用可信凭据重新直连并导航控制窗口，关闭窗口即结束会话），详见远程设备 v6 落实现状「无感重连」。
 - 新增同一可执行文件 `CC-Flash --share-host` worker。父进程通过 stdin/stdout NDJSON 下发 StartCapture / StartWebRtc / BrowserAnswer / EnableInput / ReleaseAll / Stop，worker 每 2 秒上报心跳、能力和 WebRTC 生命周期，stderr 只承载日志。
 - 新增 worker 看门狗：250ms 巡检，2 秒心跳窗口，3 次丢失即判定故障，交回 Supervisor 结束会话并回收子进程；父进程异常退出时 stdin EOF 也会让 worker 自行退出。
 - worker 能力与进程存活分离。即使进程心跳正常，只要 `capture / encode / webrtc / input` 未全部上报可用，媒体与控制都不会被标成 ready。
