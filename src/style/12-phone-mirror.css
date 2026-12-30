@@ -101,7 +101,8 @@ body:has(.pm-page) .toast-container {
   display: flex;
   flex-direction: column;
   margin: 0;
-  padding: clamp(24px, 2.6vw, 42px) clamp(24px, 2.8vw, 40px) clamp(28px, 3vh, 44px);
+  /* 外框边距与服务中心(.main 14px 16px 16px)逐像素一致(2026-12-30 用户口径: 三页布局统一) */
+  padding: 14px 16px 16px;
 }
 .pm-page.pm-preview-mode {
   flex: 1 1 0;

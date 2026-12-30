@@ -1103,6 +1103,24 @@ onUnmounted(() => {
                   </div>
                 </div>
               </div>
+              <div class="ap-host-divider" aria-hidden="true"></div>
+              <div class="ap-host-phone" aria-label="手机投屏">
+                <div class="ap-device-glyph" aria-hidden="true">
+                  <svg class="icon"><use href="#ri-phone"/></svg>
+                </div>
+                <div class="ap-host-copy">
+                  <div class="ap-status-row">
+                    <span class="ap-dot" :class="mirrorSession ? 'mint' : 'muted'"></span>
+                    {{ mirrorSession
+                      ? `${mirrorSession.deviceName || "手机"} 正在投屏 · 控制端可远程操作`
+                      : "连接手机并开始投屏后，可在另一台电脑上远程操作此手机" }}
+                  </div>
+                  <div class="ap-actions">
+                    <button v-if="!mirrorSession" class="ap-btn" type="button" @click="emit('go-mirror')">去开启投屏</button>
+                  </div>
+                  <p class="ap-muted-note">控制端连接本机后即可远程操作手机。</p>
+                </div>
+              </div>
             </section>
 
             <aside class="ap-connect-section" aria-label="远程控制">
@@ -1202,35 +1220,6 @@ onUnmounted(() => {
               </div>
             </section>
 
-            <section class="ap-host-section ap-phone-section" aria-label="手机">
-              <div class="ap-section-head">
-                <div class="ap-section-title">
-                  <h2>手机</h2>
-                  <span>手机投屏 · 远程操作已连接的手机</span>
-                </div>
-              </div>
-
-              <div class="ap-phone-row">
-                <div class="ap-device-glyph" aria-hidden="true">
-                  <svg class="icon"><use href="#ri-phone"/></svg>
-                </div>
-
-                <div class="ap-host-copy">
-                  <div class="ap-status-row">
-                    <span class="ap-dot" :class="mirrorSession ? 'mint' : 'muted'"></span>
-                    {{ mirrorSession
-                      ? `${mirrorSession.deviceName || "手机"} 正在投屏 · 控制端可远程操作`
-                      : "连接手机并开始投屏后，可在另一台电脑上远程操作此手机" }}
-                  </div>
-                  <div class="ap-actions">
-                    <button v-if="!mirrorSession" class="ap-btn" type="button" @click="emit('go-mirror')">去开启投屏</button>
-                  </div>
-                  <p class="ap-muted-note">
-                    控制端连接本机后即可远程操作手机。
-                  </p>
-                </div>
-              </div>
-            </section>
           </div>
         </div>
 
@@ -1447,7 +1436,11 @@ onUnmounted(() => {
 .ap-secure .icon { width: 14px; height: 14px; }
 .app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 18px clamp(14px, 2vw, 22px) 24px; display: flex; flex-direction: column; }
 .app-content.ap-home-content { max-width: 1680px; }
-.rw-page { animation: rw-in .2s ease-out; }
+.rw-page { animation: rw-in .2s ease-out; 
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
 .rw-page.ap-home-page {
   flex: 1;
   min-height: 0;
@@ -1497,7 +1490,7 @@ onUnmounted(() => {
   flex: 1 1 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(140px, 1fr);
+  grid-template-rows: auto minmax(150px, 1fr);
   gap: 14px;
 }
 .ap-host-section {
@@ -1583,7 +1576,7 @@ onUnmounted(() => {
   font-weight: 800;
 }
 .ap-quality-desc { margin: 7px 0 0; color: var(--rw-muted); font-size: 11.5px; line-height: 1.5; }
-.ap-connect-list { margin-top: 14px; max-height: 236px; overflow-y: auto; }
+.ap-connect-list { margin-top: 14px; flex: 1; min-height: 0; overflow-y: auto; }
 .ap-connect-empty {
   min-height: 120px;
   display: flex;
@@ -1907,8 +1900,8 @@ onUnmounted(() => {
   .ap-host-main { gap: 18px; }
   .ap-device-glyph { justify-self: center; }
   .ap-code-caption { align-items: flex-start; flex-direction: column; gap: 3px; }
-  .ap-phone-row { flex-direction: column; align-items: center; gap: 16px; }
-  .ap-phone-row .ap-host-copy { width: 100%; max-width: none; }
+  .ap-host-phone { flex-direction: column; align-items: flex-start; gap: 16px; }
+  .ap-host-phone .ap-host-copy { width: 100%; max-width: none; }
   .ap-quality-seg button { min-height: 40px; }
   .ap-code-box { height: 48px; }
   .ap-code-connect { min-height: 44px; }
@@ -1938,8 +1931,10 @@ onUnmounted(() => {
   .rw-page, .rw-spinner, .ap-btn { animation: none; transition: none; }
 }
 
-.ap-phone-row { flex: 1; display: flex; align-items: center; gap: clamp(18px, 2.4vw, 26px); margin-top: 8px; }
-.ap-phone-section { grid-column: 1 / -1; min-height: 0; }
+.ap-host-divider { height: 1px; background: var(--rw-line); margin: 20px 0 18px; }
+.ap-host-phone { display: flex; align-items: center; gap: clamp(18px, 2.4vw, 26px); }
+.ap-host-phone .ap-device-glyph { flex: 0 0 auto; }
+.ap-host-phone .ap-host-copy { flex: 1; min-width: 0; max-width: 640px; }
 .ap-devices-card {
   grid-column: 1 / -1;
   min-height: 0;
