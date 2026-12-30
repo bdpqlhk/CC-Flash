@@ -1428,10 +1428,11 @@ onUnmounted(() => {
 .app-top p { margin: 2px 0 0; color: var(--rw-muted); font-size: 12.5px; line-height: 1.4; }
 .app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .ap-secure {
-  display: inline-flex; align-items: center; gap: 5px;
-  color: var(--rw-muted); font-size: 12px; font-weight: 650; white-space: nowrap;
+  min-height: 27px; padding: 4px 10px; border: 1px solid var(--rw-line); border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 6px; background: var(--bg2); color: var(--rw-muted);
+  font-size: 11px; font-weight: 650; line-height: 1.3; white-space: nowrap;
 }
-.ap-secure .icon { width: 14px; height: 14px; }
+.ap-secure .icon { width: 13px; height: 13px; }
 .app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 18px clamp(14px, 2vw, 22px) 24px; display: flex; flex-direction: column; }
 .app-content.ap-home-content { max-width: 1680px; }
 .rw-page { animation: rw-in .2s ease-out; 
