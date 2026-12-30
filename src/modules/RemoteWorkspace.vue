@@ -1413,8 +1413,8 @@ onUnmounted(() => {
 .remote-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px 16px;
-  padding: 6px 0 14px; margin-bottom: 10px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
+  padding-top: 14px; margin-bottom: 10px;
   background: transparent;
 }
 .app-top-copy { min-width: 0; }
@@ -1433,7 +1433,7 @@ onUnmounted(() => {
   color: var(--rw-muted); font-size: 12px; font-weight: 650; white-space: nowrap;
 }
 .ap-secure .icon { width: 14px; height: 14px; }
-.app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 18px clamp(14px, 2vw, 22px) 24px; display: flex; flex-direction: column; }
+.app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0; display: flex; flex-direction: column; }
 .app-content.ap-home-content { max-width: 1680px; }
 .rw-page { animation: rw-in .2s ease-out; 
   flex: 1 1 auto;
@@ -1498,7 +1498,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px 24px;
+  padding: 16px 18px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
@@ -1546,7 +1546,7 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 24px;
+  padding: 16px 18px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
@@ -1894,7 +1894,7 @@ onUnmounted(() => {
   .app-top { position: relative; min-height: 56px; padding: 9px 11px; }
   .app-top p { display: none; }
   .app-top-actions > .ap-pill { transform: scale(.9); transform-origin: right center; }
-  .app-content { padding: 11px 11px 24px; }
+  .app-content { padding: 0; }
   .ap-host-section, .ap-connect-section { padding: 18px; }
   .ap-host-main { grid-template-columns: 1fr; gap: 20px; }
   .ap-host-main { gap: 18px; }
@@ -1940,7 +1940,7 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 18px 24px;
+  padding: 16px 18px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
