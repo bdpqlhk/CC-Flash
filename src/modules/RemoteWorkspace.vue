@@ -1041,8 +1041,8 @@ onUnmounted(() => {
         <span class="ap-secure" title="连接安全：连接码直达，画面与输入走本地加密通道">
           <svg class="icon"><use href="#ri-shield"/></svg>连接码直达
         </span>
-        <span v-if="topPillText" class="ap-pill" :class="topPillTone">
-          <span class="ap-dot" :class="topPillTone"></span>{{ topPillText }}
+        <span v-if="topPillText" class="url-state" :class="topPillTone === 'mint' ? 'run' : topPillTone === 'danger' ? 'stop' : 'warn'" :title="topPillText">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b>{{ topPillText }}</b>
         </span>
       </div>
     </header>
@@ -1428,11 +1428,10 @@ onUnmounted(() => {
 .app-top p { margin: 2px 0 0; color: var(--rw-muted); font-size: 12.5px; line-height: 1.4; }
 .app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .ap-secure {
-  min-height: 27px; padding: 4px 10px; border: 1px solid var(--rw-line); border-radius: 999px;
-  display: inline-flex; align-items: center; gap: 6px; background: var(--bg2); color: var(--rw-muted);
-  font-size: 11px; font-weight: 650; line-height: 1.3; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--rw-muted); font-size: 12px; font-weight: 650; white-space: nowrap;
 }
-.ap-secure .icon { width: 13px; height: 13px; }
+.ap-secure .icon { width: 14px; height: 14px; }
 .app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 18px clamp(14px, 2vw, 22px) 24px; display: flex; flex-direction: column; }
 .app-content.ap-home-content { max-width: 1680px; }
 .rw-page { animation: rw-in .2s ease-out; 
