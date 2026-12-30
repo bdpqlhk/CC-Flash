@@ -671,7 +671,14 @@ async fn handle_viewer_socket(
     let auth = match supervisor().authenticate(&hello.session_id, &resume_token) {
         Ok(auth) => auth,
         Err(error) => {
-            send_error(&mut socket, &error.code, &error.message, true).await;
+            send_error_with_reason(
+                &mut socket,
+                &error.code,
+                &error.message,
+                error.reason.as_deref(),
+                true,
+            )
+            .await;
             return;
         }
     };
@@ -951,7 +958,14 @@ async fn handle_viewer_message(
             match supervisor().request_control(session_id, viewer_id, message.revision) {
                 Ok(snapshot) => send_state(socket, &snapshot).await.is_ok(),
                 Err(error) => {
-                    send_error(socket, &error.code, &error.message, false).await;
+                    send_error_with_reason(
+                        socket,
+                        &error.code,
+                        &error.message,
+                        error.reason.as_deref(),
+                        false,
+                    )
+                    .await;
                     true
                 }
             }
@@ -959,7 +973,14 @@ async fn handle_viewer_message(
         "release-control" => match supervisor().release_control(session_id, viewer_id) {
             Ok(snapshot) => send_state(socket, &snapshot).await.is_ok(),
             Err(error) => {
-                send_error(socket, &error.code, &error.message, false).await;
+                send_error_with_reason(
+                    socket,
+                    &error.code,
+                    &error.message,
+                    error.reason.as_deref(),
+                    false,
+                )
+                .await;
                 true
             }
         },
@@ -1035,7 +1056,14 @@ async fn handle_viewer_message(
         "start-input" => match supervisor().start_input(session_id, viewer_id, message.epoch) {
             Ok(snapshot) => send_state(socket, &snapshot).await.is_ok(),
             Err(error) => {
-                send_error(socket, &error.code, &error.message, false).await;
+                send_error_with_reason(
+                    socket,
+                    &error.code,
+                    &error.message,
+                    error.reason.as_deref(),
+                    false,
+                )
+                .await;
                 true
             }
         },
@@ -1146,11 +1174,24 @@ async fn send_state(socket: &mut WebSocket, snapshot: &PublicSnapshot) -> Result
 }
 
 async fn send_error(socket: &mut WebSocket, code: &str, message: &str, close: bool) {
+    send_error_with_reason(socket, code, message, None, close).await;
+}
+
+/// 带机器可读原因的错误帧(session-ended 携带宿主 ended_reason 等), 观看端据此
+/// 给出可操作文案; 无原因时与 send_error 等价(reason 为 null)。
+async fn send_error_with_reason(
+    socket: &mut WebSocket,
+    code: &str,
+    message: &str,
+    reason: Option<&str>,
+    close: bool,
+) {
     let payload = serde_json::json!({
         "v": SHARE_PROTOCOL_VERSION,
         "type": "error",
         "code": code,
         "message": message,
+        "reason": reason,
         "close": close
     });
     let _ = socket.send(Message::Text(payload.to_string())).await;

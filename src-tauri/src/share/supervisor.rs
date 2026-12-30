@@ -23,6 +23,10 @@ const ENCODER_BUDGET_US: u64 = 28_000;
 pub(crate) struct ShareError {
     pub(crate) code: String,
     pub(crate) message: String,
+    /// 可选机器可读原因(如 session-ended 携带宿主 ended_reason), 观看端据此给出
+    /// 可操作文案(宿主结束 / 恢复窗口超时 / 媒体恢复超时 / 引擎异常 / 服务重启)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
 }
 
 impl ShareError {
@@ -30,7 +34,13 @@ impl ShareError {
         Self {
             code: code.to_string(),
             message: message.into(),
+            reason: None,
         }
+    }
+
+    fn with_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason.filter(|reason| !reason.is_empty());
+        self
     }
 }
 
@@ -340,6 +350,7 @@ impl ShareSupervisor {
             connected_at_ms: unix_ms(),
             resume_expires_at: now + RESUME_TTL,
             connection_seq: 0,
+            connected: false,
         });
         if session.auto_approve_view {
             session.view_approved = true;
@@ -378,7 +389,8 @@ impl ShareSupervisor {
             return Err(ShareError::new("session-ended", "共享会话已结束"));
         };
         if session.id != session_id || session.state == ShareState::Ended {
-            return Err(ShareError::new("session-ended", "共享会话已结束"));
+            return Err(ShareError::new("session-ended", "共享会话已结束")
+                .with_reason(session.ended_reason.clone()));
         }
         let Some(viewer) = session.viewer.as_mut() else {
             return Err(ShareError::new("viewer-missing", "请先使用共享链接加入"));
@@ -388,6 +400,7 @@ impl ShareSupervisor {
             return Err(ShareError::new("resume-invalid", "恢复凭证无效"));
         }
         viewer.resume_expires_at = now + RESUME_TTL;
+        viewer.connected = true;
         // 连接代际自增(遍2 中低-4): 旧 socket 的断开回报带旧代际, 不会误撤新租约
         viewer.connection_seq = viewer.connection_seq.saturating_add(1);
         // 控制中重连轮换输入代际(2026-12-22 深检存疑项实锤): 浏览器刷新/断线重连后
@@ -400,6 +413,12 @@ impl ShareSupervisor {
                 lease.epoch = session.epoch;
             }
             session.revision = session.revision.saturating_add(1);
+        }
+        if session.state == ShareState::Reconnecting {
+            // 观看端带着新 WS 回到恢复态: 媒体重连窗口从重连时刻重新计时。离线期间
+            // 该窗口不推进(见 tick_locked), 旧 deadline 多半已过期, 不重置会在下一次
+            // tick 立即以 media-reconnect-timeout 结束会话。
+            session.reconnect_deadline = Some(now + MEDIA_RECONNECT_TTL);
         }
         let viewer_id = viewer.id.clone();
         let connection_seq = viewer.connection_seq;
@@ -619,7 +638,8 @@ impl ShareSupervisor {
         Self::tick_locked(&mut inner, now);
         let session = Self::session_mut(&mut inner, session_id)?;
         if session.state == ShareState::Ended {
-            return Err(ShareError::new("session-ended", "共享会话已结束"));
+            return Err(ShareError::new("session-ended", "共享会话已结束")
+                .with_reason(session.ended_reason.clone()));
         }
         let owns_lease = session.lease.as_ref().is_some_and(|lease| {
             lease.controller_id == viewer_id
@@ -830,6 +850,14 @@ impl ShareSupervisor {
         if !same_viewer {
             return false;
         }
+        // 观看端 WS 已离开(2026-12-30 用户实锤): 遥测自然停止, 不能再作为存活判据;
+        // 媒体重连与遥测超时均以观看端在线为前提(见 tick_locked), 离线期间只由
+        // 恢复窗口(resume_expires_at)收尾。此前 ViewOnly 无租约时 last_telemetry_at
+        // 残留, 引擎尚未察觉 peer 关闭的窗口内就会被 20s 遥测超时结束会话。
+        if let Some(viewer) = session.viewer.as_mut() {
+            viewer.connected = false;
+        }
+        session.last_telemetry_at = None;
         let mut changed = false;
         if session.state == ShareState::ControlRequested {
             session.control_request_id = None;
@@ -1380,6 +1408,15 @@ impl ShareSupervisor {
         inner.session.as_ref().map(|session| session.snapshot(now))
     }
 
+    /// 测试时钟: 以给定时刻推进超时判定(恢复窗口/媒体重连/遥测超时), 生产路径
+    /// 的 status()/current_snapshot() 恒用 Instant::now()。
+    #[cfg(test)]
+    pub(crate) fn tick_at(&self, now: Instant) -> Option<PublicSnapshot> {
+        let mut inner = self.lock();
+        Self::tick_locked(&mut inner, now);
+        inner.session.as_ref().map(|session| session.snapshot(now))
+    }
+
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<PublicSnapshot> {
         self.lock().events.subscribe()
     }
@@ -1593,6 +1630,7 @@ impl ShareSupervisor {
                 ))
             } else if session.worker_capabilities.webrtc
                 && media_state_allowed(session.state)
+                && viewer_online(session)
                 && session
                     .last_telemetry_at
                     .is_some_and(|at| now.saturating_duration_since(at) > Duration::from_secs(20))
@@ -1624,10 +1662,15 @@ impl ShareSupervisor {
                     session.snapshot(now),
                 ))
             } else if session.state == ShareState::Reconnecting
+                && viewer_online(session)
                 && session
                     .reconnect_deadline
                     .is_some_and(|deadline| deadline <= now)
             {
+                // 仅观看端在线时计时: 观看端点"断开"必然拆掉引擎 peer 进入
+                // Reconnecting, 若照常 60s 收尾, 承诺的 5 分钟恢复窗口内重连只会
+                // 得到"共享会话已结束"(2026-12-30 用户截图)。离线期间交给
+                // resume-expired; 重连(authenticate)时窗口重新计时。
                 session.end("media-reconnect-timeout");
                 session.revision = session.revision.saturating_add(1);
                 Some((
@@ -1792,6 +1835,15 @@ fn media_state_allowed(state: ShareState) -> bool {
             | ShareState::InputActive
             | ShareState::Reconnecting
     )
+}
+
+/// 观看端 WS 当前在线(已 authenticate 且尚未 viewer_disconnected)。媒体重连与
+/// 遥测超时只在在线时计时: 离线期间没有重连/遥测活动可言, 由恢复窗口统一收尾。
+fn viewer_online(session: &Session) -> bool {
+    session
+        .viewer
+        .as_ref()
+        .is_some_and(|viewer| viewer.connected)
 }
 
 fn dtls_safety_code(sdp: &str) -> Option<String> {

@@ -1,4 +1,6 @@
-use super::model::{MediaQuality, PermissionMode, ShareSource, ShareState, WorkerCapabilityState};
+use super::model::{
+    MediaQuality, PermissionMode, ShareSource, ShareState, WorkerCapabilityState, RESUME_TTL,
+};
 use super::supervisor::{ApproveDecision, ControlAction, ShareAppearance, ShareSupervisor};
 use crate::test_support::state_lock;
 use super::worker_protocol::{
@@ -7,6 +9,7 @@ use super::worker_protocol::{
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
 /// 测试进程不跑 lib::run(), trust_hook 保持"未注入"默认拒绝 —— 控制链路测试
@@ -681,7 +684,243 @@ fn end_destroys_ticket_and_resume_material() {
         .expect("end");
     assert_eq!(ended.state, ShareState::Ended);
     assert!(ended.safety_code.is_none());
-    assert!(supervisor.authenticate(&session_id, &resume).is_err());
+    let error = supervisor
+        .authenticate(&session_id, &resume)
+        .expect_err("resume must fail after end");
+    assert_eq!(error.code, "session-ended");
+    assert_eq!(error.reason.as_deref(), Some("host-ended"));
+    let released = supervisor
+        .release_control(&session_id, "any-viewer")
+        .expect_err("release must fail after end");
+    assert_eq!(released.reason.as_deref(), Some("host-ended"));
+}
+
+/// 可信直连会话进入"媒体已连接"状态(2026-12-30 用户截图场景的前置)。
+fn trusted_media_session() -> (ShareSupervisor, String, String, String, u64) {
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_trusted_with_target(
+            crate::server::ShareAdmission::for_test(),
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("连接码控制".into()),
+            None,
+            MediaQuality::saver(),
+        )
+        .expect("create trusted");
+    let claimed = supervisor
+        .claim(&created.ticket, "可信控制端", "macos", "100.64.1.20")
+        .expect("claim trusted");
+    let session_id = claimed.snapshot.session_id;
+    let resume = claimed.resume_token;
+    let auth = supervisor.authenticate(&session_id, &resume).expect("auth");
+    mark_input_ready(&supervisor, &session_id);
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    (
+        supervisor,
+        session_id,
+        resume,
+        auth.viewer_id,
+        auth.connection_seq,
+    )
+}
+
+/// 2026-12-30 用户实锤: 观看端点"断开"(关 WS + 关 peer) → 宿主 viewer_disconnected
+/// + 引擎 webrtc-disconnected → Reconnecting。旧实现 60s media-reconnect-timeout 直接
+/// 结束会话, 观看端在承诺的 5 分钟恢复窗口内重连只得到"共享会话已结束"。
+#[test]
+fn viewer_offline_reconnecting_waits_for_resume_window_instead_of_media_deadline() {
+    let _state = state_lock();
+    let (supervisor, session_id, resume, viewer_id, seq) = trusted_media_session();
+    assert!(supervisor.viewer_disconnected(&session_id, &viewer_id, seq));
+    assert!(supervisor.worker_webrtc_disconnected(&session_id, "peer-connection-state"));
+    let reconnecting = supervisor.status().expect("session");
+    assert_eq!(reconnecting.state, ShareState::Reconnecting);
+
+    // 旧媒体重连 deadline(60s)已过, 但观看端离线: 不得结束会话
+    let waited = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(90))
+        .expect("session must survive media deadline while viewer offline");
+    assert_eq!(waited.state, ShareState::Reconnecting);
+    assert_eq!(waited.ended_reason, None);
+
+    // 恢复窗口内重连: 认证通过, 且媒体重连窗口从重连时刻重新计时
+    let again = supervisor
+        .authenticate(&session_id, &resume)
+        .expect("resume within window");
+    assert!(again.connection_seq > seq);
+    let soon = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(30))
+        .expect("session");
+    assert_eq!(soon.state, ShareState::Reconnecting);
+    // 在线后窗口照常计时
+    let online_deadline = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(61))
+        .expect("session");
+    assert_eq!(online_deadline.state, ShareState::Ended);
+    assert_eq!(
+        online_deadline.ended_reason.as_deref(),
+        Some("media-reconnect-timeout")
+    );
+}
+
+#[test]
+fn viewer_offline_reconnect_then_media_recovers_restores_control() {
+    let _state = state_lock();
+    let (supervisor, session_id, resume, viewer_id, seq) = trusted_media_session();
+    assert!(supervisor.viewer_disconnected(&session_id, &viewer_id, seq));
+    assert!(supervisor.worker_webrtc_disconnected(&session_id, "peer-connection-state"));
+    let waited = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(120))
+        .expect("session");
+    assert_eq!(waited.state, ShareState::Reconnecting);
+    let again = supervisor.authenticate(&session_id, &resume).expect("resume");
+    assert_eq!(again.snapshot.state, ShareState::Reconnecting);
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    let restored = supervisor.status().expect("session");
+    assert_eq!(restored.state, ShareState::ControlGranted);
+    assert!(restored.capabilities.media);
+    assert!(restored.epoch > waited.epoch);
+}
+
+#[test]
+fn offline_viewer_expires_by_resume_window_with_readable_reason() {
+    let _state = state_lock();
+    let (supervisor, session_id, resume, viewer_id, seq) = trusted_media_session();
+    assert!(supervisor.viewer_disconnected(&session_id, &viewer_id, seq));
+    assert!(supervisor.worker_webrtc_disconnected(&session_id, "peer-connection-state"));
+    let expired = supervisor
+        .tick_at(Instant::now() + RESUME_TTL + Duration::from_secs(1))
+        .expect("session");
+    assert_eq!(expired.state, ShareState::Ended);
+    assert_eq!(expired.ended_reason.as_deref(), Some("resume-expired"));
+    let error = supervisor
+        .authenticate(&session_id, &resume)
+        .expect_err("resume window elapsed");
+    assert_eq!(error.code, "session-ended");
+    assert_eq!(error.reason.as_deref(), Some("resume-expired"));
+}
+
+/// 在线观看端的媒体恢复窗口语义不变: 60s 内媒体未恢复即结束。
+#[test]
+fn viewer_online_media_reconnect_deadline_still_ends_session() {
+    let _state = state_lock();
+    let (supervisor, session_id, _resume, _viewer_id, _seq) = trusted_media_session();
+    assert!(supervisor.worker_webrtc_disconnected(&session_id, "write-sample-timeout"));
+    let alive = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(59))
+        .expect("session");
+    assert_eq!(alive.state, ShareState::Reconnecting);
+    let ended = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(61))
+        .expect("session");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(
+        ended.ended_reason.as_deref(),
+        Some("media-reconnect-timeout")
+    );
+}
+
+/// 观看端 WS 离开后 last_telemetry_at 不得残留: 旧实现在无租约(仅观看)时不清,
+/// 引擎尚未察觉 peer 关闭的窗口内 20s 遥测超时就把会话结束。
+#[test]
+fn viewer_offline_telemetry_stall_does_not_end_session() {
+    let _state = state_lock();
+    let (supervisor, session_id, resume, viewer_id, seq) = trusted_media_session();
+    let released = supervisor
+        .release_control(&session_id, &viewer_id)
+        .expect("viewer releases control");
+    assert_eq!(released.state, ShareState::ViewOnly);
+    // 仅观看态下媒体(重)连上会刷新 last_telemetry_at, 随后观看端直接断开 WS
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    assert!(!supervisor.viewer_disconnected(&session_id, &viewer_id, seq));
+    let stalled = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(25))
+        .expect("session must survive telemetry stall while viewer offline");
+    assert_eq!(stalled.state, ShareState::ViewOnly);
+    assert_eq!(stalled.ended_reason, None);
+    // 恢复窗口内重连照常通过
+    let again = supervisor.authenticate(&session_id, &resume).expect("resume");
+    assert_eq!(again.snapshot.state, ShareState::ViewOnly);
+    // 在线后媒体重连、遥测再次静默: 20s 遥测超时语义照常收尾
+    assert!(supervisor.worker_webrtc_connected(&session_id));
+    let ended = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(25))
+        .expect("session");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(
+        ended.ended_reason.as_deref(),
+        Some("viewer-telemetry-timeout")
+    );
+}
+
+#[test]
+fn viewer_online_telemetry_timeout_still_ends_session() {
+    let _state = state_lock();
+    let (supervisor, session_id, _resume, viewer_id, _seq) = trusted_media_session();
+    let _ = supervisor.viewer_telemetry(&session_id, &viewer_id, 90, 2, 18, 42, 2_400_000);
+    let alive = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(19))
+        .expect("session");
+    assert_ne!(alive.state, ShareState::Ended);
+    let ended = supervisor
+        .tick_at(Instant::now() + Duration::from_secs(21))
+        .expect("session");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(
+        ended.ended_reason.as_deref(),
+        Some("viewer-telemetry-timeout")
+    );
+}
+
+/// 无画面时能力原因透出 worker 原话(如屏幕录制权限), 仅缺 WebRTC 协商时保留通用文案。
+#[test]
+fn snapshot_surfaces_worker_reason_when_capture_unavailable() {
+    let _state = state_lock();
+    inject_trust_hook();
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create(ShareSource::Screen, PermissionMode::ViewOnly, Some("主屏幕".into()))
+        .expect("create");
+    let session_id = created.snapshot.session_id;
+    assert!(supervisor.worker_heartbeat(&session_id, 1, "prepared"));
+    assert!(supervisor.worker_capabilities(
+        &session_id,
+        WorkerCapabilityState {
+            capture: false,
+            encode: false,
+            webrtc: false,
+            input: false,
+            platform: "macos".into(),
+            reason: "未授予屏幕录制权限".into(),
+            screen_permission: "denied".into(),
+            input_permission: "granted".into(),
+        },
+    ));
+    let denied = supervisor.status().expect("session").capabilities;
+    assert!(!denied.media);
+    assert_eq!(denied.reason, "未授予屏幕录制权限");
+
+    assert!(supervisor.worker_capabilities(
+        &session_id,
+        WorkerCapabilityState {
+            capture: true,
+            encode: true,
+            webrtc: false,
+            input: true,
+            platform: "macos".into(),
+            reason: "屏幕采集与 H.264 可用；等待宿主批准后建立 WebRTC".into(),
+            screen_permission: "granted".into(),
+            input_permission: "granted".into(),
+        },
+    ));
+    let negotiating = supervisor.status().expect("session").capabilities;
+    assert!(!negotiating.media);
+    assert_eq!(
+        negotiating.reason,
+        "worker 已连接，采集、编码或 WebRTC 能力尚未启用"
+    );
+    let _ = supervisor.control(&session_id, ControlAction::End);
 }
 
 #[test]

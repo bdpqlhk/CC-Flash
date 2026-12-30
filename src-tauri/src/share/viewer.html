@@ -428,6 +428,7 @@
       let controlChannel = null;
       let inputSeq = 0;
       let startInputEpoch = 0;
+      let inputRetryTimer = 0;
       let pointerPending = null;
       let pointerRaf = 0;
       let autoControlRequestKey = "";
@@ -524,9 +525,7 @@
             return {
               label: "已安全结束", tone: "danger", banner: "控制已结束 · 当前票据不可再次使用",
               mediaLabel: "已结束", stageTitle: "共享已结束",
-              stageCopy: next.endedReason === "host-ended"
-                ? "宿主已结束本次共享，票据和恢复凭证均已销毁。"
-                : "本次控制已关闭，请返回 CC Flash 重新连接。",
+              stageCopy: endedReasonText(next.endedReason, ""),
               controlLabel: "共享已结束"
             };
           default:
@@ -587,6 +586,61 @@
         updateResumeClock();
       }
 
+      // 会话结束原因 → 可操作文案(宿主 ended_reason 经 state/error 帧透出; 旧宿主无 reason
+      // 时走默认文案)。2026-12-30 用户实锤: 重连只看到"共享会话已结束", 不知道是宿主
+      // 结束、恢复窗口超时还是引擎异常。
+      function endedReasonText(reason, code) {
+        if (code === "resume-invalid") return "恢复凭证已失效，请返回 CC Flash 重新输入连接码。";
+        if (code === "viewer-expired") return "观看会话已过期，请返回 CC Flash 重新输入连接码。";
+        switch (reason) {
+          case "host-ended":
+            return "宿主已结束本次共享，票据和恢复凭证均已销毁。请返回 CC Flash 重新输入连接码。";
+          case "resume-expired":
+            return "超过 5 分钟恢复窗口，宿主已自动结束本次共享。请返回 CC Flash 重新输入连接码。";
+          case "media-reconnect-timeout":
+            return "加密媒体未能在 60 秒内恢复，宿主已结束本次共享。请返回 CC Flash 重新输入连接码。";
+          case "viewer-telemetry-timeout":
+            return "控制窗口长时间没有响应，宿主已结束本次共享。请返回 CC Flash 重新输入连接码。";
+          case "worker-heartbeat-lost":
+          case "worker-fault":
+          case "worker-exited":
+            return "宿主共享引擎异常退出，本次共享已结束。请返回 CC Flash 重新输入连接码。";
+          case "service-stopped":
+            return "宿主共享服务已重启，本次共享已结束。请返回 CC Flash 重新输入连接码。";
+          case "host-denied":
+            return "宿主拒绝了本次连接，请返回 CC Flash 重新输入连接码。";
+          default:
+            return "本次控制已关闭，请返回 CC Flash 重新连接。";
+        }
+      }
+
+      // 服务端判定会话已不可恢复(session-ended / resume-invalid / viewer-expired):
+      // 把界面切到"已结束"态而不是停留在旧的控制工具条(释放控制仍可点、重连只会
+      // 再次得到同一错误), 并给出原因。
+      function markSessionEnded(reason, code) {
+        closeSocket();
+        closePeer();
+        if (snapshot) {
+          snapshot = {
+            ...snapshot,
+            state: "ended",
+            endedReason: reason || snapshot.endedReason || "host-ended",
+            pausedReason: null,
+            capabilities: {
+              ...(snapshot.capabilities || {}),
+              view: false, requestControl: false, input: false, media: false
+            }
+          };
+          render(snapshot);
+          setNotice("sessionNotice", endedReasonText(reason, code), true);
+          return;
+        }
+        $("reconnectButton").disabled = true;
+        $("joinButton").disabled = true;
+        $("joinButton").textContent = "会话已结束，请返回 CC Flash 重新连接";
+        setNotice("landingNotice", endedReasonText(reason, code), true);
+      }
+
       function wsUrl() {
         return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/share";
       }
@@ -602,6 +656,8 @@
         $("phoneMirrorToggle").disabled = false;
         clearInterval(pingTimer);
         pingTimer = 0;
+        clearTimeout(inputRetryTimer);
+        inputRetryTimer = 0;
         if (socket) {
           socket.onclose = null;
           socket.onmessage = null;
@@ -835,6 +891,19 @@
         setNotice("sessionNotice", "控制已获批准，正在启用输入通道…", false);
       }
 
+      // start-input 因 worker-unavailable 失败后的定时重试: 服务端在 worker 首帧/能力
+      // 上报后会推新 revision, 但若这些事件都早于本端首次渲染, 就再没有触发点 ——
+      // 这里兜底 1.5s 轮询, 仍由 30s 租约与状态机收敛(非 control-granted 即停)。
+      function scheduleInputActivationRetry() {
+        clearTimeout(inputRetryTimer);
+        inputRetryTimer = setTimeout(() => {
+          inputRetryTimer = 0;
+          if (snapshot?.state !== "control-granted") return;
+          startInputEpoch = 0;
+          requestInputActivation();
+        }, 1500);
+      }
+
       function render(next) {
         const phoneAllowed = next.state === "input-active" && !!next.capabilities?.input;
         $("phoneMirrorPanel").hidden = !phoneAllowed;
@@ -891,7 +960,8 @@
         } else if (canReleaseControl) {
           autoControlRequestKey = "";
         }
-        $("reconnectButton").disabled = next.state !== "ended" && socket?.readyState === WebSocket.OPEN;
+        // 已结束态恢复凭证已销毁, 重连只会再次得到 session-ended: 不再提供重连按钮
+        $("reconnectButton").disabled = next.state === "ended" || socket?.readyState === WebSocket.OPEN;
         stage.classList.toggle("input-active", next.state === "input-active" && !!next.capabilities?.input);
         if (next.state === "input-active" && next.capabilities?.input && document.activeElement !== stage) {
           stage.focus({ preventScroll: true });
@@ -922,7 +992,13 @@
               setStage("已连接，等待首帧", "加密媒体已经建立，正在等待桌面首帧。");
               setNotice("sessionNotice", "媒体通道已建立，正在等待首帧。", false);
             } else {
-              setStage(presentation.stageTitle, presentation.stageCopy);
+              // 无画面时带出宿主能力原因(如"未授予屏幕录制权限"), 不再只给一句
+              // "正在建立画面"让用户对着紫屏猜(2026-12-30 用户截图)
+              const reason = next.capabilities?.reason;
+              setStage(presentation.stageTitle,
+                reason && reason !== presentation.stageCopy
+                  ? `${presentation.stageCopy}宿主状态：${reason}。`
+                  : presentation.stageCopy);
               setNotice("sessionNotice", "", false);
             }
           }
@@ -977,12 +1053,22 @@
               stopPhoneMirror(false);
               $("phoneMirrorToggle").disabled = false;
             }
-            const text = message.message || "会话请求失败";
-            setNotice(snapshot ? "sessionNotice" : "landingNotice", text, true);
             if (["resume-invalid", "session-ended", "viewer-expired"].includes(message.code)) {
               forgetSession();
               stopResumeClock();
+              markSessionEnded(message.reason, message.code);
+              return;
             }
+            if (message.code === "worker-unavailable" && snapshot?.state === "control-granted") {
+              // 宿主 worker 尚未上报首帧/输入能力: 不是错误, 当前 epoch 保持可重试,
+              // 1.5s 后自动重发 start-input。旧实现同 epoch 一次失败即永久放弃, 卡在
+              // "已授权，正在连接"直到 30s 租约过期重新授权。
+              scheduleInputActivationRetry();
+              setNotice("sessionNotice", "正在等待宿主画面能力就绪，输入会自动启用。", false);
+              return;
+            }
+            const text = message.message || "会话请求失败";
+            setNotice(snapshot ? "sessionNotice" : "landingNotice", text, true);
             if (message.close) closeSocket();
           }
         };
@@ -1085,7 +1171,7 @@
         closedByUser = true;
         closeSocket();
         closePeer();
-        setNotice("sessionNotice", "控制连接已断开；重新连接后会自动恢复控制。", false);
+        setNotice("sessionNotice", "控制连接已断开；5 分钟内点击重新连接会自动恢复控制。", false);
         $("reconnectButton").disabled = false;
       });
 

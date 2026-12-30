@@ -449,6 +449,11 @@ pub(crate) struct ViewerSession {
     /// viewer_disconnected 携带旧代际, 与当前值不匹配时不得撤销新连接的控制租约
     /// (网络抖动重连后控制被收回)。
     pub(crate) connection_seq: u64,
+    /// 观看端 WS 当前是否在线(authenticate 置位, viewer_disconnected/end 清零)。
+    /// 离线期间媒体重连与遥测超时不再收尾会话(2026-12-30 用户实锤: 观看端点"断开"
+    /// 后引擎 peer 关闭 → Reconnecting, 60s media-reconnect-timeout 把会话结束,
+    /// 观看端承诺的 5 分钟恢复窗口形同虚设), 统一只由 resume_expires_at 恢复窗口计时。
+    pub(crate) connected: bool,
 }
 
 #[derive(Debug)]
@@ -649,7 +654,17 @@ impl Session {
         } else if !worker_connected {
             "媒体与输入 worker 未连接".to_string()
         } else if !media_ready {
-            "worker 已连接，采集、编码或 WebRTC 能力尚未启用".to_string()
+            // 采集/编码不可用时透出 worker 原始原因(如"未授予屏幕录制权限"), 观看端
+            // 直接可见(2026-12-30 用户截图: 控制窗口紫屏无画面却没有任何原因提示);
+            // 仅缺 WebRTC 协商时保留通用文案, worker 原话"等待宿主批准"会误导可信直连
+            let reported = self.worker_capabilities.reason.trim();
+            if !(self.worker_capabilities.capture && self.worker_capabilities.encode)
+                && !reported.is_empty()
+            {
+                reported.to_string()
+            } else {
+                "worker 已连接，采集、编码或 WebRTC 能力尚未启用".to_string()
+            }
         } else if !self.worker_capabilities.input {
             "观看能力可用，输入注入能力尚未启用".to_string()
         } else {
@@ -768,6 +783,9 @@ impl Session {
         self.last_telemetry_at = None;
         self.ended_reason = Some(reason.to_string());
         self.epoch = self.epoch.saturating_add(1);
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.connected = false;
+        }
     }
 }
 
