@@ -265,6 +265,7 @@ fn trusted_connection_auto_approves_view_and_control_on_claim() {
             None,
             MediaQuality::saver(),
             test_origin(),
+            Some("test-device-001".into()),
         )
         .expect("create trusted");
     let claimed = supervisor
@@ -289,6 +290,7 @@ fn trusted_resume_keeps_control_lease_epoch_consistent() {
             None,
             MediaQuality::hd(),
             test_origin(),
+            None,
         )
         .expect("create trusted");
     let claimed = supervisor
@@ -747,6 +749,7 @@ fn connect_session_lookup_and_end_are_bound_to_creator() {
             None,
             MediaQuality::saver(),
             origin.clone(),
+            None,
         )
         .expect("create trusted");
     let session_id = created.snapshot.session_id;
@@ -804,6 +807,7 @@ fn trusted_media_session() -> (ShareSupervisor, String, String, String, u64) {
             None,
             MediaQuality::saver(),
             test_origin(),
+            None,
         )
         .expect("create trusted");
     let claimed = supervisor

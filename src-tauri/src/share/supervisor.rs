@@ -2,6 +2,7 @@ use super::audit::AuditRing;
 use super::model::{
     unix_ms, ControlLease, MediaQuality, PermissionMode, PublicSnapshot, Session, SessionPolicy,
     ShareSource, ShareState, TrustedConnectOrigin, ViewerSession, CONTROL_LEASE_TTL, RESUME_TTL,
+    RESUME_TTL_TRUSTED,
     SHARE_PROTOCOL_VERSION, TICKET_TTL, WORKER_HEARTBEAT_TIMEOUT,
 };
 use super::token::{
@@ -133,6 +134,7 @@ impl ShareSupervisor {
             permission,
             source_label,
             None,
+            None,
             SessionPolicy::default(),
         )
     }
@@ -175,6 +177,7 @@ impl ShareSupervisor {
             permission,
             source_label,
             source_target,
+            None,
             SessionPolicy {
                 auto_approve_view: false,
                 auto_grant_control,
@@ -197,6 +200,7 @@ impl ShareSupervisor {
         source_target: Option<String>,
         quality: MediaQuality,
         connect_origin: TrustedConnectOrigin,
+        trusted_device_id: Option<String>,
     ) -> Result<CreatedShare, ShareError> {
         let auto_grant_control = permission == PermissionMode::ControlRequestable;
         let appearance = ShareAppearance {
@@ -209,6 +213,7 @@ impl ShareSupervisor {
             permission,
             source_label,
             source_target,
+            trusted_device_id,
             SessionPolicy {
                 auto_approve_view: true,
                 auto_grant_control,
@@ -220,6 +225,8 @@ impl ShareSupervisor {
         )
     }
 
+    // trusted_device_id 使参数达 8 个: 会话八要素各有明确语义, 拆结构体收益低于直观性。
+    #[allow(clippy::too_many_arguments)]
     fn create_session(
         &self,
         admission: crate::server::ShareAdmission,
@@ -227,6 +234,7 @@ impl ShareSupervisor {
         permission: PermissionMode,
         source_label: Option<String>,
         source_target: Option<String>,
+        trusted_device_id: Option<String>,
         policy: SessionPolicy,
     ) -> Result<CreatedShare, ShareError> {
         let now = Instant::now();
@@ -264,6 +272,7 @@ impl ShareSupervisor {
             permission,
             ticket_digest,
             policy,
+            trusted_device_id.clone(),
         );
         let session_id = session.id.clone();
         let source_label = session.source_label.clone();
@@ -343,6 +352,8 @@ impl ShareSupervisor {
 
         let resume_token = random_token(32);
         let resume_digest = digest_text(&[&session.id, ":resume:", &resume_token]);
+        let trusted_device_id = session.trusted_device_id.clone();
+        let resume_ttl = if trusted_device_id.is_some() { RESUME_TTL_TRUSTED } else { RESUME_TTL };
         session.ticket_digest = None;
         session.ticket_expires_at = None;
         session.viewer = Some(ViewerSession {
@@ -351,8 +362,9 @@ impl ShareSupervisor {
             platform: clean_platform(platform),
             peer: clean_peer(peer),
             resume_digest,
+            trusted_device_id,
             connected_at_ms: unix_ms(),
-            resume_expires_at: now + RESUME_TTL,
+            resume_expires_at: now + resume_ttl,
             connection_seq: 0,
             connected: false,
         });
@@ -403,7 +415,11 @@ impl ShareSupervisor {
         if !constant_time_eq(&viewer.resume_digest, &expected) {
             return Err(ShareError::new("resume-invalid", "恢复凭证无效"));
         }
-        viewer.resume_expires_at = now + RESUME_TTL;
+        viewer.resume_expires_at = now + if viewer.trusted_device_id.is_some() {
+            RESUME_TTL_TRUSTED
+        } else {
+            RESUME_TTL
+        };
         viewer.connected = true;
         // 连接代际自增(遍2 中低-4): 旧 socket 的断开回报带旧代际, 不会误撤新租约
         viewer.connection_seq = viewer.connection_seq.saturating_add(1);
@@ -923,7 +939,11 @@ impl ShareSupervisor {
         if viewer.id != viewer_id {
             return false;
         }
-        viewer.resume_expires_at = now + RESUME_TTL;
+        viewer.resume_expires_at = now + if viewer.trusted_device_id.is_some() {
+            RESUME_TTL_TRUSTED
+        } else {
+            RESUME_TTL
+        };
         true
     }
 

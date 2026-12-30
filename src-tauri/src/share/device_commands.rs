@@ -2209,11 +2209,14 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         } else {
             super::model::MediaQuality::saver()
         },
+        // AirHand 式长恢复窗的绑定设备: 撤销即失效, 否则恢复窗内断线可无感接回
         // 记录来源请求: 发起端自动重连监测凭此查询/结束自己创建的会话
         super::model::TrustedConnectOrigin {
             request_id: request_id.clone(),
             requester_device_id: verified.requester_device_id.clone(),
         },
+        // AirHand 式长恢复窗的绑定设备: 撤销即失效, 否则恢复窗内断线可无感接回
+        Some(verified.requester_device_id.clone()),
     ) {
         Ok(created) => created,
         Err(error) => {

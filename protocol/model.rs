@@ -4,6 +4,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(crate) const SHARE_PROTOCOL_VERSION: u8 = 5;
 pub(crate) const TICKET_TTL: Duration = Duration::from_secs(10 * 60);
 pub(crate) const RESUME_TTL: Duration = Duration::from_secs(5 * 60);
+/// 可信设备(码授权/审批通过)的长恢复窗(AirHand 式, 12-27 用户拍板): 撤销/宿主
+/// 结束会话即失效, 否则 30 天内断线可无感接回。非可信 viewer 仍用 RESUME_TTL(5 分钟)。
+pub(crate) const RESUME_TTL_TRUSTED: Duration = Duration::from_secs(30 * 24 * 3600);
 pub(crate) const CONTROL_LEASE_TTL: Duration = Duration::from_secs(30);
 pub(crate) const WORKER_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(6);
 pub(crate) const SHARE_TARGET_WIDTH: u32 = 1280;
@@ -447,6 +450,8 @@ pub(crate) struct ViewerSession {
     pub(crate) peer: String,
     pub(crate) resume_digest: [u8; 32],
     pub(crate) connected_at_ms: u64,
+    /// 可信设备 ID(自 Session.trusted_device_id 复制): 恢复窗分级与撤销断流的判据。
+    pub(crate) trusted_device_id: Option<String>,
     pub(crate) resume_expires_at: Instant,
     /// WS 连接代际(遍2 中低-4): 每次 authenticate/resume 成功自增。旧 socket 迟到的
     /// viewer_disconnected 携带旧代际, 与当前值不匹配时不得撤销新连接的控制租约
@@ -506,6 +511,9 @@ pub(crate) struct Session {
     pub(crate) view_request_id: Option<String>,
     pub(crate) control_request_id: Option<String>,
     pub(crate) control_requested_at: Option<Instant>,
+    /// 可信设备的设备 ID(码授权/审批通过的会话由 approve 写入): 恢复窗按此分级,
+    /// None = 非可信来源(5 分钟窗)。
+    pub(crate) trusted_device_id: Option<String>,
     pub(crate) viewer: Option<ViewerSession>,
     pub(crate) view_approved: bool,
     pub(crate) lease: Option<ControlLease>,
@@ -545,6 +553,9 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    // AirHand 式恢复窗改造(12-27): trusted_device_id 使参数达 8 个 —— 会话七要素
+    // 语义清晰, 拆参数结构体的收益低于直观性, 显式豁免。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: String,
         source: ShareSource,
@@ -553,11 +564,13 @@ impl Session {
         permission: PermissionMode,
         ticket_digest: [u8; 32],
         policy: SessionPolicy,
+        trusted_device_id: Option<String>,
     ) -> Self {
         let now = Instant::now();
         Self {
             id,
             created_at_ms: unix_ms(),
+            trusted_device_id,
             state: ShareState::WaitingApproval,
             source,
             source_label,
