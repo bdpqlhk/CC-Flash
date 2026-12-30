@@ -1041,8 +1041,8 @@ onUnmounted(() => {
         <span class="ap-secure" title="连接安全：连接码直达，画面与输入走本地加密通道">
           <svg class="icon"><use href="#ri-shield"/></svg>连接码直达
         </span>
-        <span v-if="topPillText" class="url-state" :class="topPillTone === 'mint' ? 'run' : topPillTone === 'danger' ? 'stop' : 'warn'" :title="topPillText">
-          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><b>{{ topPillText }}</b>
+        <span v-if="topPillText" class="ap-pill" :class="topPillTone">
+          <span class="ap-dot" :class="topPillTone"></span>{{ topPillText }}
         </span>
       </div>
     </header>
