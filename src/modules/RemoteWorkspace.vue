@@ -1413,8 +1413,8 @@ onUnmounted(() => {
 .remote-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
-  padding: 0 0 10px; margin-bottom: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px 16px;
+  padding: 6px 0 14px; margin-bottom: 10px;
   background: transparent;
 }
 .app-top-copy { min-width: 0; }
@@ -1427,7 +1427,7 @@ onUnmounted(() => {
 .ap-back .icon { width: 16px; height: 16px; }
 .app-top h1 { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.2; letter-spacing: -.2px; }
 .app-top p { margin: 2px 0 0; color: var(--rw-muted); font-size: 12.5px; line-height: 1.4; }
-.app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
 .ap-secure {
   display: inline-flex; align-items: center; gap: 5px;
   color: var(--rw-muted); font-size: 12px; font-weight: 650; white-space: nowrap;
