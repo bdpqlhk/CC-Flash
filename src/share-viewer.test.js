@@ -45,3 +45,14 @@ test("share viewer reconnects by itself after a drop and ends the session when t
   // 会话级重连由发起端 App 接手: 控制页收到 session-ended 即切「已结束」态
   assert.match(viewer, /markSessionEnded\(message\.reason, message\.code\)/);
 });
+
+test("share viewer joins automatically instead of showing a start button first", () => {
+  // AirHand 式直连(2026-12-30): 带票据或可恢复会话时首帧即隐藏落地页, 自动 join/connect
+  assert.match(viewer, /document\.documentElement\.classList\.add\("auto-join"\)/);
+  assert.match(viewer, /\.auto-join \.landing \{ display: none; \}/);
+  assert.match(viewer, /if \(ticket\) \{\s*\$\("ticketHint"\)\.textContent = "正在自动连接…";\s*join\(\);/);
+  assert.match(viewer, /\} else if \(sessionId\) \{[\s\S]*?showSessionPlaceholder\(\);\s*connect\(\);/);
+  // 失败才切回落地页给原因和出口
+  assert.match(viewer, /function showLanding\(\)/);
+  assert.match(viewer, /showLanding\(\);\s*\$\("ticketHint"\)\.textContent = "本次控制票据未能建立连接/);
+});

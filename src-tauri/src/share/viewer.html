@@ -5,6 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>CC Flash 共享桌面</title>
+  <script>
+    // 自动直连(2026-12-30, AirHand 式): 带票据或可恢复会话时直接进入控制台, 不经落地页。
+    // 首帧渲染前就隐藏落地页, 避免闪一下"开始控制"再消失; 失败时由主脚本切回落地页给指引。
+    (() => {
+      try {
+        const raw = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+        const ticket = new URLSearchParams(raw).get("t") || "";
+        const hasTicket = /^[A-Za-z0-9_-]{20,256}$/.test(ticket);
+        const hasSession = !!sessionStorage.getItem("ccflash-share-session");
+        if (hasTicket || hasSession) document.documentElement.classList.add("auto-join");
+      } catch (_) {}
+    })();
+  </script>
   <style>
     :root,
     [data-theme="signal"] {
@@ -151,6 +164,9 @@
     .fact b { margin-top: 3px; font-size: 12px; }
     .session { display: none; }
     .session.active { display: block; }
+    /* 自动直连: 票据/可恢复会话已在手, 落地页退场, 控制台占位直接可见 */
+    .auto-join .landing { display: none; }
+    .auto-join .session { display: block; }
     .viewer-stage { overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); box-shadow: 0 18px 46px rgba(23,33,52,.08); }
     .viewer-top { min-height: 56px; display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--paper); color: var(--muted); font-size: 12px; }
     .viewer-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; font-size: 11px; }
@@ -567,6 +583,32 @@
         try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
       }
 
+      // 落地页只保留为"失败/无票据"的指引页: 票据被拒、会话不可恢复时切回来给原因和出口
+      function showLanding() {
+        document.documentElement.classList.remove("auto-join");
+        $("session").classList.remove("active");
+        $("landing").style.display = "";
+      }
+
+      // 自动直连的过渡态: 控制台先以"正在连接"占位出现, 票据校验/WS 建立后由 render 接管
+      function showSessionPlaceholder() {
+        $("landing").style.display = "none";
+        $("session").classList.add("active");
+        $("hostName").textContent = "远程设备";
+        $("statePill").querySelector("span").textContent = "正在连接";
+        $("statePill").querySelector("i").style.background = toneColor("amber");
+        $("viewState").textContent = "正在连接";
+        $("inputState").textContent = "未启用";
+        $("mediaState").textContent = "正在连接";
+        $("linkState").textContent = "等待媒体";
+        $("qualityText").textContent = "正在读取画质";
+        $("viewerBannerText").textContent = "正在建立连接码直接控制";
+        $("controlButton").disabled = true;
+        $("controlButton").textContent = "正在连接";
+        setStage("正在连接远程桌面", "正在校验票据并建立加密画面，通常只需一两秒。");
+        setNotice("sessionNotice", "", false);
+      }
+
       function updateResumeClock() {
         const remaining = resumeDeadline
           ? Math.max(0, Math.ceil((resumeDeadline - Date.now()) / 1000))
@@ -644,6 +686,8 @@
           return;
         }
         $("reconnectButton").disabled = true;
+        showLanding();
+        $("ticketHint").textContent = "本次控制会话已结束，请返回 CC Flash 重新输入连接码。";
         $("joinButton").disabled = true;
         $("joinButton").textContent = "会话已结束，请返回 CC Flash 重新连接";
         setNotice("landingNotice", endedReasonText(reason, code), true);
@@ -1164,14 +1208,19 @@
           if (sessionId) {
             $("joinButton").disabled = true;
             $("joinButton").textContent = "正在恢复…";
+            showSessionPlaceholder();
             connect();
             return;
           }
+          showLanding();
           setNotice("landingNotice", "没有可恢复的控制会话，请返回 CC Flash 重新输入连接码。", true);
           return;
         }
         $("joinButton").disabled = true;
         $("joinButton").textContent = "正在加入…";
+        // 控制窗口由 CC Flash 在签名直连成功后打开, 票据已随链接带入: 不再要求点"开始控制",
+        // 直接消费票据进入控制台(AirHand 式); 票据被拒才切回落地页给原因
+        showSessionPlaceholder();
         try {
           const response = await fetch("/api/share/v5/claim", {
             method: "POST",
@@ -1186,8 +1235,15 @@
           rememberSession(data.session.sessionId);
           history.replaceState(null, "", location.pathname);
           render(data.session);
+          // 票据校验期间用户已点"断开": 刚领到的会话立即结束, 不再建立控制连接
+          if (closedByUser) {
+            endSessionAndLeave();
+            return;
+          }
           connect();
         } catch (error) {
+          showLanding();
+          $("ticketHint").textContent = "本次控制票据未能建立连接，可重试一次；仍失败请返回 CC Flash 重新输入连接码。";
           setNotice("landingNotice", error.message || "连接失败，请返回 CC Flash 重试。", true);
           $("joinButton").disabled = false;
           $("joinButton").textContent = "重新尝试加入";
@@ -1336,16 +1392,19 @@
         if (document.hidden && isInputActive()) sendInput({ type: "release-all" });
       });
 
-      if (!ticket) {
-        if (sessionId) {
-          $("ticketHint").textContent = "检测到当前控制会话。服务端会在最后一次活动后的 5 分钟内允许重新连接。";
-          $("joinButton").textContent = "恢复控制会话";
-        } else {
-          $("ticketHint").textContent = "当前窗口没有控制票据，请返回 CC Flash 重新输入连接码。";
-          $("joinButton").disabled = true;
-        }
+      // 自动直连(AirHand 式, 2026-12-30 用户指令"去掉这一步, 直接显示被控桌面"):
+      // 带票据 → 立即消费票据进入控制台; 无票据但有可恢复会话(页面刷新/窗口重开) → 立即恢复;
+      // 两者都没有才停留落地页给指引。失败时 join/connect 会把落地页切回来显示原因。
+      if (ticket) {
+        $("ticketHint").textContent = "正在自动连接…";
+        join();
+      } else if (sessionId) {
+        $("ticketHint").textContent = "正在恢复当前控制会话…";
+        showSessionPlaceholder();
+        connect();
       } else {
-        $("ticketHint").textContent = "点击开始控制后才会消费本次票据。";
+        $("ticketHint").textContent = "当前窗口没有控制票据，请返回 CC Flash 重新输入连接码。";
+        $("joinButton").disabled = true;
       }
       // ── 手机投屏（phone-mirror）面板 ─────────────────────────────
       // 通道：WS 文字帧（phone-mirror-start/answer/input/stop）
