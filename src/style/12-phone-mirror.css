@@ -124,7 +124,7 @@ body:has(.pm-page) .toast-container {
   align-items: flex-start;
   justify-content: space-between;
   gap: 20px;
-  margin-bottom: 30px;
+  margin-bottom: 10px;
 }
 
 .pm-page-heading {
@@ -135,19 +135,19 @@ body:has(.pm-page) .toast-container {
 }
 
 .pm-page-head h1 {
-  margin: 0 0 6px;
+  margin: 0;
   color: var(--pm-ink);
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.22;
-  letter-spacing: -.5px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.2px;
 }
 
 .pm-page-head p {
-  margin: 0;
+  margin: 2px 0 0;
   color: var(--pm-secondary);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 

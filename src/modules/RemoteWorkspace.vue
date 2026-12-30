@@ -181,8 +181,8 @@ const topTitle = computed(() => ({
   diagnostics: "诊断与设置",
 })[screen.value] || "远程设备");
 const topSubtitle = computed(() => {
-  // 服务状态只保留右上角徽标一处; 副标题仅在没有状态徽标可表达时补操作指引
-  if (screen.value === "home") return serviceOnline.value ? "" : "请先打开服务中心";
+  // 页头形态与消息发送页对齐(12-27 用户口径: 三页页头完全一致); 服务状态由右上角徽标承担
+  if (screen.value === "home") return serviceOnline.value ? "连接码直连 · 附近设备发现 · 可信设备管理" : "请先打开服务中心";
   return "连接状态、隐私与系统权限";
 });
 const topPillTone = computed(() => {
@@ -1413,10 +1413,9 @@ onUnmounted(() => {
 .remote-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
-  position: sticky; top: 0; z-index: 20;
-  min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 18px;
-  padding: 10px clamp(14px, 2vw, 24px); border-bottom: 1px solid var(--rw-line); background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(14px);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
+  padding: 0 0 10px; margin-bottom: 10px;
+  background: transparent;
 }
 .app-top-copy { min-width: 0; }
 .app-top-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1426,8 +1425,8 @@ onUnmounted(() => {
 }
 .ap-back:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--rw-line)); background: var(--rw-blue-bg); color: var(--accent-text); }
 .ap-back .icon { width: 16px; height: 16px; }
-.app-top h1 { margin: 0; font-size: 17px; line-height: 1.2; font-weight: 750; letter-spacing: -.02em; }
-.app-top p { margin: 3px 0 0; color: var(--rw-muted); font-size: 12px; line-height: 1.4; }
+.app-top h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.2px; }
+.app-top p { margin: 2px 0 0; color: var(--rw-muted); font-size: 12.5px; line-height: 1.4; }
 .app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .ap-secure {
   display: inline-flex; align-items: center; gap: 5px;
@@ -1891,7 +1890,7 @@ onUnmounted(() => {
 }
 @media (max-width: 620px) {
   .app-top { position: relative; min-height: 56px; padding: 9px 11px; }
-  .app-top h1 { font-size: 15px; }
+  .app-top h1 { font-size: 18px; }
   .app-top p { display: none; }
   .app-top-actions > .ap-pill { transform: scale(.9); transform-origin: right center; }
   .app-content { padding: 11px 11px 24px; }
