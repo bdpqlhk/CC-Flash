@@ -1,8 +1,8 @@
 use super::audit::AuditRing;
 use super::model::{
     unix_ms, ControlLease, MediaQuality, PermissionMode, PublicSnapshot, Session, SessionPolicy,
-    ShareSource, ShareState, ViewerSession, CONTROL_LEASE_TTL, RESUME_TTL, SHARE_PROTOCOL_VERSION,
-    TICKET_TTL, WORKER_HEARTBEAT_TIMEOUT,
+    ShareSource, ShareState, TrustedConnectOrigin, ViewerSession, CONTROL_LEASE_TTL, RESUME_TTL,
+    SHARE_PROTOCOL_VERSION, TICKET_TTL, WORKER_HEARTBEAT_TIMEOUT,
 };
 use super::token::{
     constant_time_eq, digest_text, random_token, request_id, session_id, viewer_id,
@@ -181,11 +181,13 @@ impl ShareSupervisor {
                 quality,
                 ui_theme: appearance.ui_theme,
                 ui_mode: appearance.ui_mode,
+                connect_origin: None,
             },
         )
     }
 
     #[cfg_attr(not(any(feature = "share-device-id", test)), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)] // 8 参数均为领域必需字段, 与 create_with_target_and_theme 同口径
     pub(crate) fn create_trusted_with_target(
         &self,
         admission: crate::server::ShareAdmission,
@@ -194,6 +196,7 @@ impl ShareSupervisor {
         source_label: Option<String>,
         source_target: Option<String>,
         quality: MediaQuality,
+        connect_origin: TrustedConnectOrigin,
     ) -> Result<CreatedShare, ShareError> {
         let auto_grant_control = permission == PermissionMode::ControlRequestable;
         let appearance = ShareAppearance {
@@ -212,6 +215,7 @@ impl ShareSupervisor {
                 quality,
                 ui_theme: appearance.ui_theme,
                 ui_mode: appearance.ui_mode,
+                connect_origin: Some(connect_origin),
             },
         )
     }
@@ -805,6 +809,102 @@ impl ShareSupervisor {
         }
         Self::broadcast_locked(&inner, snapshot.clone());
         Ok(snapshot)
+    }
+
+    /// 观看端主动"断开"(2026-12-30 AirHand 式语义: 控制端离开 = 会话结束, 不再保留
+    /// 可恢复占位; 恢复窗口只服务非自愿掉线)。仅当前观看端可结束; 宿主 UI 同步
+    /// 收到 ended 态, 发起端自动重连监测把 viewer-ended 视为用户意图不再重连。
+    pub(crate) fn viewer_end(&self, session_id: &str, viewer_id: &str) -> bool {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        Self::tick_locked(&mut inner, now);
+        let session = match inner.session.as_mut() {
+            Some(session)
+                if session.id == session_id
+                    && session.state != ShareState::Ended
+                    && session.viewer.as_ref().is_some_and(|viewer| viewer.id == viewer_id) =>
+            {
+                session
+            }
+            _ => return false,
+        };
+        session.end("viewer-ended");
+        session.revision = session.revision.saturating_add(1);
+        let snapshot = session.snapshot(now);
+        inner
+            .audit
+            .record(session_id, "viewer-end", "ok", "viewer left; session ended");
+        Self::broadcast_locked(&inner, snapshot);
+        true
+    }
+
+    /// 宿主当前是否有未结束的会话(自动重连监测据此区分"会话没了"与"被别人占用")。
+    pub(crate) fn has_active_session(&self) -> bool {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        Self::tick_locked(&mut inner, now);
+        inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.state != ShareState::Ended)
+    }
+
+    /// 发起端自动重连监测: 按创建会话的连接请求定位会话并返回公开快照(含已结束态)。
+    /// 只认创建者设备 —— 其他可信设备即使拿到 request_id 也查不到别人的会话。
+    /// 会话已被新会话替换(或从未存在)返回 None。
+    pub(crate) fn connect_session_status(
+        &self,
+        request_id: &str,
+        requester_device_id: &str,
+    ) -> Option<PublicSnapshot> {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        Self::tick_locked(&mut inner, now);
+        let session = inner.session.as_ref()?;
+        session
+            .connect_origin
+            .as_ref()
+            .filter(|origin| {
+                origin.request_id == request_id && origin.requester_device_id == requester_device_id
+            })
+            .map(|_| session.snapshot(now))
+    }
+
+    /// 控制窗口被用户关闭 → 发起端签名请求结束会话(等价 AirHand 控制端窗口关闭即断开),
+    /// 否则会话要等 5 分钟恢复窗口才在宿主侧收尾。同样只认创建者设备。
+    pub(crate) fn end_connect_session(
+        &self,
+        request_id: &str,
+        requester_device_id: &str,
+        reason: &str,
+    ) -> bool {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        Self::tick_locked(&mut inner, now);
+        let session = match inner.session.as_mut() {
+            Some(session)
+                if session.state != ShareState::Ended
+                    && session.connect_origin.as_ref().is_some_and(|origin| {
+                        origin.request_id == request_id
+                            && origin.requester_device_id == requester_device_id
+                    }) =>
+            {
+                session
+            }
+            _ => return false,
+        };
+        let ended_session_id = session.id.clone();
+        session.end(reason);
+        session.revision = session.revision.saturating_add(1);
+        let snapshot = session.snapshot(now);
+        inner.audit.record(
+            &ended_session_id,
+            "connect-session-end",
+            "ok",
+            format!("request={request_id} reason={reason}"),
+        );
+        Self::broadcast_locked(&inner, snapshot);
+        true
     }
 
     pub(crate) fn touch_viewer(&self, session_id: &str, viewer_id: &str) -> bool {

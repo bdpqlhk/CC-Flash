@@ -125,6 +125,16 @@ const stateTone = computed(() => sessionStateView.value.tone);
 const stateText = computed(() => sessionStateView.value.label);
 const hasActiveSession = computed(() => !!session.value && session.value.state !== "ended");
 const currentViewer = computed(() => session.value?.viewer || null);
+// 观看端 WS 在线位(快照 viewer.connected): 掉线后会话在恢复窗口内保留, 宿主应看到
+// "等待重连"而不是仍显示"正在控制"(2026-12-30 AirHand 式自动重连)
+const viewerOffline = computed(() =>
+  !!session.value && session.value.state !== "ended"
+  && !!currentViewer.value && currentViewer.value.connected === false);
+const hostStatusText = computed(() => {
+  if (!hasActiveSession.value) return "等待其他设备通过连接码控制";
+  const name = currentViewer.value?.name || "远程设备";
+  return viewerOffline.value ? `${name} 已断开，等待自动重连` : `${name} 正在控制本机`;
+});
 const metrics = computed(() => session.value?.metrics || {});
 const firstFrameText = computed(() => {
   const width = metrics.value.firstFrameWidth || metrics.value.encodeWidth;
@@ -1072,7 +1082,7 @@ onUnmounted(() => {
                 <div class="ap-host-copy">
                   <div class="ap-status-row">
                     <span class="ap-dot" :class="hasActiveSession ? topPillTone : 'mint'"></span>
-                    {{ hasActiveSession ? `${currentViewer?.name || "远程设备"} 正在控制本机` : "等待其他设备通过连接码控制" }}
+                    {{ hostStatusText }}
                   </div>
                   <div class="ap-code-caption">
                     <span>本机连接码</span>

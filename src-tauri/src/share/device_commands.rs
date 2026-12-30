@@ -31,7 +31,7 @@ fn unavailable() -> Value {
     feature = "share-device-id",
     not(any(target_os = "android", target_os = "ios"))
 ))]
-fn error_value(code: &str, error: impl Into<String>) -> Value {
+pub(crate) fn error_value(code: &str, error: impl Into<String>) -> Value {
     json!({
         "ok": false,
         "available": true,
@@ -1430,6 +1430,8 @@ pub async fn share_connect_code_cmd(
         if !crate::server::is_running() {
             return error_value("service-stopped", "请先启动共享服务");
         }
+        // 新一轮连接开始: 旧会话的自动重连监测让位(用户主动重连/换目标)
+        super::auto_reconnect::stop();
         let generation = runtime_generation();
         // 目标解析双口径(2026-12-26 用户拍板回退 v1.3.3.2 行为):
         // 显式目标(附近设备选定/手动 IP 的 hostUrl, 或 deviceId) → 指纹核对解析(P0-2 安全路径);
@@ -1630,6 +1632,14 @@ pub async fn share_connect_code_cmd(
             );
         }
         clear_outgoing(&request_id);
+        // 供控制窗口打开后的会话级自动重连监测使用(AirHand 式无感重连, 2026-12-30)
+        super::auto_reconnect::remember_connect(super::auto_reconnect::ReconnectTarget {
+            host_device_id: host_device_id.clone(),
+            host_public_key: host_public_key.clone(),
+            host_url: host_url.clone(),
+            request_id: request_id.clone(),
+            host_name: host_name.clone(),
+        });
         super::supervisor().record_identity_audit(
             "connect-code-control",
             "ok",
@@ -1690,6 +1700,7 @@ pub async fn share_trusted_device_connect_cmd(
         if !crate::server::is_running() {
             return error_value("service-stopped", "请先启动局域网服务");
         }
+        super::auto_reconnect::stop();
         let generation = runtime_generation();
         let Some(level) = ConnectLevel::parse(&level) else {
             return error_value("connect-level-invalid", "可信连接权限无效");
@@ -1963,6 +1974,14 @@ pub async fn share_connect_status_cmd(window: tauri::WebviewWindow, request_id: 
                         Err(error) => return error_value(error.code, error.message),
                     };
                 clear_outgoing(&request_id);
+                super::auto_reconnect::remember_connect(super::auto_reconnect::ReconnectTarget {
+                    host_device_id: request.host_device_id().to_string(),
+                    host_public_key: host_public_key.clone(),
+                    host_url: host_url.clone(),
+                    request_id: request_id.clone(),
+                    // 设备名由随后打开控制窗口的命令补齐
+                    host_name: String::new(),
+                });
                 json!({
                     "ok": true,
                     "available": true,
@@ -2190,6 +2209,11 @@ fn approve_pending_connect(pending: super::active_connect::PendingConnect) -> Va
         } else {
             super::model::MediaQuality::saver()
         },
+        // 记录来源请求: 发起端自动重连监测凭此查询/结束自己创建的会话
+        super::model::TrustedConnectOrigin {
+            request_id: request_id.clone(),
+            requester_device_id: verified.requester_device_id.clone(),
+        },
     ) {
         Ok(created) => created,
         Err(error) => {
@@ -2301,7 +2325,7 @@ async fn post_json_value(url: &str, body: &Value) -> Result<(bool, Value), Value
     not(any(target_os = "android", target_os = "ios"))
 ))]
 /// 进程级共享 HTTP 连接池(寻连广播/配对状态等全部复用, 构建失败回退默认 Client)。
-fn shared_http_client() -> &'static reqwest::Client {
+pub(crate) fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| reqwest::Client::builder().build().unwrap_or_default())
 }
@@ -2312,7 +2336,7 @@ fn shared_http_client() -> &'static reqwest::Client {
     feature = "share-device-id",
     not(any(target_os = "android", target_os = "ios"))
 ))]
-async fn post_json_value_with_timeout(
+pub(crate) async fn post_json_value_with_timeout(
     url: &str,
     body: &Value,
     timeout: std::time::Duration,
@@ -2405,7 +2429,7 @@ async fn resolve_presence_device(control_code: &str) -> Result<Value, Value> {
 }
 
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
-async fn resolve_lan_device(mut query: Value) -> Result<Value, Value> {
+pub(crate) async fn resolve_lan_device(mut query: Value) -> Result<Value, Value> {
     // 码绑定证明(12-27 深检 P0): 每轮寻连生成随机 nonce, 应答方须回
     // codeProof = sign(access_code || nonce) —— 客户端用"用户输入码"重算并验签,
     // 证明应答者确实持有该码。缺失/验签失败的响应一律跳过(防恶意邻居截码夺控)。

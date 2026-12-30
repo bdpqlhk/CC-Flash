@@ -5,7 +5,7 @@ use std::sync::{OnceLock, RwLock};
 use tauri::{Manager, WebviewUrl};
 
 #[cfg(desktop)]
-const CONTROLLER_WINDOW_LABEL: &str = "remote-control";
+pub(crate) const CONTROLLER_WINDOW_LABEL: &str = "remote-control";
 
 #[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub async fn share_open_controller_cmd(
         });
     }
     #[cfg(desktop)]
-    let result = async {
+    let result: Result<(), String> = async {
         static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         // Reject overlaps rather than queueing another open behind the first one.
         let guard = OPENING
@@ -73,9 +73,13 @@ pub async fn share_open_controller_cmd(
         // Tauri dispatches the builder's UI work itself. Run it off the IPC/UI
         // thread as documented by WebviewWindowBuilder (WebView2 can deadlock
         // when invoked from a synchronous command).
+        let url_for_reconnect = url.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = guard;
-            open_controller_window(&app, &url, device_name.as_deref())
+            open_controller_window(&app, &url, device_name.as_deref())?;
+            // 可信直连会话级自动重连: 同源且有暂存目标才启动(AirHand 式, 2026-12-30)
+            super::auto_reconnect::begin(&app, &url_for_reconnect, device_name);
+            Ok(())
         })
         .await
         .map_err(|error| format!("远程控制窗口操作未完成: {error}"))?
@@ -118,6 +122,8 @@ pub async fn share_close_controller_cmd(
     }
     #[cfg(desktop)]
     {
+        // 先停自动重连监测: 撤销设备/清缓存属用户意图, 窗口销毁不应再触发会话级重连
+        super::auto_reconnect::stop();
         if let Some(existing) = app.get_webview_window(CONTROLLER_WINDOW_LABEL) {
             let _ = existing.close();
         }
@@ -160,8 +166,12 @@ fn open_controller_window(
             .map_err(|error| format!("聚焦远程控制窗口失败: {error}"))?;
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(app, CONTROLLER_WINDOW_LABEL, WebviewUrl::External(parsed))
-        .title(title)
+    let controller = tauri::WebviewWindowBuilder::new(
+        app,
+        CONTROLLER_WINDOW_LABEL,
+        WebviewUrl::External(parsed),
+    )
+    .title(title)
         .inner_size(1360.0, 900.0)
         .min_inner_size(760.0, 520.0)
         .visible(true)
@@ -171,8 +181,24 @@ fn open_controller_window(
         .disable_drag_drop_handler()
         .on_navigation(navigation_allowed)
         .build()
-        .map(|_| ())
-        .map_err(|error| format!("创建远程控制窗口失败: {error}"))
+        .map_err(|error| format!("创建远程控制窗口失败: {error}"))?;
+    // 用户关闭控制窗口 = 主动断开(AirHand 语义): 结束宿主会话并停止自动重连监测
+    controller.on_window_event(|event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            super::auto_reconnect::controller_closed();
+        }
+    });
+    Ok(())
+}
+
+/// 自动重连成功后把已有控制窗口导航到新会话(同源校验 + 允许来源更新, 不抢焦点)。
+#[cfg(desktop)]
+pub(crate) fn navigate_controller(window: tauri::WebviewWindow, raw_url: &str) -> Result<(), String> {
+    let parsed = validate_controller_url(raw_url)?;
+    set_allowed_origin(&parsed);
+    window
+        .navigate(parsed)
+        .map_err(|error| format!("切换远程控制地址失败: {error}"))
 }
 
 #[cfg(desktop)]

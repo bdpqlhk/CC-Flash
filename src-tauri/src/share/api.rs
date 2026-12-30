@@ -59,6 +59,10 @@ pub(crate) fn router() -> Router<PathBuf> {
             "/api/share/v6/connect/status",
             post(local_connect_status).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
         )
+        .route(
+            "/api/share/v6/connect/session",
+            post(local_connect_session).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
+        )
         .route("/ws/share", get(share_ws))
 }
 
@@ -294,6 +298,25 @@ async fn local_connect_status(
             } else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
             local_result(Ok(value))
         }
+        Ok(result) => local_result(result),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// 发起端自动重连监测(2026-12-30): 查询/结束创建者自己的会话, 不返回任何 URL,
+/// 无需 status 端点那样的 origin 改写。
+async fn local_connect_session(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = lan_only(addr) { return response; }
+    let origin = headers.get(header::HOST).and_then(|host| host.to_str().ok())
+        .map(|host| format!("http://{host}"));
+    if !origin.as_deref().is_some_and(local_origin_is_ours) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match tokio::task::spawn_blocking(move || super::local_connect::handle_connect_session_request(body)).await {
         Ok(result) => local_result(result),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -969,6 +992,11 @@ async fn handle_viewer_message(
                     true
                 }
             }
+        }
+        // 观看端主动断开 = 结束会话(AirHand 式: 控制端离开即断开, 不留可恢复占位)
+        "end" => {
+            supervisor().viewer_end(session_id, viewer_id);
+            true
         }
         "release-control" => match supervisor().release_control(session_id, viewer_id) {
             Ok(snapshot) => send_state(socket, &snapshot).await.is_ok(),

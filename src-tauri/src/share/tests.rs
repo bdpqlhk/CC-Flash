@@ -139,6 +139,15 @@ fn mark_input_ready(supervisor: &ShareSupervisor, session_id: &str) {
     ));
 }
 
+/// 可信直连来源(自动重连监测的绑定键); 单测里 request_id 取唯一值即可。
+fn test_origin() -> super::model::TrustedConnectOrigin {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    super::model::TrustedConnectOrigin {
+        request_id: format!("cx_test_{}", SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        requester_device_id: "dev_requester".into(),
+    }
+}
+
 #[test]
 fn ticket_can_only_be_claimed_once() {
     let _state = state_lock();
@@ -255,6 +264,7 @@ fn trusted_connection_auto_approves_view_and_control_on_claim() {
             Some("可信设备连接".into()),
             None,
             MediaQuality::saver(),
+            test_origin(),
         )
         .expect("create trusted");
     let claimed = supervisor
@@ -278,6 +288,7 @@ fn trusted_resume_keeps_control_lease_epoch_consistent() {
             Some("连接码控制".into()),
             None,
             MediaQuality::hd(),
+            test_origin(),
         )
         .expect("create trusted");
     let claimed = supervisor
@@ -695,6 +706,92 @@ fn end_destroys_ticket_and_resume_material() {
     assert_eq!(released.reason.as_deref(), Some("host-ended"));
 }
 
+/// AirHand 式会话语义(2026-12-30): 观看端主动"断开" = 结束会话(viewer-ended),
+/// 不再保留可恢复占位; 发起端自动重连监测把 viewer-ended 视为用户意图不再重连。
+#[test]
+fn viewer_end_ends_session_for_current_viewer_only() {
+    let _state = state_lock();
+    let (supervisor, session_id, resume, viewer_id, _seq) = trusted_media_session();
+    assert!(!supervisor.viewer_end(&session_id, "other-viewer"));
+    assert!(supervisor.viewer_end(&session_id, &viewer_id));
+    let ended = supervisor.status().expect("session");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(ended.ended_reason.as_deref(), Some("viewer-ended"));
+    assert!(
+        !ended
+            .viewer
+            .as_ref()
+            .expect("viewer record kept for host UI")
+            .connected
+    );
+    assert!(!supervisor.viewer_end(&session_id, &viewer_id));
+    let error = supervisor
+        .authenticate(&session_id, &resume)
+        .expect_err("ended by viewer");
+    assert_eq!(error.code, "session-ended");
+    assert_eq!(error.reason.as_deref(), Some("viewer-ended"));
+}
+
+/// 自动重连监测: 会话按创建它的连接请求定位, 只有创建者设备可查询/结束。
+#[test]
+fn connect_session_lookup_and_end_are_bound_to_creator() {
+    let _state = state_lock();
+    let origin = test_origin();
+    let supervisor = ShareSupervisor::new();
+    let created = supervisor
+        .create_trusted_with_target(
+            crate::server::ShareAdmission::for_test(),
+            ShareSource::Screen,
+            PermissionMode::ControlRequestable,
+            Some("连接码控制".into()),
+            None,
+            MediaQuality::saver(),
+            origin.clone(),
+        )
+        .expect("create trusted");
+    let session_id = created.snapshot.session_id;
+    assert!(supervisor.connect_session_status("cx_other", "dev_requester").is_none());
+    assert!(
+        supervisor
+            .connect_session_status(&origin.request_id, "dev_other")
+            .is_none()
+    );
+    let found = supervisor
+        .connect_session_status(&origin.request_id, "dev_requester")
+        .expect("found by creator");
+    assert_eq!(found.session_id, session_id);
+    assert_eq!(found.state, ShareState::WaitingApproval);
+    assert!(found.viewer.is_none());
+    assert!(supervisor.has_active_session());
+    // 非创建者不能结束
+    assert!(!supervisor.end_connect_session(&origin.request_id, "dev_other", "controller-closed"));
+    // 创建者关闭控制窗口 → 结束(controller-closed), 已结束态仍可查询到原因
+    assert!(supervisor.end_connect_session(&origin.request_id, "dev_requester", "controller-closed"));
+    let ended = supervisor
+        .connect_session_status(&origin.request_id, "dev_requester")
+        .expect("ended snapshot still lookup-able");
+    assert_eq!(ended.state, ShareState::Ended);
+    assert_eq!(ended.ended_reason.as_deref(), Some("controller-closed"));
+    assert!(!supervisor.has_active_session());
+    assert!(!supervisor.end_connect_session(&origin.request_id, "dev_requester", "controller-closed"));
+}
+
+/// 公开快照暴露观看端在线位: 宿主 UI 区分"观看端已断开，等待重连"与在线。
+#[test]
+fn snapshot_reports_viewer_connection_state() {
+    let _state = state_lock();
+    let (supervisor, session_id, _resume, viewer_id, seq) = trusted_media_session();
+    let online = supervisor.status().expect("session");
+    assert!(online.viewer.as_ref().expect("viewer").connected);
+    assert!(supervisor.viewer_disconnected(&session_id, &viewer_id, seq));
+    let offline = supervisor
+        .status()
+        .expect("session")
+        .viewer
+        .expect("viewer kept for resume window");
+    assert!(!offline.connected);
+}
+
 /// 可信直连会话进入"媒体已连接"状态(2026-12-30 用户截图场景的前置)。
 fn trusted_media_session() -> (ShareSupervisor, String, String, String, u64) {
     let supervisor = ShareSupervisor::new();
@@ -706,6 +803,7 @@ fn trusted_media_session() -> (ShareSupervisor, String, String, String, u64) {
             Some("连接码控制".into()),
             None,
             MediaQuality::saver(),
+            test_origin(),
         )
         .expect("create trusted");
     let claimed = supervisor

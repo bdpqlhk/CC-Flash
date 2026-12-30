@@ -335,7 +335,7 @@
           <div class="landing-art"><b>连接码直接控制</b></div>
           <div class="facts">
             <div class="fact"><span>连接</span><b>签名校验 / 自动接通</b></div>
-            <div class="fact"><span>恢复</span><b>当前控制窗口 / 5 分钟</b></div>
+            <div class="fact"><span>恢复</span><b>断线自动重连 · 宿主可随时结束</b></div>
           </div>
         </div>
       </section>
@@ -429,6 +429,10 @@
       let inputSeq = 0;
       let startInputEpoch = 0;
       let inputRetryTimer = 0;
+      let reconnectTimer = 0;
+      let reconnectAttempts = 0;
+      // 掉线自动重连退避(AirHand 式无感重连, 2026-12-30): 1/2/4/8s 封顶, 收到宿主状态即复位
+      const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000];
       let pointerPending = null;
       let pointerRaf = 0;
       let autoControlRequestKey = "";
@@ -609,6 +613,10 @@
             return "宿主共享服务已重启，本次共享已结束。请返回 CC Flash 重新输入连接码。";
           case "host-denied":
             return "宿主拒绝了本次连接，请返回 CC Flash 重新输入连接码。";
+          case "viewer-ended":
+            return "你已断开本次控制，宿主会话已结束。关闭窗口或返回 CC Flash 可重新连接。";
+          case "controller-closed":
+            return "控制窗口已关闭，本次共享已结束。";
           default:
             return "本次控制已关闭，请返回 CC Flash 重新连接。";
         }
@@ -658,6 +666,8 @@
         pingTimer = 0;
         clearTimeout(inputRetryTimer);
         inputRetryTimer = 0;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
         if (socket) {
           socket.onclose = null;
           socket.onmessage = null;
@@ -1007,6 +1017,57 @@
         }
       }
 
+      function scheduleReconnect() {
+        if (reconnectTimer || closedByUser || snapshot?.state === "ended") return;
+        const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempts, RECONNECT_DELAYS_MS.length - 1)];
+        reconnectAttempts += 1;
+        setNotice("sessionNotice", `控制连接已断开，${Math.round(delay / 1000)} 秒后自动重连（第 ${reconnectAttempts} 次）…`, false);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = 0;
+          connect();
+        }, delay);
+      }
+
+      // 观看端主动"断开" = 结束会话(AirHand 式: 控制端离开即断开, 宿主侧立即收尾,
+      // 不再留 5 分钟可恢复占位)。连接已不在时用一次性短连接把 end 送到宿主。
+      function endSessionAndLeave() {
+        const finish = () => {
+          closeSocket();
+          closePeer();
+          if (snapshot?.state !== "ended") {
+            markSessionEnded("viewer-ended", "");
+          } else {
+            setNotice("sessionNotice", endedReasonText(snapshot.endedReason, ""), true);
+          }
+        };
+        if (socket?.readyState === WebSocket.OPEN) {
+          send({ type: "end" });
+          // 宿主回 ended 态后 socket 自行关闭; 1.5s 内未回包按本地已断开处理
+          setTimeout(finish, 1500);
+          return;
+        }
+        try {
+          const oneOff = new WebSocket(wsUrl());
+          const timer = setTimeout(() => { try { oneOff.close(); } catch (_) {} finish(); }, 3000);
+          oneOff.onopen = () => oneOff.send(JSON.stringify({ v: 5, type: "hello", sessionId }));
+          oneOff.onmessage = (event) => {
+            let message;
+            try { message = JSON.parse(event.data); } catch (_) { return; }
+            if (message.type === "state") {
+              if (message.session?.state !== "ended") oneOff.send(JSON.stringify({ v: 5, sessionId, type: "end" }));
+            } else if (message.type === "error") {
+              clearTimeout(timer);
+              try { oneOff.close(); } catch (_) {}
+              finish();
+            }
+          };
+          oneOff.onclose = () => { clearTimeout(timer); finish(); };
+          oneOff.onerror = () => {};
+        } catch (_) {
+          finish();
+        }
+      }
+
       function connect() {
         if (!sessionId) return;
         closeSocket();
@@ -1024,6 +1085,7 @@
           let message;
           try { message = JSON.parse(event.data); } catch (_) { return; }
           if (message.type === "state" && message.session) {
+            reconnectAttempts = 0;
             setNotice("sessionNotice", "", false);
             render(message.session);
           } else if (message.type === "webrtc-offer") {
@@ -1079,8 +1141,11 @@
           socket = null;
           closePeer();
           if (!closedByUser && snapshot?.state !== "ended") {
+            // 非自愿掉线: 自动重连(AirHand 式); 按钮保留为手动立即重试入口。
+            // 宿主判定会话已结束(session-ended 帧)时不再重连, 由发起端 App 的会话级
+            // 自动重连(可信设备凭据重新直连)接手。
             $("reconnectButton").disabled = false;
-            setNotice("sessionNotice", "控制连接已断开。5 分钟内可恢复；宿主仍可随时在本机断开。", true);
+            scheduleReconnect();
           }
           if (!snapshot) {
             $("joinButton").disabled = !sessionId;
@@ -1088,7 +1153,9 @@
           }
         };
         socket.onerror = () => {
-          setNotice("sessionNotice", "连接失败，请确认电脑端服务仍在运行。", true);
+          setNotice("sessionNotice", reconnectAttempts
+            ? "正在重新连接宿主…"
+            : "连接失败，请确认电脑端服务仍在运行。", !reconnectAttempts);
         };
       }
 
@@ -1169,10 +1236,13 @@
       });
       $("disconnectButton").addEventListener("click", () => {
         closedByUser = true;
-        closeSocket();
-        closePeer();
-        setNotice("sessionNotice", "控制连接已断开；5 分钟内点击重新连接会自动恢复控制。", false);
-        $("reconnectButton").disabled = false;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+        $("disconnectButton").disabled = true;
+        $("controlButton").disabled = true;
+        $("reconnectButton").disabled = true;
+        setNotice("sessionNotice", "正在断开…", false);
+        endSessionAndLeave();
       });
 
       video.addEventListener("playing", () => setVideoReady(true));

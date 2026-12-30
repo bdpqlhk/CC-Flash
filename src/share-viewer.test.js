@@ -30,3 +30,18 @@ test("share viewer decorative colors stay driven by the active skin", () => {
   assert.match(viewer, /\.viewer-window-bar i\s*\{[^}]*background:\s*var\(--line-strong\)/);
   assert.match(viewer, /\.viewer-window-lines i:nth-child\(1\)\s*\{[^}]*background:\s*var\(--accent\)/);
 });
+
+test("share viewer reconnects by itself after a drop and ends the session when the user disconnects", () => {
+  // AirHand 式无感重连(2026-12-30): 非自愿掉线按 1/2/4/8s 退避自动重连, 宿主回状态即复位
+  assert.match(viewer, /const RECONNECT_DELAYS_MS = \[1000, 2000, 4000, 8000\]/);
+  assert.match(viewer, /function scheduleReconnect\(/);
+  assert.match(viewer, /if \(!closedByUser && snapshot\?\.state !== "ended"\) \{[\s\S]*?scheduleReconnect\(\);/);
+  assert.match(viewer, /if \(message\.type === "state" && message\.session\) \{\s*reconnectAttempts = 0;/);
+  // 用户点「断开」= 结束会话(viewer-ended), 不再留可恢复占位; 连接已断时用一次性短连接送达
+  assert.match(viewer, /send\(\{ type: "end" \}\)/);
+  assert.match(viewer, /function endSessionAndLeave\(/);
+  assert.match(viewer, /markSessionEnded\("viewer-ended", ""\)/);
+  assert.match(viewer, /case "viewer-ended":/);
+  // 会话级重连由发起端 App 接手: 控制页收到 session-ended 即切「已结束」态
+  assert.match(viewer, /markSessionEnded\(message\.reason, message\.code\)/);
+});

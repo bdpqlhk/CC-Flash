@@ -396,6 +396,9 @@ pub(crate) struct PublicViewer {
     pub(crate) connected_at_ms: u64,
     pub(crate) resume_expires_in_sec: u64,
     pub(crate) peer: String,
+    /// 观看端 WS 当前是否在线(宿主 UI 显示"观看端已断开，等待重连"; 发起端
+    /// 自动重连监测据此区分"暂时掉线"与"会话已结束")。
+    pub(crate) connected: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -470,6 +473,17 @@ pub(crate) struct SessionPolicy {
     pub(crate) quality: MediaQuality,
     pub(crate) ui_theme: Option<String>,
     pub(crate) ui_mode: Option<String>,
+    /// 连接码/可信直连创建的会话记录其来源请求(2026-12-30 AirHand 式无感重连):
+    /// 发起端凭此用签名请求查询/结束"自己创建的那个会话", 宿主据此把自动重连
+    /// 监测权限绑定到创建者设备, 其他可信设备不可查询或结束别人的会话。
+    pub(crate) connect_origin: Option<TrustedConnectOrigin>,
+}
+
+/// 可信直连会话的来源: 创建它的连接请求 id + 发起设备 id。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrustedConnectOrigin {
+    pub(crate) request_id: String,
+    pub(crate) requester_device_id: String,
 }
 
 #[derive(Debug)]
@@ -526,6 +540,8 @@ pub(crate) struct Session {
     pub(crate) last_telemetry_at: Option<Instant>,
     pub(crate) ui_theme: Option<String>,
     pub(crate) ui_mode: Option<String>,
+    /// 可信直连来源请求(见 SessionPolicy.connect_origin); 手动创建的共享为 None。
+    pub(crate) connect_origin: Option<TrustedConnectOrigin>,
 }
 
 impl Session {
@@ -592,6 +608,7 @@ impl Session {
             last_telemetry_at: None,
             ui_theme: policy.ui_theme,
             ui_mode: policy.ui_mode,
+            connect_origin: policy.connect_origin,
         }
     }
 
@@ -603,6 +620,7 @@ impl Session {
             connected_at_ms: viewer.connected_at_ms,
             resume_expires_in_sec: remaining_secs(viewer.resume_expires_at, now),
             peer: viewer.peer.clone(),
+            connected: viewer.connected,
         });
         let request = match self.state {
             ShareState::WaitingApproval => self

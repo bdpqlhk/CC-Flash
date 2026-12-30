@@ -229,3 +229,104 @@ pub(crate) fn handle_connect_status_request(body: Value) -> Result<Value, (u16, 
     }
     Ok(body)
 }
+
+/// 发起端自动重连监测端点(2026-12-30): action=status 返回创建者会话的公开快照
+/// (含已结束态与 endedReason), action=end 在控制窗口关闭时结束会话。两个动作都
+/// 只认创建该会话的发起设备(签名 + 会话 connect_origin 双重绑定)。
+pub(crate) fn handle_connect_session_request(body: Value) -> Result<Value, (u16, Value)> {
+    if !crate::server::is_running() {
+        return Err((
+            503,
+            json!({
+                "ok": false,
+                "code": "service-stopped",
+                "error": "共享服务已停止"
+            }),
+        ));
+    }
+    let request =
+        serde_json::from_value::<super::active_connect::ConnectSessionRequest>(body).map_err(|_| {
+            (
+                400,
+                json!({
+                    "ok": false,
+                    "code": "connect-session-invalid",
+                    "error": "会话监测请求格式无效"
+                }),
+            )
+        })?;
+    let identity = load_shared_identity().map_err(|error| {
+        (
+            500,
+            json!({
+                "ok": false,
+                "code": error.code,
+                "error": error.message
+            }),
+        )
+    })?;
+    let verified = {
+        let _guard = trust_store_lock();
+        let store = TrustedDeviceStore::load_default().map_err(|error| {
+            (
+                500,
+                json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": error.message
+                }),
+            )
+        })?;
+        super::active_connect::verify_session_request(&identity, request, &store).map_err(|error| {
+            let status = if error.code == "connect-trust-denied" {
+                403
+            } else {
+                400
+            };
+            (
+                status,
+                json!({
+                    "ok": false,
+                    "code": error.code,
+                    "error": error.message
+                }),
+            )
+        })?
+    };
+    let supervisor = super::supervisor();
+    match verified.action {
+        super::active_connect::ConnectSessionAction::Status => {
+            match supervisor.connect_session_status(&verified.request_id, &verified.requester_device_id) {
+                Some(session) => Ok(json!({
+                    "ok": true,
+                    "state": "ok",
+                    "requestId": verified.request_id,
+                    "session": session
+                })),
+                None => Err((
+                    404,
+                    json!({
+                        "ok": false,
+                        "code": "connect-session-missing",
+                        "error": "会话不存在或已被新的会话替换",
+                        // 宿主是否正被其他会话占用: 发起端据此决定"重新拨号"还是"停止并提示"
+                        "active": supervisor.has_active_session()
+                    }),
+                )),
+            }
+        }
+        super::active_connect::ConnectSessionAction::End => {
+            let ended = supervisor.end_connect_session(
+                &verified.request_id,
+                &verified.requester_device_id,
+                "controller-closed",
+            );
+            Ok(json!({
+                "ok": true,
+                "state": "ended",
+                "requestId": verified.request_id,
+                "ended": ended
+            }))
+        }
+    }
+}

@@ -32,6 +32,7 @@ const CONNECT_COMPLETION_MAX: usize = 128;
 const CONNECT_OUTGOING_MAX: usize = 32;
 const CONNECT_REQUEST_DOMAIN: &[u8] = b"CCFLASH-CONNECT-REQUEST-V1\0";
 const CONNECT_STATUS_DOMAIN: &[u8] = b"CCFLASH-CONNECT-STATUS-V1\0";
+const CONNECT_SESSION_DOMAIN: &[u8] = b"CCFLASH-CONNECT-SESSION-V1\0";
 const CONNECT_RESPONSE_DOMAIN: &[u8] = b"CCFLASH-CONNECT-RESPONSE-V1\0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,6 +127,45 @@ pub(crate) struct VerifiedConnectStatus {
     pub(crate) request_id: String,
     pub(crate) host_device_id: String,
     pub(crate) requester_device_id: String,
+}
+
+/// 发起端自动重连监测(2026-12-30 AirHand 式无感重连): 按创建会话的连接请求查询
+/// 会话状态(action=status)或在控制窗口关闭时结束会话(action=end)。字段与状态
+/// 请求同形, 但签名域独立, 两个端点的请求不可互换; action 缺省为 status。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConnectSessionRequest {
+    schema_version: u8,
+    host_device_id: String,
+    request_id: String,
+    requester_device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
+    issued_at_ms: u64,
+    signature: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConnectSessionAction {
+    Status,
+    End,
+}
+
+impl ConnectSessionAction {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::End => "end",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VerifiedConnectSession {
+    pub(crate) request_id: String,
+    pub(crate) host_device_id: String,
+    pub(crate) requester_device_id: String,
+    pub(crate) action: ConnectSessionAction,
 }
 
 #[derive(Clone, Debug)]
@@ -506,6 +546,100 @@ pub(crate) fn verify_status_request(
         request_id: request.request_id,
         host_device_id: request.host_device_id,
         requester_device_id: request.requester_device_id,
+    })
+}
+
+pub(crate) fn create_session_request(
+    identity: &DeviceIdentity,
+    host_device_id: &str,
+    request_id: &str,
+    action: ConnectSessionAction,
+) -> Result<ConnectSessionRequest, DeviceIdentityError> {
+    if !valid_device_id(host_device_id)
+        || host_device_id == identity.device_id()
+        || !valid_request_id(request_id)
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-session-target-invalid",
+            "会话监测目标无效",
+        ));
+    }
+    let mut request = ConnectSessionRequest {
+        schema_version: CONNECT_SCHEMA_VERSION,
+        host_device_id: host_device_id.into(),
+        request_id: request_id.into(),
+        requester_device_id: identity.device_id().into(),
+        action: Some(action.as_str().into()),
+        issued_at_ms: super::model::unix_ms(),
+        signature: String::new(),
+    };
+    let fields = session_request_fields(&request);
+    request.signature = identity.sign_fields(
+        CONNECT_SESSION_DOMAIN,
+        &fields.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+    );
+    Ok(request)
+}
+
+/// 签名覆盖域: host/request/requester/action/issuedAt 五段, 与状态请求域分离。
+fn session_request_fields(request: &ConnectSessionRequest) -> Vec<Vec<u8>> {
+    vec![
+        request.host_device_id.as_bytes().to_vec(),
+        request.request_id.as_bytes().to_vec(),
+        request.requester_device_id.as_bytes().to_vec(),
+        request.action.clone().unwrap_or_default().into_bytes(),
+        request.issued_at_ms.to_string().into_bytes(),
+    ]
+}
+
+pub(crate) fn verify_session_request(
+    host: &DeviceIdentity,
+    request: ConnectSessionRequest,
+    store: &TrustedDeviceStore,
+) -> Result<VerifiedConnectSession, DeviceIdentityError> {
+    let now = super::model::unix_ms();
+    let action = match request.action.as_deref().unwrap_or("status") {
+        "status" => ConnectSessionAction::Status,
+        "end" => ConnectSessionAction::End,
+        _ => {
+            return Err(DeviceIdentityError::new(
+                "connect-session-invalid",
+                "会话监测请求无效",
+            ));
+        }
+    };
+    if request.schema_version != CONNECT_SCHEMA_VERSION
+        || request.host_device_id != host.device_id()
+        || !valid_device_id(&request.host_device_id)
+        || !valid_request_id(&request.request_id)
+        || !valid_device_id(&request.requester_device_id)
+        || request.requester_device_id == request.host_device_id
+        || now.abs_diff(request.issued_at_ms) > CONNECT_REQUEST_TTL.as_millis() as u64
+    {
+        return Err(DeviceIdentityError::new(
+            "connect-session-invalid",
+            "会话监测请求无效",
+        ));
+    }
+    let policy = store
+        .peer_policy(&request.requester_device_id)
+        .ok_or_else(|| {
+            DeviceIdentityError::new("connect-trust-denied", "发起设备不在可信设备库中")
+        })?;
+    verify_fields(
+        &policy.public_key,
+        CONNECT_SESSION_DOMAIN,
+        &session_request_fields(&request)
+            .iter()
+            .map(Vec::as_slice)
+            .collect::<Vec<_>>(),
+        &request.signature,
+    )?;
+    Ok(VerifiedConnectSession {
+        request_id: request.request_id,
+        host_device_id: request.host_device_id,
+        requester_device_id: request.requester_device_id,
+        action,
     })
 }
 
@@ -1688,6 +1822,62 @@ mod tests {
             .expect_err("late completion")
             .code,
             "connect-runtime-stopped"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn session_request_is_bound_to_action_and_separate_from_status_domain() {
+        let _state = state_lock();
+        clear_runtime();
+        let host = DeviceIdentity::from_test_seed(71);
+        let peer = DeviceIdentity::from_test_seed(72);
+        let (path, store) = store_with_peer(&peer, TrustLevel::Control);
+        let request_id = random_request_id().expect("request id");
+        let status = create_session_request(&peer, host.device_id(), &request_id, ConnectSessionAction::Status)
+            .expect("status");
+        let verified =
+            verify_session_request(&host, status.clone(), &store).expect("verify");
+        assert_eq!(verified.action, ConnectSessionAction::Status);
+        assert_eq!(verified.requester_device_id, peer.device_id());
+        let end = create_session_request(&peer, host.device_id(), &request_id, ConnectSessionAction::End)
+            .expect("end");
+        assert_eq!(
+            verify_session_request(&host, end.clone(), &store)
+                .expect("verify end")
+                .action,
+            ConnectSessionAction::End
+        );
+        // 篡改 action 但沿用 status 签名 → 签名覆盖 action, 必拒
+        let mut tampered = end.clone();
+        tampered.issued_at_ms = status.issued_at_ms;
+        tampered.signature = status.signature.clone();
+        assert_eq!(
+            verify_session_request(&host, tampered, &store)
+                .expect_err("tampered action")
+                .code,
+            "identity-signature-verification-failed"
+        );
+        // 状态请求签名域不同: 原样冒充会话请求必拒(两个端点不可互换)
+        let status_request =
+            create_status_request(&peer, host.device_id(), &request_id).expect("status request");
+        let forged = serde_json::from_value::<ConnectSessionRequest>(
+            serde_json::to_value(&status_request).expect("json"),
+        )
+        .expect("same shape");
+        assert_eq!(
+            verify_session_request(&host, forged, &store)
+                .expect_err("domain separation")
+                .code,
+            "identity-signature-verification-failed"
+        );
+        // 未受信设备不可查询/结束别人的会话
+        let stranger = DeviceIdentity::from_test_seed(73);
+        assert_eq!(
+            verify_session_request(&host, create_session_request(&stranger, host.device_id(), &request_id, ConnectSessionAction::End).expect("end"), &store)
+                .expect_err("stranger")
+                .code,
+            "connect-trust-denied"
         );
         let _ = std::fs::remove_file(path);
     }
