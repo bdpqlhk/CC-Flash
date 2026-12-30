@@ -1552,6 +1552,8 @@ onUnmounted(() => {
   background: var(--panel);
   box-shadow: var(--shadow);
   overflow: hidden;
+
+  align-self: start;
 }
 .ap-kicker { display: block; margin-bottom: 2px; color: var(--rw-muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
 .ap-own-code.copied { border-color: color-mix(in srgb, var(--success) 40%, var(--rw-line)); }
@@ -1930,9 +1932,9 @@ onUnmounted(() => {
   .rw-page, .rw-spinner, .ap-btn { animation: none; transition: none; }
 }
 
-.ap-host-divider { height: 1px; background: var(--rw-line); margin: 2px 0 14px; }
+.ap-host-divider { height: 1px; background: var(--rw-line); margin: 0 0 10px; }
 .ap-host-phone { display: flex; align-items: center; gap: clamp(18px, 2.4vw, 26px); }
-.ap-host-phone .ap-device-glyph { flex: 0 0 auto; }
+.ap-host-phone .ap-device-glyph { flex: 0 0 auto; width: 72px; height: 72px; }
 .ap-host-phone .ap-host-copy { flex: 1; min-width: 0; max-width: 640px; }
 .ap-devices-card {
   grid-column: 1 / -1;
