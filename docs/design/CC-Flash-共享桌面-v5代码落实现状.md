@@ -50,7 +50,7 @@
 - 媒体安全码改为从 SDP `a=fingerprint` 提取 DTLS 证书指纹末 8 位，不再使用随机码。
 - 移除本地代码签名控制门槛：连接码和设备签名已经完成对端认证，控制权限在会话建立后直接启用。macOS/Windows 仍必须由用户在系统设置中授予屏幕录制和输入辅助权限，这是操作系统硬限制。
 - 使用 `rightkit-power` 监听锁屏、休眠、退出会话和显示器关闭，触发时停止媒体、释放全部输入并进入 `Suspended`；恢复后由宿主手动继续。
-- 新增 `Reconnecting` 状态和 30 秒媒体恢复窗口；媒体断开先释放控制，恢复后回到只读，超时结束会话。
+- 新增 `Reconnecting` 状态和 60 秒媒体恢复窗口；媒体断开先释放控制，恢复后按本次权限回到只读或续控，在线观看端超时结束会话。窗口只在观看端 WS 在线时计时（2026-12-30 修复）：观看端点「断开」必然拆掉引擎 peer 进入 Reconnecting，此前 60s 后会话即被 `media-reconnect-timeout` 结束，观看端承诺的 5 分钟恢复窗口内重连只得到「共享会话已结束」；现在离线期间只由 `resume-expired`（5 分钟）收尾，重连成功时媒体恢复窗口重新计时，20s 遥测超时同样以在线为前提并随断开清零。
 - `/ws/share` 新增严格 WebRTC 信令入口：只接受浏览器 `media-answer` 和 `telemetry`，拒绝浏览器 offer、trickle ICE、跨 session 信令、超大 SDP 和越界遥测值。
 - 每观看连接增加 120 条/秒消息预算，避免持票 viewer 以高频信令占用 CPU。
 - 新增 opt-in `share-input` feature：通过 Enigo 向 Windows/macOS/X11 注入鼠标、滚轮与键盘事件；远程输入由 DataChannel 送入 InputGate，只在 `input-active`、epoch/seq/sourceRevision 有效且 lease 未过期时执行。

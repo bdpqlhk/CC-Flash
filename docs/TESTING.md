@@ -25,7 +25,7 @@ npm run slim                          # 三遍产物瘦身 + UX（会重建 aarc
 
 ## 2. 单测为什么串行
 
-`npm test` 固定 `--test-threads=1`（主库 default 325 项 / dist-full 329 项全过 / 14 忽略，截至 2026-12-29；含云端语音/OCR 真转写回归，#[ignore] 手动跑）并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
+`npm test` 固定 `--test-threads=1`（主库 default 332 项 / dist-full 336 项全过 / 14 忽略，截至 2026-12-30；含云端语音/OCR 真转写回归，#[ignore] 手动跑）并行时，多个上传相关测试会同时打满服务端**全局上传闸（16）**，被测试命名为 `publication_http_preserves_existing_marker` 的用例可能先拿到 `503` 而不是期望的 `409`。这是测试隔离问题，不是业务回归；串行后三轮稳定通过。CI 同样使用串行参数。不要为了“跑得快”去掉它。
 
 ## 3. 三轮功能自测（浏览器/API）
 
