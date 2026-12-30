@@ -524,8 +524,8 @@
 
 /* 顶栏：一块细线读数条 */
 [data-theme="signal"] .topbar { border-bottom: 1px solid var(--card-border); padding-bottom: 10px; }
-[data-theme="signal"] .topbar h2 { font: 600 17px/1.2 "SF Mono","PingFang SC",monospace; letter-spacing: .06em; }
-[data-theme="signal"] .topbar .sub { font: 11px/1.5 "SF Mono","PingFang SC",monospace; letter-spacing: .06em; color: var(--text3); }
+[data-theme="signal"] .topbar h2 { font: 700 20px/1.2 "SF Mono","PingFang SC",monospace; letter-spacing: -.2px; }
+[data-theme="signal"] .topbar .sub { font: 400 12.5px/1.4 "SF Mono","PingFang SC",monospace; letter-spacing: 0; color: var(--text2); margin-top: 2px; }
 [data-theme="signal"] .url-box { border-radius: 3px; background: rgba(11,15,12,0.78); }
 /* 纸面亮色下顶栏 URL 盒必须跟着变浅: 沿用深色底会让「运行中」深绿字几乎不可读 */
 [data-mode="light"][data-theme="signal"] .url-box { background: rgba(255,253,247,0.9); }
