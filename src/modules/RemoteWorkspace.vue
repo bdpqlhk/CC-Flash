@@ -1516,7 +1516,7 @@ onUnmounted(() => {
 }
 /* 电脑/手机槽位: 同规格 svg 线性图标瓦片(大小一致、行内居中, 两区上下节奏对齐) */
 .ap-device-glyph {
-  width: 96px;
+  width: 72px;
   aspect-ratio: 1;
   display: grid;
   place-items: center;
@@ -1898,7 +1898,7 @@ onUnmounted(() => {
   .ap-host-section, .ap-connect-section { padding: 18px; }
   .ap-host-main { grid-template-columns: 1fr; gap: 20px; }
   .ap-host-main { gap: 18px; }
-  .ap-device-glyph { justify-self: center; }
+  .ap-device-glyph { justify-self: center; width: 72px; height: 72px; }
   .ap-code-caption { align-items: flex-start; flex-direction: column; gap: 3px; }
   .ap-host-phone { flex-direction: column; align-items: flex-start; gap: 16px; }
   .ap-host-phone .ap-host-copy { width: 100%; max-width: none; }
@@ -1933,7 +1933,7 @@ onUnmounted(() => {
 
 .ap-host-divider { height: 1px; background: var(--rw-line); margin: 0 0 10px; }
 .ap-host-phone { display: flex; align-items: center; gap: clamp(18px, 2.4vw, 26px); }
-.ap-host-phone .ap-device-glyph { flex: 0 0 auto; width: 72px; height: 72px; }
+.ap-host-phone .ap-device-glyph { flex: 0 0 auto; }
 .ap-host-phone .ap-host-copy { flex: 1; min-width: 0; max-width: 640px; }
 .ap-devices-card {
   grid-column: 1 / -1;
