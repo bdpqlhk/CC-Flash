@@ -47,7 +47,7 @@ SHA="$(shasum -a 256 "$ZST" | awk '{print $1}')"
 
 echo
 echo "==> 引擎二进制: $(du -h "$BIN" | cut -f1)  能力包: $(du -h "$ZST" | cut -f1)"
-echo "==> 组件服务器上传路径: desktop-engine/engine-$VERSION-$PLATFORM.zst"
+echo "==> 组件服务器上传路径: desktop-engine/engine-$VERSION-$PLATFORM-<sha256 前 16 位>.zst(内容寻址, 见 engine-pack.yml)"
 echo "==> 回填 src-tauri/src/engine_pack.rs (platform=$PLATFORM version=$VERSION):"
 echo "   size:   $SIZE"
 echo "   sha256: $SHA"

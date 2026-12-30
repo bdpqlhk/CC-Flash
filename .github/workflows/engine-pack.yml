@@ -7,6 +7,12 @@
 # 时序约定: 发版前先让本工作流跑完(常量已回填进 main), 再打 tag ——
 # 应用二进制里钉的是常量, tag 树必须含回填提交, 否则下载侧 sha 不匹配拒装。
 #
+# 包名内容寻址(2026-12-30): engine-<版本>-<平台>-<sha256 前 16 位>.zst, 下载侧
+# engine_pack.rs 用同一常量拼名。此前固定 engine-<版本>-<平台>.zst, 同一 1.3.3.x 系列
+# 内 engine/protocol 变更重打包时重建哈希漂移(非确定性, 12-28 实锤 1852642→1852599)
+# 会覆盖 Gitee 同名文件, 已发布版本钉住的旧 sha 立即校验失败; 指纹入名后组件仓库
+# 只追加不覆盖, 老版本引用的旧包永远在位。
+#
 # 首次启用: 仓库 Settings → Secrets and variables → Actions 新增
 #   GITEE_TOKEN = Gitee 私人令牌(需 projects 权限, 用于推送 ccflash-components 仓库)
 # 未配置时本管线只产出 artifact 并回填常量, Gitee 上传步骤自动跳过并告警。
@@ -18,10 +24,11 @@ on:
   push:
     branches: [main]
     # 2026-12-28 实锤: 仅改根 Cargo.lock(依赖安全更新)触发重打包, Windows 包重建哈希漂移
-    # (1852642→1852599, 43 字节)会覆盖 Gitee 同名 engine-1.3.3-windows-x86_64.zst, 而已发布
-    # v1.3.3.4 tag 内嵌旧 sha → 用户下载引擎包校验失败。触发面收敛到引擎产物真正变化的路径:
-    # 不再监听 Cargo.lock / src-tauri/Cargo.toml / src-tauri/src/engine_pack.rs(回填与回退提交
-    # 均不再自我触发) / 本 workflow 文件。仅由 cargo update 变动引擎依赖时请手动 workflow_dispatch。
+    # (1852642→1852599, 43 字节)曾覆盖 Gitee 同名 engine-1.3.3-windows-x86_64.zst, 而已发布
+    # v1.3.3.4 tag 内嵌旧 sha → 用户下载引擎包校验失败。当日先把触发面收敛到引擎产物真正
+    # 变化的路径(不再监听 Cargo.lock / src-tauri/Cargo.toml / src-tauri/src/engine_pack.rs /
+    # 本 workflow 文件; 仅由 cargo update 变动引擎依赖时手动 workflow_dispatch), 12-30 再把
+    # 包名改为内容寻址, 从根上消除"同名覆盖"—— 真实的 engine/protocol 变更重打包不再危险。
     paths:
       - "engine/**"
       - "protocol/**"
@@ -111,10 +118,13 @@ jobs:
             cargo build --release -p ccflash-engine --target "$target"
             bin="target/$target/release/ccflash-engine${ext}"
             [ -f "$bin" ] || { echo "✘ 未找到 $bin"; exit 1; }
-            name="engine-${ver}-${platform}.zst"
-            zstd -19 -f -q "$bin" -o "$out/$name"
+            # 内容寻址命名: 先压临时名取 sha, 再按指纹改名(与 engine_pack.rs 拼名规则一致)
+            tmp="engine-${ver}-${platform}.tmp.zst"
+            zstd -19 -f -q "$bin" -o "$out/$tmp"
+            sha=$(sha256sum "$out/$tmp" | awk '{print $1}')
+            name="engine-${ver}-${platform}-${sha:0:16}.zst"
+            mv "$out/$tmp" "$out/$name"
             size=$(stat -f%z "$out/$name" 2>/dev/null || stat -c%s "$out/$name")
-            sha=$(sha256sum "$out/$name" | awk '{print $1}')
             printf '{"platform":"%s","filename":"%s","size":%s,"sha256":"%s"}\n' \
               "$platform" "$name" "$size" "$sha" > "$out/fingerprint-${platform}.json"
             cat "$out/fingerprint-${platform}.json"

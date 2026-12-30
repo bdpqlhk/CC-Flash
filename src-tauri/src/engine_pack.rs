@@ -5,9 +5,9 @@
 //! zst 包, sha256 校验 + 原子落盘), 之后永久离线可用。
 //!
 //! 布局: <data_dir>/phone-mirror/components/desktop-engine/
-//!   - engine-<版本>-<平台>.zst      下载原包(spec.file 随 CARGO_PKG_VERSION 变化 → 版本升级自动重下)
-//!   - installed-<版本>              安装完成标记(存在即视为已就绪)
-//!   - ccflash-engine                解压后的引擎二进制(固定名, 覆盖旧版)
+//!   - engine-<版本>-<平台>-<sha 前 16 位>.zst  下载原包(内容寻址, 见 engine_file_name)
+//!   - installed-<版本>-<sha 前 16 位>          安装完成标记(存在即视为已就绪; 指纹变化 = 新包 = 自动重下)
+//!   - ccflash-engine                            解压后的引擎二进制(固定名, 覆盖旧版)
 //!
 //! dev 覆盖: CCFLASH_ENGINE_PATH 指向本地构建的引擎二进制时跳过下载(调试引擎改动用)。
 //!
@@ -74,8 +74,8 @@ const ENGINE_TARGET: &str = "linux-aarch64";
 )))]
 const ENGINE_TARGET: &str = "unknown";
 
-/// 引擎包 spec: file 名带版本(编译期与主包版本同步), 升版本 = 换文件名 = 自动重下。
-/// 引擎包组件描述(下载安装与诊断状态同源)。
+/// 引擎包组件描述(下载安装与诊断状态同源)。file 名带版本与内容指纹(编译期钉死),
+/// 升版本或引擎包指纹变化都换文件名 = 自动重下。
 pub(crate) fn engine_spec() -> ComponentSpec {
     ComponentSpec {
         platform: ENGINE_PLATFORM,
@@ -86,36 +86,31 @@ pub(crate) fn engine_spec() -> ComponentSpec {
     }
 }
 
-// concat! 只接受字面量 → 平台段以字面量写死在各 cfg 分支
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "darwin-aarch64", ".zst")
+/// 包文件名/安装标记里的内容指纹段长度(sha256 前 16 位; 与 engine-pack.yml 打包命名一致)。
+const PACK_DIGEST_LEN: usize = 16;
+
+/// 内容指纹段: 已回填平台取 sha256 前 16 位, 未回填平台原样为 pending(下载侧哨兵)。
+fn pack_digest() -> &'static str {
+    let sha = engine_pack_sha256();
+    &sha[..sha.len().min(PACK_DIGEST_LEN)]
 }
-#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+
+/// 引擎包文件名: engine-<版本>-<平台>-<指纹>.zst —— 内容寻址(2026-12-30)。
+/// 此前固定为 engine-<版本>-<平台>.zst: 同一 1.3.3.x 系列内 engine/protocol 变更触发
+/// engine-pack.yml 重打包时, 重建哈希漂移(12-28 实锤 1852642→1852599)会覆盖 Gitee 同名
+/// 文件, 已发布版本钉住的旧 sha 立即校验失败。改为指纹入名后组件仓库只追加不覆盖,
+/// 老版本下载的旧包永远在位; 新版本按新指纹自动重下。拼接需运行时 format, 结果泄漏为
+/// &'static 供 ComponentSpec.file 使用。
 fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "darwin-x86_64", ".zst")
-}
-#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "windows-x86_64", ".zst")
-}
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "linux-x86_64", ".zst")
-}
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "linux-aarch64", ".zst")
-}
-#[cfg(not(any(
-    all(target_arch = "aarch64", target_os = "macos"),
-    all(target_arch = "x86_64", target_os = "macos"),
-    all(target_arch = "x86_64", target_os = "windows"),
-    all(target_arch = "x86_64", target_os = "linux"),
-    all(target_arch = "aarch64", target_os = "linux")
-)))]
-fn engine_file_name() -> &'static str {
-    concat!("engine-", env!("CARGO_PKG_VERSION"), "-", "unknown", ".zst")
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        format!(
+            "engine-{}-{}-{}.zst",
+            env!("CARGO_PKG_VERSION"),
+            ENGINE_TARGET,
+            pack_digest()
+        )
+    })
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -170,7 +165,13 @@ fn engine_binary_path(data_dir: &Path) -> PathBuf {
 }
 
 fn installed_marker_path(data_dir: &Path) -> PathBuf {
-    engine_dir(data_dir).join(format!("installed-{}", env!("CARGO_PKG_VERSION")))
+    // 标记名带内容指纹: 同版本内引擎包指纹变化(新包)时旧标记自然失配 → 自动重下。
+    // 旧版标记 installed-<版本>(无指纹)在新版里视为未安装, 升级后首用重下一次(约 2MB)。
+    engine_dir(data_dir).join(format!(
+        "installed-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        pack_digest()
+    ))
 }
 
 /// dev 覆盖: CCFLASH_ENGINE_PATH 指向的本地引擎二进制。
@@ -369,11 +370,32 @@ mod tests {
     }
 
     #[test]
-    fn spec_file_carries_version_and_target() {
+    fn spec_file_carries_version_target_and_content_digest() {
         let spec = engine_spec();
         assert_eq!(spec.platform, ENGINE_PLATFORM);
-        assert!(spec.file.contains(env!("CARGO_PKG_VERSION")));
-        assert!(spec.file.contains(ENGINE_TARGET));
+        // 内容寻址命名(2026-12-30): 指纹入名, 组件仓库只追加不覆盖
+        assert_eq!(
+            spec.file,
+            format!(
+                "engine-{}-{}-{}.zst",
+                env!("CARGO_PKG_VERSION"),
+                ENGINE_TARGET,
+                &spec.sha256[..spec.sha256.len().min(PACK_DIGEST_LEN)]
+            )
+        );
+        let marker = installed_marker_path(Path::new("/tmp/ccflash-engine-test"))
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            marker,
+            format!(
+                "installed-{}-{}",
+                env!("CARGO_PKG_VERSION"),
+                &spec.sha256[..spec.sha256.len().min(PACK_DIGEST_LEN)]
+            )
+        );
     }
 
     #[test]

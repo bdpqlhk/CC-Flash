@@ -53,7 +53,7 @@ bash scripts/api-push.sh <标签名>
 | Android | `CC-Flash-v<ver>-android-arm64-v8a.apk` |
 | iOS | 不交付（Safari 访问电脑端） |
 
-**组件仓库（能力包懒加载）随版本同步**：引擎能力包（`ccflash-engine` zst，`scripts/engine-pack.sh` 产出）与鸿蒙/AirPlay 组件如有更新，必须先上传组件仓库（Gitee `ccflash-components`，引擎放 `desktop-engine/`）并把新指纹回填 `src-tauri/src/engine_pack.rs` / `component_store.rs` 的 spec 常量——file 名含版本号（`engine-<ver>-<平台>.zst`），升版本自动触发重下；指纹不回填 = 用户下载校验失败。Windows/Linux 引擎包指纹发布后由 CI 产出回填（未回填平台下载前被 pending 哨兵拒绝）。
+**组件仓库（能力包懒加载）随版本同步**：引擎能力包（`ccflash-engine` zst，`scripts/engine-pack.sh` 产出）与鸿蒙/AirPlay 组件如有更新，必须先上传组件仓库（Gitee `ccflash-components`，引擎放 `desktop-engine/`）并把新指纹回填 `src-tauri/src/engine_pack.rs` / `component_store.rs` 的 spec 常量——file 名含版本号与内容指纹（`engine-<ver>-<平台>-<sha256 前 16 位>.zst`，2026-12-30 起内容寻址：组件仓库只追加不覆盖，已发布版本引用的旧包永不被同名重建覆盖），升版本或指纹变化自动触发重下；指纹不回填 = 用户下载校验失败。Windows/Linux 引擎包指纹发布后由 CI 产出回填（未回填平台下载前被 pending 哨兵拒绝）。
 
 CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`、`WINDOWS_CERTIFICATE`、`WINDOWS_CERTIFICATE_PASSWORD`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`GITEE_TOKEN`。**不要把值写进仓库、脚本、日志或 Release 说明。**
 
