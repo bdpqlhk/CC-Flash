@@ -1413,7 +1413,7 @@ onUnmounted(() => {
 .remote-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px 16px;
   background: transparent;
 }
 .app-top-copy { min-width: 0; }
@@ -1424,8 +1424,8 @@ onUnmounted(() => {
 }
 .ap-back:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--rw-line)); background: var(--rw-blue-bg); color: var(--accent-text); }
 .ap-back .icon { width: 16px; height: 16px; }
-.app-top h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.2px; }
-.app-top p { margin: 2px 0 0; color: var(--rw-muted); font-size: 12.5px; line-height: 1.4; }
+.app-top h1 { margin: 0; font-size: 17px; line-height: 1.2; font-weight: 750; letter-spacing: -.02em; }
+.app-top p { margin: 3px 0 0; color: var(--rw-muted); font-size: 12px; line-height: 1.4; }
 .app-top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .ap-secure {
   display: inline-flex; align-items: center; gap: 5px;
@@ -1891,7 +1891,7 @@ onUnmounted(() => {
 }
 @media (max-width: 620px) {
   .app-top { position: relative; min-height: 56px; padding: 9px 11px; }
-  .app-top h1 { font-size: 18px; }
+  .app-top h1 { font-size: 15px; }
   .app-top p { display: none; }
   .app-top-actions > .ap-pill { transform: scale(.9); transform-origin: right center; }
   .app-content { padding: 11px 11px 24px; }
