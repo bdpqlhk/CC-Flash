@@ -181,9 +181,15 @@ fn engine_override() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// 引擎是否可用(dev 覆盖优先, 其次已安装标记)。
+/// 引擎是否可用(dev 覆盖优先, 其次已安装标记, 或组件仓库的二进制在位)。
+/// 组件仓库(phone_mirror 组件门控)与 engine_pack 是同一引擎的两种安装入口:
+/// 组件仓库下载自带 sha256 校验, 二进制在位即可用 —— 只认自家标记会把
+/// 组件仓库装的引擎误判为未安装(12-30 用户实锤: 下载后仍报未安装)。
+/// 引擎包指纹升级的重下语义由组件仓库自身的 manifest 校验承担。
 pub(crate) fn engine_available(data_dir: &Path) -> bool {
-    engine_override().is_some() || installed_marker_path(data_dir).exists()
+    engine_override().is_some()
+        || installed_marker_path(data_dir).exists()
+        || engine_executable(data_dir).is_some()
 }
 
 /// 解析可执行引擎路径; 不可用时返回 None。
