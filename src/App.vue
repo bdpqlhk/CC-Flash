@@ -943,7 +943,8 @@ function scrollChats() {
 }
 
 /* ---------- 服务控制(桌面) ---------- */
-const running = ref(false);
+// 三态: null=未知(首帧/查询中), false=已停止, true=运行中 —— 首帧不闪"未启动"
+const running = ref(null);
 // 局域网访问状态(服务端 /api/info 下发; 两端始终开放)。定义提前到二维码 watch 之前。
 const openLanEnabled = ref(true);
 // 本次服务实际监听在局域网(与偏好 openLan 不同: 拨开关后需重启服务才生效)

@@ -162,7 +162,10 @@ const fpsText = computed(() => {
   const value = Number(metrics.value.targetFps || 0);
   return value > 0 ? `${value} fps` : "等待反馈";
 });
-const serviceOnline = computed(() => props.serviceRunning || previewMode);
+const serviceOnline = computed(() => {
+  if (previewMode) return true;
+  return props.serviceRunning === null ? null : props.serviceRunning;
+});
 const identityStateText = computed(() => {
   if (identityInfo.value.available && identityInfo.value.trustStoreAvailable) {
     return "系统安全存储已启用";
@@ -182,12 +185,14 @@ const topTitle = computed(() => ({
 })[screen.value] || "远程设备");
 const topSubtitle = computed(() => {
   // 页头形态与消息发送页对齐(12-27 用户口径: 三页页头完全一致); 服务状态由右上角徽标承担
+  if (serviceOnline.value === null) return "正在检查服务状态…";
   if (screen.value === "home") return serviceOnline.value ? "在同一局域网下，通过连接码或附近设备发现，即可建立远程控制连接" : "请先打开服务中心";
   return "连接状态、隐私与系统权限";
 });
 const topPillTone = computed(() => {
   if (screen.value === "home" && hasActiveSession.value) return stateTone.value;
   if (screen.value === "diagnostics" && session.value) return stateTone.value;
+  if (serviceOnline.value === null) return "amber";
   return serviceOnline.value ? "mint" : "amber";
 });
 const topPillText = computed(() => {
@@ -1296,7 +1301,7 @@ onUnmounted(() => {
               <div class="ap-network-row">
                 <span class="ap-ico"><svg class="icon"><use href="#ri-wifi"/></svg></span>
                 <div><b>局域网直连</b><small>同一局域网 · 连接码直达</small></div>
-                <span class="ap-pill" :class="serviceOnline ? 'mint' : 'amber'">{{ serviceOnline ? "已连接" : "未启动" }}</span>
+                <span class="ap-pill" :class="serviceOnline === null ? 'amber' : serviceOnline ? 'mint' : 'amber'">{{ serviceOnline === null ? "检查中…" : serviceOnline ? "已连接" : "未启动" }}</span>
               </div>
               <button class="ap-btn small full" type="button" @click="networkBoundaryOpen = !networkBoundaryOpen">
                 {{ networkBoundaryOpen ? "收起网络边界" : "查看网络边界" }}
