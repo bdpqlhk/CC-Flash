@@ -1553,7 +1553,6 @@ onUnmounted(() => {
   box-shadow: var(--shadow);
   overflow: hidden;
 
-  align-self: start;
 }
 .ap-kicker { display: block; margin-bottom: 2px; color: var(--rw-muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; }
 .ap-own-code.copied { border-color: color-mix(in srgb, var(--success) 40%, var(--rw-line)); }
