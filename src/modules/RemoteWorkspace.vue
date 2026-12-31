@@ -1433,7 +1433,7 @@ onUnmounted(() => {
   color: var(--rw-muted); font-size: 12px; font-weight: 650; white-space: nowrap;
 }
 .ap-secure .icon { width: 14px; height: 14px; }
-.app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 24px; display: flex; flex-direction: column; }
+.app-content { flex: 1; min-width: 0; min-height: 0; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; }
 .app-content.ap-home-content { max-width: 1680px; }
 .rw-page { animation: rw-in .2s ease-out; 
   flex: 1 1 auto;
