@@ -364,7 +364,7 @@ mod file_log {
         let Some(fl) = guard.as_mut() else {
             return;
         };
-        if let Err(_) = fl.file.write_all(line.as_bytes()).and_then(|_| fl.file.flush()) {
+        if fl.file.write_all(line.as_bytes()).and_then(|_| fl.file.flush()).is_err() {
             FAILED.store(true, Ordering::Relaxed);
             *guard = None;
             return;
@@ -566,7 +566,7 @@ mod file_log_tests {
         let cap = file_log::test_hooks::file_cap();
         let (name, old) = file_log::test_hooks::file_names();
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(&old), "stale").unwrap();
+        std::fs::write(dir.join(old), "stale").unwrap();
         std::fs::write(dir.join(name), vec![b'a'; cap as usize]).unwrap();
         // 超限打开: 旧文件被顶到 .old, 新文件从零开始
         let (file, written) = file_log::test_hooks::open_with_rotation(&dir).unwrap();

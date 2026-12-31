@@ -3830,7 +3830,7 @@ pub(crate) async fn log_middleware(
                 // 分支提前 return 会跳过末尾的请求日志: 一次性分享链接被谁消费必须留审计痕迹
                 // (只记文件路径与状态, 票据值不进日志); 失败记 err 级, 面板一行见成败
                 let ticket_name =
-                    percent_encoding::percent_decode_str(&raw_path).decode_utf8_lossy();
+                    percent_encoding::percent_decode_str(raw_path).decode_utf8_lossy();
                 push_log_lvl_mod(
                     "文件传输",
                     if res.status().is_success() { "info" } else { "err" },
