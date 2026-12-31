@@ -11,7 +11,10 @@
 ))]
 #[cfg(feature = "share-desktop")]
 pub(crate) mod api;
-#[cfg(all(feature = "share-desktop", not(target_os = "android")))]
+// 审计是平台无关的纯本地落盘(JSONL 轮转 + 后台线程, 仅依赖 model): 服务启停审计在
+// 移动壳(独立本机节点)同样发生 —— 不能挂 share-desktop/排除 Android, 否则 ws.rs 的
+// service_audit 引用在安卓精简构建直接 E0433(2026-12-31 v1.3.3.7 CI 实锤)。
+#[cfg(not(target_os = "ios"))]
 pub(crate) mod audit;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod auto_reconnect;

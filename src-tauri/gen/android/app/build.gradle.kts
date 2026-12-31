@@ -87,11 +87,15 @@ android {
         }
         getByName("release") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
-            // 仅在 CC_KEYSTORE_PATH 有值时挂签名; 无证书时保持 null → 产出 unsigned 包,
-            // 而不是 AGP "Keystore file not set" 直接失败
+            // 仅在 CC_KEYSTORE_PATH 有值时挂发布签名; 无证书时回退 debug 证书签 release 包
+            // (2026-12-31 用户拍板"报警不阻塞"): unsigned 包装不上没有意义, debug 证书兜底
+            // 保证可安装可分发 —— 代价是无法与正式签名包覆盖升级, workflow 会打 ::warning::
+            // 并在 Release 说明标注; secrets 补齐后自动恢复发布签名
             val releaseSigning = signingConfigs.getByName("release")
             if (releaseSigning.storeFile != null) {
                 signingConfig = releaseSigning
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
             optimization {
                enable = true

@@ -1,4 +1,6 @@
-use super::model::{unix_ms, AuditEvent};
+// 直接引 protocol 单一来源: share::model 的 re-export 挂在 share-desktop 门控下,
+// 安卓精简构建(无该 feature)编译 audit 时取不到 —— 绕开 re-export(2026-12-31 CI 实锤)
+use crate::protocol::model::{unix_ms, AuditEvent};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

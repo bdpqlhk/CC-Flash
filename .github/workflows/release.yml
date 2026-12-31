@@ -439,10 +439,11 @@ jobs:
         run: |
           set -e
           # 单包 arm64-v8a: 覆盖 Android 7.0+(minSdk 24) 主流 64 位机型, 不再发 4 个 ABI 分包。
-          # 正式 Release 一律拒绝 debug 兜底: debug 包 debuggable、每次签名不同无法覆盖升级,
-          # 一旦以 --debug 混进公开 Release 就是用户装不上的"正式版"。缺 Secrets 直接失败 ——
-          # verify-release-apk.py 也会拒绝 debug 签名与指纹不符的包, "降级 debug 包"分支
-          # 实际不可达(2026-12-24 深检: 原分支产出未签名 release 包, select 必抛)。
+          # 签名策略(2026-12-31 用户拍板"报警不阻塞"): secrets 齐全走发布证书; 缺失时
+          # ::warning:: 显著报警并继续 —— gradle 侧(build.gradle.kts)回退 debug 证书签
+          # release 包, 保证可安装可分发(无法与正式签名包覆盖升级, Release 说明标注),
+          # verify-release-apk.py 经 ALLOW_DEBUG_SIGNED=1 放宽证书断言; secrets 补齐后
+          # 自动恢复发布签名。
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export CC_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
@@ -450,9 +451,7 @@ jobs:
             export CC_KEY_ALIAS="$KEY_ALIAS"
             export CC_KEY_PASSWORD="$KEY_PASSWORD"
           else
-            echo "::error::未配置 Android 签名 Secrets(ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)，拒绝构建"
-            echo "::error::正式 Release 绝不允许 debug/未签名包混入。请在仓库 Secrets 配齐四个 ANDROID_KEYSTORE_* 后重跑"
-            exit 1
+            echo "::warning::Android 签名 Secrets(ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)未配置齐, 本次 APK 用 debug 证书兜底签名 —— 可安装但【无法与正式签名包覆盖升级, 升级需卸载重装】, 请在仓库 Secrets 配齐四个 ANDROID_KEYSTORE_* 后重发恢复正式签名"
           fi
           node scripts/android-apk.mjs clean release
           # --split-per-abi: 只出 arm64-v8a 单包；缺这个参数时 Tauri 会产出
@@ -478,10 +477,20 @@ jobs:
 
       # 从独立可信的历史安装包读取 Signer #1 certificate SHA-256 digest；
       # 存为仓库 Actions Variable（64 位十六进制，无冒号），不要从本次构建取值。
-      - name: 校验 APK 发布证书指纹、包名、版本、SDK、ABI 与调试标志
+      - name: 校验 APK 证书指纹、包名、版本、SDK、ABI 与调试标志(兜底签名时放宽证书断言)
         env:
           ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
-        run: python3 scripts/verify-release-apk.py "$GITHUB_REF_NAME"
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # 与构建 step 同条件判定兜底态: secrets 任一缺失 → 允许 debug 证书(仍验
+          # 包名/版本/SDK/ABI/单签名者/v2v3 方案/非 debuggable), 指纹断言降级为警告
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KS_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            export ALLOW_DEBUG_SIGNED=1
+          fi
+          python3 scripts/verify-release-apk.py "$GITHUB_REF_NAME"
 
       # 重跑已发布 tag 时 desktop 腿必失败, 但 android 腿在 desktop 失败时会被 skip(无 if 条件, 矩阵默认串行依赖 publish 双绿判断) ——
       # 若不加门禁, 新 APK 会直接写进线上正式 Release, 绕过"desktop+android 全绿才发布"。
