@@ -1419,7 +1419,7 @@ onUnmounted(() => {
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
-  padding: 0 18px 10px; margin-bottom: 0;
+  padding: 14px 18px 10px; margin-bottom: 0;
   background: transparent;
 }
 .app-top-copy { min-width: 0; }

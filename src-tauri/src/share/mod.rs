@@ -12,7 +12,7 @@
 #[cfg(feature = "share-desktop")]
 pub(crate) mod api;
 #[cfg(all(feature = "share-desktop", not(target_os = "android")))]
-mod audit;
+pub(crate) mod audit;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]
 mod auto_reconnect;
 #[cfg(all(feature = "share-device-id", not(any(target_os = "android", target_os = "ios"))))]

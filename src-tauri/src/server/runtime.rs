@@ -583,6 +583,7 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
         start_permit_watermark_watch();
         check()?;
         push_log_ok(format!("服务已启动 端口 {port} 目录 {}", shown_share.display()));
+        audit_service_event("service-start", format!("端口 {port} · 目录 {}", shown_share.display()));
         if let Some(requested) = preferred.filter(|requested| *requested != port) {
             push_log_warn(format!("首选端口 {requested} 被占用，已顺延至 {port}"));
         }
@@ -1036,6 +1037,7 @@ fn stop_inner(for_app_exit: bool) -> bool {
         let _ = h.shutdown.send(());
         send_discovery_bye();
         broadcast_event("status:down");
+        audit_service_event("service-stop", "服务已停止".into());
         let task = h.task;
         tauri::async_runtime::block_on(async move {
             let mut task = task;

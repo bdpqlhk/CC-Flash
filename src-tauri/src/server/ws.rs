@@ -313,6 +313,29 @@ pub(crate) fn persist_then_set<T>(
     Ok(())
 }
 
+
+/// 服务启停持久化审计(12-30 大厂标准差距落地): 复用 share 域 AuditRing 持久化
+/// 基础设施, 独立 jsonl 文件——服务生命周期可追溯(排查问题有据可查)。
+pub(crate) fn service_audit() -> &'static std::sync::Mutex<crate::share::audit::AuditRing> {
+    static AUDIT: std::sync::OnceLock<std::sync::Mutex<crate::share::audit::AuditRing>> =
+        std::sync::OnceLock::new();
+    AUDIT.get_or_init(|| {
+        let path = if cfg!(test) {
+            std::env::temp_dir().join(format!("ccflash-server-audit-{}.jsonl", std::process::id()))
+        } else {
+            crate::server::port_pref_file().with_file_name("server-audit-v1.jsonl")
+        };
+        std::sync::Mutex::new(crate::share::audit::AuditRing::persistent(path))
+    })
+}
+
+pub(crate) fn audit_service_event(action: &str, detail: String) {
+    service_audit()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record("server", action, "ok", detail);
+}
+
 pub fn is_running() -> bool {
     running_slot()
         .lock()
