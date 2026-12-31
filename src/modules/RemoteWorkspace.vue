@@ -1414,7 +1414,7 @@ onUnmounted(() => {
 .icon { width: 18px; height: 18px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .app-top {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px;
-  padding-top: 14px; margin-bottom: 10px;
+  padding: 0 18px 10px; margin-bottom: 0;
   background: transparent;
 }
 .app-top-copy { min-width: 0; }
@@ -1490,15 +1490,15 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-rows: auto minmax(150px, 1fr);
-  gap: 14px;
+  gap: 12px;
 }
 .ap-host-section {
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 16px 18px;
+  gap: 14px;
+  padding: 14px 16px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
@@ -1546,7 +1546,7 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 16px 18px;
+  padding: 14px 16px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
@@ -1931,7 +1931,7 @@ onUnmounted(() => {
   .rw-page, .rw-spinner, .ap-btn { animation: none; transition: none; }
 }
 
-.ap-host-divider { height: 1px; background: var(--rw-line); margin: 0 0 10px; }
+.ap-host-divider { height: 1px; background: var(--rw-line); margin: 0 0 8px; }
 .ap-host-phone { display: flex; align-items: center; gap: clamp(18px, 2.4vw, 26px); }
 .ap-host-phone .ap-device-glyph { flex: 0 0 auto; }
 .ap-host-phone .ap-host-copy { flex: 1; min-width: 0; max-width: 640px; }
@@ -1940,7 +1940,7 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 16px 18px;
+  padding: 14px 16px;
   border: 1px solid var(--rw-line);
   border-radius: 14px;
   background: var(--panel);
