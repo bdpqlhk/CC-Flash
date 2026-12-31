@@ -594,8 +594,8 @@ fn dispatch_event(port: &mut Box<dyn SerialPort>, event: InputEvent) -> Result<(
         InputEvent::Scroll { vertical, .. } => {
             // 前端 vertical 单位 = 1/16 格(与 scrcpy 同契约)。初版 /16 → 每格 ±1 tick,
             // iOS 上幅度小到不可感知(用户实测"滚轮不生效"); 一格按 12 个滚轮计数下发。
+            // 不逐事件记日志: 滑一下就是十几条调试轨迹, 会把传输记录挤出日志环
             let ticks = (vertical / 16.0 * 12.0).round().clamp(-15.0, 15.0) as i64;
-            crate::logs::push_log(format!("esp32 scroll vertical={vertical:.2} ticks={ticks}"));
             send_line(port, format!("m 0 0 0 {ticks}"))
         }
         InputEvent::Key { code, down, meta } => {
@@ -646,7 +646,7 @@ fn send_text(
     }
     if skipped > 0 {
         crate::logs::push_log(format!(
-            "esp32 text 跳过 {skipped} 个非 ASCII 字符(HID 键盘无法直输, 请用 iPhone 侧输入法)"
+            "ESP32 操控：跳过 {skipped} 个非 ASCII 字符（HID 键盘无法直接输入，请在手机侧输入）"
         ));
     }
     Ok(())

@@ -2,6 +2,7 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import "./style.css";
 import { LS, decideInitialTheme, THEME_MIGRATE } from "./config";
+import { reportUiError } from "./ui-log-report.js";
 
 // 触屏能力(含 iPad 外接键盘/触控板 pointer:fine 场景)统一标记, 供 CSS 放大输入框与热区。
 // 只认 maxTouchPoints, 不影响普通 Mac/Windows 鼠标设备。
@@ -65,6 +66,7 @@ let lastErrToast = 0;
 function reportRuntimeError(where, err) {
   const msg = String((err && (err.message || err.reason)) || err || "未知错误").replace(/\s+/g, " ").slice(0, 120);
   console.error("[ccflash]", where, err);
+  reportUiError(where, err);
   // 保留最近一次未捕获错误的堆栈: WebView 控制台无法事后读取, 写入 localStorage
   // 供诊断页/本地排查读取(WKWebView 数据目录下的 LocalStorage 亦可离线查看)。
   try {

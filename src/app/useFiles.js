@@ -5,6 +5,7 @@
 import { nextTick, ref } from "vue";
 import { API, REFRESH_SPIN_MS } from "../config.js";
 import { sameFileScope } from "./fileScope.js";
+import { reportUiError } from "../ui-log-report.js";
 
 export function useFiles({
   // 环境与网络
@@ -173,6 +174,7 @@ export function useFiles({
     } catch (e) {
       if (!current()) return;
       console.error(e);
+      if (!(e && e.status === 401)) reportUiError("files:列表加载", e);
       if (manual) showToast("文件列表加载失败，请检查电脑端服务", "error");
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数(审查 P1)
       if (e && e.status === 401) return;   // loadingFiles 由 finally 统一复位

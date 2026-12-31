@@ -29,6 +29,7 @@
 //!   POST /api/ocr/baidu       → 百度云通用文字识别代理(图片 base64 → 文本)
 //!   GET  /api/info            → { ip, port, running, version, config }
 //!   GET/POST /api/control/*   → 桌面端服务启停/状态/日志/收藏地址(仅桌面壳使用)
+//!   POST /api/ui-log          → 前端关键异常上报进服务日志(仅回环来源, 全局限流)
 //!   GET  /ws                  → WebSocket 事件推送(聊天/列表/状态变化, 轮询为降级通道)
 //!   GET  /share + /api/share/v5/* + /ws/share → 桌面共享(v5 协议, 见 share/api.rs)
 //!
@@ -75,7 +76,8 @@ use crate::config::{
 // 日志子系统在 logs.rs(2026-12-04 审查 P1-1 首块): 条目/环形队列/写入/限流/清空;
 // server 各子模块经此 re-export + `use super::*` 取用, "来源→限流键"包装在 discovery。
 pub(crate) use crate::logs::{
-    clear_logs, log_admit_key, now_ts, push_log, push_log_err, push_log_ok, push_log_warn, req_log,
+    clear_logs, log_admit_key, now_ts, push_log, push_log_err, push_log_lvl, push_log_lvl_mod,
+    push_log_ok, push_log_warn, push_receipt_persist_fail, req_log,
 };
 
 // ---------------------------------------------------------------- //
@@ -100,6 +102,54 @@ pub(crate) mod tests;
 pub(crate) mod transfer;
 pub(crate) mod voice;
 pub(crate) mod ws;
+/// 客户端来源可读化: 回环地址指"本机", 局域网直接显示 IP(12-31 日志可读性优化)
+pub(crate) fn peer_display(ip: &std::net::IpAddr) -> String {
+    if ip.is_loopback() {
+        "本机".to_string()
+    } else {
+        ip.to_string()
+    }
+}
+
+/// 前端关键异常上报: 桌面壳/本机页面的 JS 异常写进服务日志环, 面板成为单一事实来源。
+/// 仅回环来源可写 —— 局域网设备不得向服务日志注入伪造条目(防嫁祸/社会工程);
+/// 限流复用 log_admit_key(回环单键 → 全局 60 条/分), 防异常风暴刷环。
+async fn ui_log(
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<SocketAddr>,
+    body: String,
+) -> Response {
+    let peer = normalize_peer(addr.ip());
+    if !peer.is_loopback() {
+        return err(StatusCode::FORBIDDEN, "仅本机应用可上报日志");
+    }
+    if !log_admit_key(peer) {
+        return err(StatusCode::TOO_MANY_REQUESTS, "上报过于频繁，请稍后再试");
+    }
+    // 手动解析 JSON(体量 <4KB; 避免 Json 提取器对 Content-Type 的 415 纠缠)
+    let v: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(_) => return err(StatusCode::BAD_REQUEST, "请求体不是合法 JSON"),
+    };
+    let msg = v.get("msg").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if msg.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "缺少 msg");
+    }
+    let level = match v.get("level").and_then(|x| x.as_str()) {
+        Some("warn") => "warn",
+        Some("info") => "info",
+        _ => "err",
+    };
+    let ctx = v.get("ctx").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let line = if ctx.is_empty() {
+        msg.to_string()
+    } else {
+        format!("[{ctx}] {msg}")
+    };
+    push_log_lvl(level, format!("前端：{line}"));
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+
 
 pub(crate) use assets::*;
 pub(crate) use chat::*;
@@ -261,6 +311,10 @@ fn router(share: PathBuf) -> Router {
             get(ctrl_favorites_list).post(ctrl_favorites_add),
         )
         .route("/api/control/favorites/remove", post(ctrl_favorites_remove))
+        .route(
+            "/api/ui-log",
+            post(ui_log).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
         .route("/favicon.ico", get(favicon_handler))
         // fallback 必须在 layer 之前注册: axum 的 Router::layer 不会包裹之后才
         // 替换的 fallback, 否则静态页面完全绕过 Host/Origin 校验与请求日志。

@@ -224,9 +224,10 @@ pub(crate) fn diagnostics_logs(share: &Path) -> String {
     let mut out = String::new();
     for e in entries {
         out.push_str(&format!(
-            "{} [{}] {} - {}\n",
+            "{} [{}] [{}] {} - {}\n",
             e.ts,
-            e.lvl_upper(),
+            crate::logs::level_en(&e.level),
+            e.module,
             e.loc,
             redact_diagnostic_message(&e.msg, share)
         ));
@@ -1252,7 +1253,7 @@ pub async fn pet_upload_paths_cmd(
         // 带 action=uploaded 与 HTTP 上传一致, 前端据此点亮"新文件"绿点(审查 X2-12)
         let _ = event_bus().send("{\"type\":\"files:changed\",\"action\":\"uploaded\"}".into());
         push_log_ok(format!(
-            "悬浮球导入 {final_name} ({}) ← 本机拖入",
+            "悬浮球导入 {final_name}（{}）← 本机拖入",
             humans(size)
         ));
         files.push(serde_json::json!({ "name": final_name, "size": size }));
@@ -1270,7 +1271,7 @@ pub async fn pet_upload_paths_cmd(
         ));
     } else {
         push_log_warn(format!(
-            "悬浮球导入部分完成: 成功 {} 个，失败 {} 个，用时 {}ms",
+            "悬浮球导入部分完成：成功 {} 个，失败 {} 个，用时 {}ms",
             files.len(),
             errors.len(),
             started.elapsed().as_millis()

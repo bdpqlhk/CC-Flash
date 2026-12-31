@@ -27,7 +27,7 @@ pub(crate) fn set_data_dir(dir: PathBuf) {
     let _ = DATA_DIR.set(dir);
 }
 
-fn resolved_data_dir() -> Result<&'static Path, String> {
+pub(crate) fn resolved_data_dir() -> Result<&'static Path, String> {
     if let Some(p) = DATA_DIR.get() {
         return Ok(p.as_path());
     }

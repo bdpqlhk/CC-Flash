@@ -522,7 +522,7 @@ impl Drop for UploadStage {
                         prune_empty_parents(parent);
                     }
                 }
-                Err(e) => push_log_warn(format!("临时文件未清理 {}: {e}", path.display())),
+                Err(e) => push_log_warn(format!("临时文件清理失败 {}（{e}）", path.display())),
             }
             drop_active(&key);
         };
@@ -711,7 +711,7 @@ pub(crate) async fn share_ticket(
         );
         generated
     };
-    push_log(format!("生成分享票据 {name} ← {peer}"));
+    push_log(format!("生成分享链接 {name} ← {peer}"));
     Json(serde_json::json!({ "ticket": ticket, "ttl": SHARE_TICKET_TTL_SECS })).into_response()
 }
 

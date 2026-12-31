@@ -318,7 +318,7 @@ impl InputHandle {
                 Err(TrySendError::Full(_)) => {
                     if attempt + 1 == RESET_RETRY_LIMIT {
                         crate::logs::push_log_warn(
-                            "手机输入队列已满，停止会话的按键释放(Reset)未能送达，设备侧可能保持按键按下"
+                            "手机输入队列已满，停止会话的按键释放未能送达，设备按键可能保持按下状态"
                                 .into(),
                         );
                     } else {

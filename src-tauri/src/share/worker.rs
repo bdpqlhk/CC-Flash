@@ -591,18 +591,17 @@ fn event_reader(
 
 fn stderr_reader(stderr: std::process::ChildStderr, pid: u32) {
     // 必须排空到 EOF 而不是 take(120) 后提前关闭读端: 读端关闭后子进程再写
-    // stderr 会立刻 EPIPE(错误文本被吞), 且语义上"日志只留 120 行"应限制在
-    // 记录侧而非读取侧。子进程被 kill/退出后 pipe EOF, 线程自然结束。
+    // stderr 会立刻 EPIPE(错误文本被吞)。上限/消毒/级别统一交给
+    // logs::push_engine_line(每来源 120 行, err 级, 与 video-host 同口径)。
     let reader = BufReader::new(stderr);
-    for (index, line) in reader.lines().enumerate() {
+    for line in reader.lines() {
         let Ok(line) = line else {
             break;
         };
-        if index >= 120 {
-            continue; // 已达日志上限: 继续排空 pipe, 不再记录
+        let line = line.trim().to_string();
+        if !line.is_empty() {
+            crate::logs::push_engine_line("屏幕共享", &format!("share-host#{pid}"), &line);
         }
-        let line: String = line.chars().filter(|c| !c.is_control()).take(500).collect();
-        crate::server::push_log_warn(format!("[share-host {pid}] {line}"));
     }
 }
 

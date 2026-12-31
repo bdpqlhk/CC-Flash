@@ -7,6 +7,7 @@ import { API } from "../config.js";
 import { interruptUpload } from "../cancellation.js";
 import { fileReceipt, uploadStatusReceipt } from "../peer-send.js";
 import { sameFileScope, SHARE_RUN_HEADER, verifyReceiptRun } from "./fileScope.js";
+import { reportUiError } from "../ui-log-report.js";
 
 export function useUploads({
   // 环境与网络
@@ -64,7 +65,7 @@ export function useUploads({
       upActive++;
       Promise.resolve()
         .then(fn)
-        .catch((e) => console.error("上传任务异常:", e))
+        .catch((e) => { console.error("上传任务异常:", e); reportUiError("upload:任务异常", e); })
         .finally(() => { upActive--; pumpUploadQueue(); });
     }
   }
@@ -299,6 +300,7 @@ export function useUploads({
         catch (err) { diagTick("app:catch", err); recoverReceipt(); }
       } catch (e) {
         console.error("上传异常:", e);
+        reportUiError("upload:请求异常", e);
         const it = stat(); if (it) it.status = "error";
         updateWakeLock();
         showToast("上传出错: " + (e && e.message ? e.message : "未知错误"), "error");

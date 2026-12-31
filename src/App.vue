@@ -99,6 +99,7 @@ import { checkCancellation } from "./cancellation.js";
 import { readImage as readClipboardImage, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { S } from "./strings.js";
 import { diagTick } from "./diag.js";
+import { setUiLogSender } from "./ui-log-report.js";
 import { mergeTimeline } from "./timeline.js";
 import { useUpdater } from "./composables/useUpdater.js";
 import { useToasts } from "./composables/useToasts.js";
@@ -528,6 +529,23 @@ async function apiFetch(url, opts, timeoutMs = 30000) {
     throw e;
   }
 }
+/* 前端异常上报通道(main.js 全局兜底与各 composable 的关键异常经此进服务日志环)。
+   故意不走 apiFetch: 上报的 401/429 不得联动配对弹框/清码(限流不是配对信号);
+   令牌头与 apiFetch 同名(X-Access-Pin), 服务端仅收回环来源, 失败一律静默 */
+setUiLogSender(({ ctx, msg, level }) => {
+  const headers = { "Content-Type": "application/json" };
+  if (accessPin.value) headers["X-Access-Pin"] = accessPin.value;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 5000);
+  return fetch(apiBase.value + API.uiLog, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ ctx, msg, level }),
+    signal: ctl.signal,
+  })
+    .finally(() => clearTimeout(timer))
+    .catch(() => {});
+});
 /* 下载/图片/分享链接统一经此: 分享链接带上令牌, 接收方打开即验证 */
 function downloadUrl(name) { return withPin(apiBase.value + API.download(name)); }
 async function submitPin() {
@@ -3819,6 +3837,7 @@ const layerRegistry = createLayerRegistry([
   defineLayer("manualSend", { isOpen: () => !!manualSendOpen.value, close: () => closeManualSend() }),
   defineLayer("preview", { isOpen: () => !!previewName.value, close: () => closePreview() }),
   defineLayer("morePanel", { isOpen: () => !!moreOpen.value, close: () => { moreOpen.value = false; }, coversChat: false }),
+  defineLayer("logModuleMenu", { isOpen: () => !!logModuleMenuOpen.value, close: () => { logModuleMenuOpen.value = false; }, coversChat: false }),
   defineLayer("needPin", { isOpen: () => !!needPin.value, close: () => snoozePin() }),   // 与遮罩点击同语义: 60s 内不再自动弹出
   // 二维码弹层是覆盖全页的浮层(视觉在最上层), 必须先于文件抽屉响应 Esc:
   // 抽屉开着时点二维码再按 Esc, 旧顺序会先关看不见的抽屉、浮层纹丝不动。
@@ -4439,6 +4458,13 @@ onMounted(() => {
   };
   document.addEventListener("click", onDocClosePlus);
   onMountedCleanup(() => document.removeEventListener("click", onDocClosePlus));
+  // 模块筛选菜单: 点击菜单以外空白收起(菜单容器已 @click.stop, 无需再排除自身)
+  const onDocCloseLogModule = () => {
+    if (!logModuleMenuOpen.value) return;
+    logModuleMenuOpen.value = false;
+  };
+  document.addEventListener("click", onDocCloseLogModule);
+  onMountedCleanup(() => document.removeEventListener("click", onDocCloseLogModule));
   // 合并页未读：回到窗口/标签页时，若传输页可见则立即追平已读
   const onSeenSignal = () => {
     markChatSeen();
@@ -4765,7 +4791,9 @@ onUnmounted(() => {
 });
 
 /* ---------- 服务中心日志/导出: composable useLogs 集中管理 ---------- */
-const { logsBox, logQuery, filteredLogs, visibleLogs, refreshLogs, escLog, logHtml, lvlName, clearLogs,
+const { logsBox, logQuery, logLevel, logModule, logModules, logModuleMenuOpen, pickLogModule, modIcon,
+  searchedLogs, visibleLogs, showTailHint,
+  RENDER_MAX, dayOf, timeOf, refreshLogs, logHtml, lvlName, clearLogs,
   exportingDiag, exportingLogs, exportDiagnostics, exportLogs } = useLogs({
   diagTick, showToast, apiFetch, apiBase, tauriInvoke, isDesktop, isRealDesktop, logs, view, fmtSize,
 });
@@ -5775,30 +5803,65 @@ async function refreshStatus() {
           <div class="list-head">
             <div class="lh-left">
               <h3>服务日志</h3>
-              <span class="badge">{{ logQuery ? filteredLogs.length + " / " + logs.length : logs.length }} 条</span>
+              <span class="badge">{{ searchedLogs.length }} 条</span>
             </div>
             <div class="log-search" :class="{ on: logQuery }">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
               <input v-model="logQuery" placeholder="搜索日志" spellcheck="false" @keydown.esc="logQuery = ''" />
               <button v-if="logQuery" class="log-search-clear" title="清除搜索" aria-label="清除搜索" @click="logQuery = ''">✕</button>
             </div>
-            <button class="btn btn-ghost" style="height:28px" :disabled="exportingLogs" title="导出完整原始日志"
+            <div class="log-chips" role="group" aria-label="按级别筛选">
+              <button class="log-chip" :class="{ on: logLevel === 'all' }" @click="logLevel = 'all'">全部</button>
+              <button class="log-chip" :class="{ on: logLevel === 'warn' }" @click="logLevel = 'warn'">警告</button>
+              <button class="log-chip" :class="{ on: logLevel === 'err' }" @click="logLevel = 'err'">错误</button>
+            </div>
+            <!-- 模块筛选: 自定义下拉(侧栏导航同款图标+文字; Esc 经弹层注册表, 外点经 document click) -->
+            <div class="log-module-menu" @click.stop>
+              <button class="log-module-trigger" :class="{ on: !!logModule }" aria-haspopup="listbox"
+                      :aria-expanded="logModuleMenuOpen ? 'true' : 'false'" title="按功能模块筛选日志"
+                      @click="logModuleMenuOpen = !logModuleMenuOpen">
+                <span class="ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="modIcon(logModule || '全部模块')"></svg></span>
+                <span>{{ logModule || "全部模块" }}</span>
+                <svg class="chev" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div v-if="logModuleMenuOpen" class="log-module-pop" role="listbox" aria-label="按模块筛选">
+                <button class="log-module-opt" :class="{ on: !logModule }" role="option"
+                        :aria-selected="!logModule ? 'true' : 'false'" @click="pickLogModule('')">
+                  <span class="ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="modIcon('全部模块')"></svg></span>
+                  <span>全部模块</span>
+                  <svg v-if="!logModule" class="ck" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                </button>
+                <button v-for="m in logModules" :key="m" class="log-module-opt" :class="{ on: logModule === m }" role="option"
+                        :aria-selected="logModule === m ? 'true' : 'false'" @click="pickLogModule(m)">
+                  <span class="ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="modIcon(m)"></svg></span>
+                  <span>{{ m }}</span>
+                  <svg v-if="logModule === m" class="ck" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                </button>
+              </div>
+            </div>
+            <button class="btn btn-ghost" style="height:28px" :disabled="exportingLogs" title="导出完整原始日志（含全部筛选前的日志）"
                     @click="exportLogs">{{ exportingLogs ? "导出中…" : "导出日志" }}</button>
             <button class="btn btn-ghost" style="height:28px" title="清空服务日志显示（不影响服务运行）"
                     @click="clearLogs">清空日志</button>
           </div>
           <div class="svc-box" style="flex:1;display:flex;flex-direction:column;margin-bottom:0;min-height:0">
             <div class="logs" ref="logsBox" style="flex:1;height:auto">
-              <div v-for="(e, i) in visibleLogs" :key="i" class="log-line">
-                <span class="log-ts">{{ e.ts }}</span>
-                <span class="log-sep">|</span>
-                <span class="log-lvl" :class="'lvl-' + e.level">{{ lvlName(e.level) }}</span>
-                <span class="log-sep">|</span>
-                <span class="log-loc">{{ e.loc }}</span>
-                <span class="log-sep">-</span>
-                <span class="log-msg" v-html="logHtml(e.msg)"></span>
+              <div v-if="showTailHint" class="log-tail-hint">
+                仅显示最新 {{ RENDER_MAX }} 条，共 {{ searchedLogs.length }} 条 · 「导出日志」可获取全部
               </div>
-              <div v-if="!filteredLogs.length" class="log-empty">{{ logQuery ? "没有匹配的日志" : "HTTP 请求与服务事件…" }}</div>
+              <template v-for="(e, i) in visibleLogs" :key="i">
+                <div v-if="i === 0 || dayOf(e) !== dayOf(visibleLogs[i - 1])" class="log-day">{{ dayOf(e) }}</div>
+                <div class="log-line" :title="e.loc">
+                  <span class="log-ts">{{ timeOf(e) }}</span>
+                  <span class="log-sep">|</span>
+                  <span class="log-lvl" :class="'lvl-' + e.level">{{ lvlName(e.level) }}</span>
+                  <span class="log-sep">|</span>
+                  <span class="log-mod">{{ e.module }}</span>
+                  <span class="log-sep">|</span>
+                  <span class="log-msg" v-html="logHtml(e.msg)"></span>
+                </div>
+              </template>
+              <div v-if="!searchedLogs.length" class="log-empty">{{ logQuery || logLevel !== "all" || logModule ? "没有匹配的日志" : "暂无日志 · 文件传输、设备连接与服务事件会显示在这里" }}</div>
             </div>
           </div>
         </div>

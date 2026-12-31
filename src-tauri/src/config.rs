@@ -153,4 +153,5 @@ pub const UPLOADERS_CAP: usize = 10_000; // 上传者映射容量(触顶按插�
 pub const PEER_BINDINGS_CAP: usize = 512; // TOFU 绑定表容量
 pub const PROBE_TABLE_CAP: usize = 256; // 探测回复节流表容量
 pub const LOG_RATE_CAP: usize = 1024; // 审计日志准入表容量
-pub const WARN_LOG_RESERVE: usize = 200; // 日志环 warn 预留区
+pub const WARN_LOG_RESERVE: usize = 200; // 日志环 warn(安全事件)预留区
+pub const ERR_LOG_RESERVE: usize = 200; // 日志环 err(失败事件)预留区: 4xx/5xx 请求日志与引擎报错进此环, 刷满不挤掉 warn 安全事件

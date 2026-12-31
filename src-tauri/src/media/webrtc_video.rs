@@ -490,6 +490,7 @@ pub(crate) fn spawn_with_ice(
     let stdin = child.stdin.take().ok_or("引擎 stdin 不可用")?;
     let stdout = child.stdout.take().ok_or("引擎 stdout 不可用")?;
     let stderr = child.stderr.take();
+    let engine_pid = child.id();
     let child = Arc::new(Mutex::new(Some(child)));
 
     // 帧通道鉴权 token 随 Init 下发(stdin 管道, ps/环境不可读), 不再发独立命令
@@ -504,8 +505,11 @@ pub(crate) fn spawn_with_ice(
     let stopped = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(AtomicBool::new(false));
 
-    // stderr 排空线程(防管道满阻塞引擎)。
+    // stderr 采集线程: 排空到 EOF 防管道满阻塞引擎(读端提前关闭会 EPIPE 吞错),
+    // 同时按行采进日志环(每来源 120 行上限, 记录侧限流)—— 引擎侧故障此前
+    // 只写自己的 stderr, 打包后无处可看, 排障无据可查(2026-12-31 深检项)。
     if let Some(stderr) = stderr {
+        let source = format!("video-host#{engine_pid}");
         std::thread::Builder::new()
             .name("mirror-engine-stderr".into())
             .spawn(move || {
@@ -515,7 +519,12 @@ pub(crate) fn spawn_with_ice(
                     line.clear();
                     match reader.read_until(b'\n', &mut line) {
                         Ok(0) | Err(_) => return,
-                        Ok(_) => {}
+                        Ok(_) => {
+                            let text = String::from_utf8_lossy(&line).trim().to_string();
+                            if !text.is_empty() {
+                                crate::logs::push_engine_line("手机投屏", &source, &text);
+                            }
+                        }
                     }
                 }
             })

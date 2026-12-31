@@ -7,6 +7,7 @@
 import { nextTick } from "vue";
 import { API } from "../config.js";
 import { sameFileScope } from "./fileScope.js";
+import { reportUiError } from "../ui-log-report.js";
 
 export function useChat({
   // 数据真源(App.vue 所有, 本模块写入)
@@ -154,6 +155,7 @@ export function useChat({
       loadMeta.chatInit = true;
     } catch (e) {
       console.error(e);
+      if (!(e && e.status === 401)) reportUiError("chat:加载", e);
       // 401(配对框挂起)期间不再自愈重试: 持续无码请求会喂服务端失败计数,
       // 把本机 IP 推进退避锁定(与其他 needPin 短路口径一致, 2026-12-07 审查 P1)
       if (e && e.status === 401) { if (epoch === sessionEpochOf()) { loadingChat = false; reloadChatQueued = false; } return; }

@@ -55,7 +55,9 @@ pub(crate) async fn bind_dualstack(p: u16) -> Option<tokio::net::TcpListener> {
                         let is_probe = peer_ip.is_loopback() && expect == Some(peer.port());
                         drop(incoming);
                         if is_probe {
-                            push_log(format!("监听 [::]:{p}（IPv6 双栈，兼容 v4-mapped 连接）"));
+                            push_log(format!(
+                                "服务已就绪：端口 {p}（同时支持 IPv4/IPv6 局域网访问）"
+                            ));
                             return Some(l);
                         }
                     }
@@ -398,7 +400,7 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
             } else {
                 match tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
                     Ok(l) => {
-                        push_log(format!("监听 127.0.0.1:{p}（安全模式）"));
+                        push_log(format!("服务已就绪：端口 {p}（仅本机可访问的安全模式）"));
                         picked = Some((l, p));
                         break;
                     }
@@ -410,7 +412,7 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
             Some(v) => v,
             None => {
                 let e = format!("{DEFAULT_PORT}-{} 端口均被占用", PORT_RANGE_END - 1);
-                push_log_err(format!("服务启动失败: {e}"));
+                push_log_err(format!("服务启动失败：{e}"));
                 return Err(e);
             }
         };
@@ -431,7 +433,7 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
         // 失效(第二轮深检 P3)。原子写防半截端口。
         if let Err(e) = write_secret_atomic(&port_pref_file(), port.to_string().as_bytes()) {
             // 写盘失败静默会让端口偏好丢失, 重启后地址漂移、手机上旧地址全失效(遍4中低)
-            push_log_warn(format!("端口偏好写盘失败，重启后端口可能漂移: {e}"));
+            push_log_warn(format!("端口偏好保存失败，重启后端口可能变化：{e}"));
         }
         // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
         let mark = running_mark_file();
@@ -587,7 +589,7 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
         if let Some(requested) = preferred.filter(|requested| *requested != port) {
             push_log_warn(format!("首选端口 {requested} 被占用，已顺延至 {port}"));
         }
-        push_log(format!("共享目录当前 {n} 个文件 · 访问地址: http://{ip}:{port}"));
+        push_log(format!("共享目录当前 {n} 个文件 · 访问地址：http://{ip}:{port}"));
         broadcast_event("status:up");
         // 启动即三连发宣告 + 主动探测, 不等 3s 周期; 同网段已有设备会立即回包。
         // 1s 后零确认再自动扫网段(分级发现), 跨子网/组播被过滤时也能找到对方。
@@ -631,6 +633,13 @@ impl CleanBudget {
         }
         true
     }
+}
+
+/// 启动清理预算用尽的统一文案(clean_stale_parts / clean_incomplete_uploads 共用):
+/// 单一事实来源, 改文案只改这里。
+#[track_caller]
+fn push_cleanup_budget_warn() {
+    push_log_warn("启动清理量较大，本次只处理了一部分，剩余部分下次启动继续".into());
 }
 
 pub(crate) fn clean_stale_parts(share: &Path) {
@@ -693,12 +702,12 @@ pub(crate) fn clean_stale_parts(share: &Path) {
     walk(share, &mut n, 0, &mut budget);
     if n > 0 {
         push_log(format!(
-            "已清理 {n} 个过期的上传断点文件(超过 {}s)",
+            "已清理 {n} 个过期的上传断点文件（超过 {}s）",
             UPLOAD_PART_TTL_SECS
         ));
     }
     if budget.capped {
-        push_log_warn("启动清理达到 1.5s/2 万条预算，剩余部分下次启动继续".into());
+        push_cleanup_budget_warn();
     }
 }
 
@@ -848,7 +857,7 @@ pub(crate) fn clean_incomplete_uploads(share: &Path) {
             match std::fs::symlink_metadata(&final_path) {
                 Ok(md) if md.is_file() && declared != Some(md.len()) => {
                     if let Err(e) = recover_incomplete(&final_path, final_name, 1000) {
-                        push_log_warn(format!("未能安全保留上传残留 {final_name} ({e})，保留标记"));
+                        push_log_warn(format!("未能安全保留上传残留 {final_name}（{e}），已保留标记文件"));
                         continue;
                     }
                 }
@@ -865,10 +874,10 @@ pub(crate) fn clean_incomplete_uploads(share: &Path) {
     let mut budget = CleanBudget::new();
     walk(share, &mut n, 0, &mut budget);
     if n > 0 {
-        push_log(format!("已清理 {n} 个硬中断残留(半截成品及其标记)"));
+        push_log(format!("已清理 {n} 个上次未传完的半截文件"));
     }
     if budget.capped {
-        push_log_warn("启动清理达到 1.5s/2 万条预算，剩余部分下次启动继续".into());
+        push_cleanup_budget_warn();
     }
 }
 

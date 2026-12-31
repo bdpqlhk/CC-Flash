@@ -265,7 +265,7 @@ pub(crate) fn schedule_file_events_save() {
         match serde_json::to_vec(&*q) {
             Ok(j) => (j, FILE_SAVE_SEQ.fetch_add(1, Ordering::SeqCst) + 1),
             Err(e) => {
-                push_log_err(format!("文件历史序列化失败: {e}"));
+                push_log_err(format!("文件历史序列化失败：{e}"));
                 return;
             }
         }
@@ -536,7 +536,7 @@ pub(crate) async fn ws_handler(
     let mut kick = ws_kick().subscribe();
     // log_admit 限流: 高频连断 /ws 会刷满 routine 日志区(1800 条), 挤掉业务事件可见性
     if log_admit(peer) {
-        push_log(format!("WS 连接建立 ← {peer}"));
+        push_log(format!("WS 连接建立 ← {}", peer_display(&peer)));
     }
     // 入站帧不需要数据: 默认 64MiB 消息上限 + panic=abort 意味着少数连接即可 OOM
     let ws = ws.max_message_size(64 * 1024).max_frame_size(16 * 1024);
@@ -601,7 +601,7 @@ pub(crate) async fn ws_handler(
         // 该日志必须在循环体之外: 放在体内会让每 15s 心跳 / 每条广播 / 每个 Ping
         // 都记一条"连接断开", 数小时即可刷爆 2000 条日志环并挤掉 pin 锁定等审计事件
         if log_admit(peer) {
-            push_log(format!("WS 连接断开 ← {peer}"));
+            push_log(format!("WS 连接断开 ← {}", peer_display(&peer)));
         }
     })
 }
@@ -838,7 +838,7 @@ fn chat_list_response(
     }) {
         Ok(b) => b,
         Err(e) => {
-            push_log_err(format!("聊天历史序列化失败: {e}"));
+            push_log_err(format!("聊天历史序列化失败：{e}"));
             return err(StatusCode::INTERNAL_SERVER_ERROR, "聊天历史序列化失败");
         }
     };

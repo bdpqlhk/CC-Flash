@@ -136,7 +136,7 @@ pub(crate) fn controller_closed() {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = end_session(&target).await {
             crate::server::push_log_warn(format!(
-                "[share] 控制窗口已关闭, 结束宿主会话未确认: code={}",
+                "[share] 控制窗口已关闭，结束宿主会话未确认：code={}",
                 error.get("code").and_then(Value::as_str).unwrap_or("unknown")
             ));
         }

@@ -106,16 +106,17 @@
 
 .svc-box { background: rgba(255,255,255,0.03); border: 1px solid var(--card-border); border-radius: var(--radius-sm); padding: 12px 14px; }
 
-.svc-box .logs { height: 170px; overflow-y: auto; overflow-x: hidden; font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 12px; line-height: 1.7; color: var(--text2); word-break: break-all; overflow-wrap: anywhere; }
+.svc-box .logs { height: 170px; overflow-y: auto; overflow-x: hidden; font-family: "SF Mono",Menlo,Consolas,monospace; font-size: 12px; line-height: 1.7; color: var(--text2); overflow-wrap: anywhere; }
 
-/* 结构化日志行(loguru 形态): 行内流式排布 —— 换行自然折回行首, 不产生悬挂缩进 */
-.log-line { padding: 1px 0; font-size: 12px; line-height: 1.7; color: var(--text2); word-break: break-all; }
+/* 结构化日志行(loguru 形态): 行内流式排布 —— 换行自然折回行首, 不产生悬挂缩进。
+   优先在词边界折行(不把 "(Mac)" 拆成 "M ac"), 超长 URL/文件名由 anywhere 兜底断开 */
+.log-line { padding: 1px 0; font-size: 12px; line-height: 1.7; color: var(--text2); overflow-wrap: anywhere; }
 
 .log-ts { color: var(--text3); }
 
 .log-sep { color: var(--text3); opacity: 0.55; }
 
-.log-lvl { display: inline-block; min-width: 52px; font-weight: 700; letter-spacing: 0.5px; }
+.log-lvl { display: inline-block; min-width: 34px; font-weight: 700; letter-spacing: 1px; }
 
 .lvl-info { color: var(--accent); }
 
@@ -125,11 +126,50 @@
 
 .lvl-err { color: var(--danger); }
 
-.log-loc { color: var(--text3); }
+/* 功能模块名: 替代裸 rs 文件名位置, 让"这条日志属于哪个功能"一眼可辨(原始 文件:行号 在行悬浮提示里) */
+.log-mod { color: var(--text3); }
+
+/* 跨天分隔条: 同日行只显示时分秒, 日期只在跨天处出现一次 */
+.log-day { margin: 6px 0 2px; padding-top: 4px; border-top: 1px dashed var(--card-border); color: var(--text3); font-size: 11px; }
 
 .log-msg { color: inherit; }
 
 .log-method { color: var(--accent); font-weight: 600; }
+
+/* 截断提示: 面板为性能只渲染最近 300 行, 匹配更多时明示"导出可取全部" */
+.log-tail-hint { padding: 4px 0; margin-bottom: 2px; color: var(--text3); font-size: 11px; border-bottom: 1px dashed var(--card-border); }
+
+/* 级别筛选 chips + 模块下拉: 与搜索框同排, 服务日志头一行收纳 */
+.log-chips { display: inline-flex; gap: 4px; }
+
+.log-chip { height: 28px; padding: 0 10px; border: 1px solid var(--card-border); border-radius: 14px; background: transparent; color: var(--text2); font-size: 12px; cursor: pointer; }
+
+.log-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+/* 模块筛选: 自定义下拉(侧栏导航同款图标+文字语言, 替代被否的原生 select) */
+.log-module-menu { position: relative; }
+
+.log-module-trigger { height: 28px; padding: 0 8px 0 7px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--card-border); border-radius: 8px; background: var(--card); color: var(--text2); font-size: 12px; cursor: pointer; font-family: inherit; transition: all var(--transition); }
+
+.log-module-trigger:hover { color: var(--text); border-color: var(--accent); }
+
+.log-module-trigger.on { color: var(--accent-text); border-color: var(--accent); background: var(--accent-bg); font-weight: 600; }
+
+.log-module-trigger .ico { display: flex; align-items: center; }
+
+.log-module-trigger .chev { opacity: 0.55; }
+
+.log-module-pop { position: absolute; top: 33px; right: 0; z-index: 60; min-width: 158px; padding: 4px; background: var(--card); border: 1px solid var(--card-border); border-radius: 11px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
+
+.log-module-opt { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--text2); font-size: 12px; cursor: pointer; text-align: left; font-family: inherit; transition: background var(--transition); }
+
+.log-module-opt .ico { display: flex; align-items: center; width: 15px; justify-content: center; }
+
+.log-module-opt:hover { background: var(--card-hover); color: var(--text); }
+
+.log-module-opt.on { background: var(--accent-bg); color: var(--accent-text); font-weight: 600; }
+
+.log-module-opt .ck { margin-left: auto; }
 
 .log-st.st-ok { color: var(--success); }
 

@@ -299,7 +299,10 @@ pub(crate) async fn download(
     let Some((path, resolved_name)) = resolve_existing_async(&share, &name).await else {
         // 过 log_admit: 未认证设备可循环 404 刷满 2000 条日志环(审查 B2-4)
         if log_admit(peer) {
-            push_log_err(format!("下载失败 {name}: 文件不存在 ← {}", peer));
+            push_log_err(format!(
+                "下载失败 {name}：文件不存在 ← {}",
+                peer_display(&peer)
+            ));
         }
         return err(StatusCode::NOT_FOUND, "文件不存在");
     };
@@ -354,7 +357,10 @@ pub(crate) async fn download(
         Ok(Ok(v)) => v,
         Ok(Err((code, msg))) => {
             if log_admit(peer) {
-                push_log_err(format!("下载失败 {name}: {msg} ← {}", peer));
+                push_log_err(format!(
+                    "下载失败 {name}：{msg} ← {}",
+                    peer_display(&peer)
+                ));
             }
             return err(code, msg);
         }
@@ -458,7 +464,10 @@ pub(crate) async fn download(
     if is_partial {
         if let Err(e) = tokio_file.seek(std::io::SeekFrom::Start(start)).await {
             if log_admit(peer) {
-                push_log_err(format!("下载失败 {name}: 定位失败({e}) ← {}", peer));
+                push_log_err(format!(
+                    "下载失败 {name}：定位失败（{e}）← {}",
+                    peer_display(&peer)
+                ));
             }
             return err(StatusCode::INTERNAL_SERVER_ERROR, "读取失败");
         }
@@ -583,9 +592,9 @@ pub(crate) async fn download(
     let stream = futures_util::future::Abortable::new(base, abort_rx);
     if log_admit(peer) {
         push_log(format!(
-            "下载 {name} ({}) ← {}{}",
+            "下载 {name}（{}）← {}{}",
             humans(if is_partial { end_excl - start } else { size }),
-            peer,
+            peer_display(&peer),
             if is_partial {
                 format!(" · 续传自 {start}")
             } else {
@@ -776,7 +785,7 @@ async fn upload_inner(
         let units: usize = marker_path.as_os_str().encode_wide().count();
         if units > 259 {
             push_log_warn(format!(
-                "上传拒绝 {name}: 含标记路径过长({units} UTF-16 单元 > 260)"
+                "上传拒绝 {name}：路径过长（{units}/260 字符），请缩短目录层级或文件名"
             ));
             return err(
                 StatusCode::BAD_REQUEST,
@@ -848,10 +857,11 @@ async fn upload_inner(
             let need = size.saturating_add(UPLOAD_FREE_RESERVE_BYTES);
             if need > free {
                 push_log_warn(format!(
-                    "上传拒绝 {name}: 磁盘空间不足(需要 {} + 保留 {}，可用 {}) ← {peer}",
+                    "上传拒绝 {name}：磁盘空间不足（需要 {}，含 {} 安全余量，可用 {}）← {}",
                     humans(size),
                     humans(UPLOAD_FREE_RESERVE_BYTES),
-                    humans(free)
+                    humans(free),
+                    peer_display(&peer)
                 ));
                 return err(
                     StatusCode::BAD_REQUEST,
@@ -865,7 +875,7 @@ async fn upload_inner(
     let base_for_len = name.rsplit('/').next().unwrap_or(name.as_str());
     if base_for_len.len() + 6 > 249 {
         push_log_warn(format!(
-            "上传拒绝 {name}: 文件名过长(含 .ccup 标记超出上限)"
+            "上传拒绝 {name}：文件名过长（超出系统上限），请缩短文件名"
         ));
         return err(
             StatusCode::BAD_REQUEST,
@@ -900,7 +910,10 @@ async fn upload_inner(
         }
         if let Err(e) = tokio::fs::create_dir_all(parent).await {
             if log_admit(peer) {
-                push_log_err(format!("上传 {name}: 建目录失败({e}) ← {peer}"));
+                push_log_err(format!(
+                    "上传 {name}：创建目录失败（{e}）← {}",
+                    peer_display(&peer)
+                ));
             }
             return err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -953,7 +966,11 @@ async fn upload_inner(
             Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "创建临时文件失败"),
         };
     if log_admit(peer) {
-        push_log(format!("上传开始 {name} (声明 {}) ← {peer}", humans(size)));
+        push_log(format!(
+            "上传开始 {name}（声明大小 {}）← {}",
+            humans(size),
+            peer_display(&peer)
+        ));
     }
     let started = std::time::Instant::now();
     let mut kick = ws_kick().subscribe(); // 停服信号: 立刻中止在途上传并清理
@@ -968,16 +985,18 @@ async fn upload_inner(
         if stopping().load(Ordering::SeqCst) {
             drop(file);
             push_log_warn(format!(
-                "上传中止 {name}: 服务停止，已清理半截文件 ← {peer}"
-            ));
+                "上传中止 {name}：服务停止，已清理半截文件 ← {}",
+                    peer_display(&peer)
+                ));
             return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，上传已中止");
         }
         // 总时长上限: 空闲超时挡不住"每 119s 滴一个字节"的慢速滴流
         if started.elapsed().as_secs() > UPLOAD_MAX_DURATION_SECS {
             drop(file);
             push_log_warn(format!(
-                "上传中止 {name}: 超过总时长上限({}s)，已清理半截文件 ← {peer}",
-                UPLOAD_MAX_DURATION_SECS
+                "上传中止 {name}：超过总时长上限（{}s），已清理半截文件 ← {}",
+                UPLOAD_MAX_DURATION_SECS,
+                peer_display(&peer)
             ));
             return err(StatusCode::REQUEST_TIMEOUT, "上传超时，请重试");
         }
@@ -992,7 +1011,10 @@ async fn upload_inner(
                     continue 'upload_body;
                 }
                 drop(file);
-                push_log_warn(format!("上传中止 {name}: 服务停止，已清理半截文件 ← {peer}"));
+                push_log_warn(format!(
+                    "上传中止 {name}：服务停止，已清理半截文件 ← {}",
+                    peer_display(&peer)
+                ));
                 return err(StatusCode::SERVICE_UNAVAILABLE, "服务正在停止，上传已中止");
             }
             r = tokio::time::timeout(
@@ -1003,8 +1025,9 @@ async fn upload_inner(
                 Err(_) => {
                     drop(file);
                     push_log_warn(format!(
-                        "上传中止 {name}: 空闲超时({}s 无数据)，已清理半截文件 ← {peer}",
-                        UPLOAD_IDLE_TIMEOUT_SECS
+                        "上传中止 {name}：空闲超时（{}s 无数据），已清理半截文件 ← {}",
+                        UPLOAD_IDLE_TIMEOUT_SECS,
+                        peer_display(&peer)
                     ));
                     return err(StatusCode::GATEWAY_TIMEOUT, "上传超时，请重试");
                 }
@@ -1017,7 +1040,8 @@ async fn upload_inner(
             drop(file);
             if log_admit(peer) {
                 push_log_err(format!(
-                    "上传中断 {name}: 连接断开，已清理半截文件 ← {peer}"
+                    "上传中断 {name}：连接断开，已清理半截文件 {}",
+                    peer_display(&peer)
                 ));
             }
             return err(StatusCode::INTERNAL_SERVER_ERROR, "上传中断");
@@ -1029,8 +1053,9 @@ async fn upload_inner(
                 if free < UPLOAD_FREE_RESERVE_BYTES {
                     drop(file);
                     push_log_warn(format!(
-                        "上传中止 {name}: 磁盘剩余不足，已写入 {}，已清理半截文件 ← {peer}",
-                        humans(written)
+                        "上传中止 {name}：磁盘剩余不足，已写入 {}，已清理半截文件 ← {}",
+                        humans(written),
+                        peer_display(&peer)
                     ));
                     return err(StatusCode::INSUFFICIENT_STORAGE, "磁盘空间不足，上传已中止");
                 }
@@ -1044,7 +1069,8 @@ async fn upload_inner(
         if written.saturating_add(c.len() as u64) > size {
             drop(file);
             push_log_warn(format!(
-                "上传中止 {name}: 实际内容超过声明大小 {size} 字节，已清理半截文件 ← {peer}"
+                "上传中止 {name}：实际内容超过声明大小 {size} 字节，已清理半截文件 {}",
+                peer_display(&peer)
             ));
             return err(StatusCode::PAYLOAD_TOO_LARGE, "上传内容超过声明大小");
         }
@@ -1052,7 +1078,8 @@ async fn upload_inner(
             drop(file);
             if log_admit(peer) {
                 push_log_err(format!(
-                    "上传失败 {name}: 写入失败({e})，已清理半截文件 ← {peer}"
+                    "上传失败 {name}：写入失败（{e}），已清理半截文件 {}",
+                    peer_display(&peer)
                 ));
             }
             return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写入失败: {e}"));
@@ -1065,7 +1092,8 @@ async fn upload_inner(
             if written.saturating_sub(rate_bytes) < 128 * 1024 {
                 drop(file);
                 push_log_warn(format!(
-                    "上传中止 {name}: 速率过低(60s < 128KB)，已清理半截文件 ← {peer}"
+                    "上传中止 {name}：传输速率过低（60s 内不足 128KB），已清理半截文件 {}",
+                    peer_display(&peer)
                 ));
                 return err(
                     StatusCode::REQUEST_TIMEOUT,
@@ -1088,14 +1116,16 @@ async fn upload_inner(
         drop(file);
         if log_admit(peer) {
             push_log_err(format!(
-                "上传失败 {name}: 落盘失败({e})，已清理半截文件 ← {peer}"
+                "上传失败 {name}：写入磁盘失败（{e}），已清理半截文件 {}",
+                peer_display(&peer)
             ));
         }
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("落盘失败: {e}"));
     }
     if written != size {
         push_log_warn(format!(
-            "上传中止 {name}: 声明 {size} 字节, 实际收到 {written} 字节 ← {peer}"
+            "上传中止 {name}：声明 {size} 字节，实际收到 {written} 字节 {}",
+            peer_display(&peer)
         ));
         return err(
             StatusCode::BAD_REQUEST,
@@ -1214,14 +1244,15 @@ async fn upload_inner(
         let _ = event_bus().send(r#"{"type":"files:changed","action":"uploaded"}"#.into());
         if log_admit(peer) {
             push_log_ok(format!(
-                "上传完成 {candidate} ({}，{}ms{}) ← {peer}",
+                "上传完成 {candidate}（{}，用时 {}ms{}）← {}",
                 humans(written),
                 elapsed_ms,
                 if candidate != dest_name {
                     format!("，改名自 {dest_name}")
                 } else {
                     String::new()
-                }
+                },
+                peer_display(&peer)
             ));
         }
         Ok::<_, std::io::Error>(candidate)
@@ -1839,7 +1870,7 @@ pub(crate) async fn delete_file(
                 not_found()
             } else {
                 if log_admit(peer) {
-                    push_log_err(format!("删除失败 {name}: {e} ← {}", peer));
+                    push_log_err(format!("删除失败 {name}: {e} ← {}", peer_display(&peer)));
                 }
                 err(StatusCode::INTERNAL_SERVER_ERROR, format!("删除失败: {e}"))
             }

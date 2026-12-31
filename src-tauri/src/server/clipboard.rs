@@ -58,7 +58,7 @@ pub(crate) fn schedule_clip_save(seq: u64, json: Option<Vec<u8>>) {
             CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
         } else {
             // 不推进序号: 下一次更高序号的快照仍会重试, 同时必须让用户看到失败。
-            push_log_err("共享剪贴板落盘失败：请检查磁盘空间/权限".into());
+            push_log_err("共享剪贴板保存失败：请检查磁盘空间和权限".into());
         }
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -90,7 +90,7 @@ pub fn flush_persistents() {
                 if write_secret_atomic(path, &json).is_ok() {
                     FILE_SAVED_SEQ.store(seq, Ordering::SeqCst);
                 } else {
-                    push_log_err("文件历史落盘失败".into());
+                    push_log_err("文件历史保存失败".into());
                 }
             }
         }
@@ -112,7 +112,7 @@ pub fn flush_persistents() {
                 if write_secret_atomic(path, &json).is_ok() {
                     CLIP_SAVED_SEQ.store(seq, Ordering::SeqCst);
                 } else {
-                    push_log_err("共享剪贴板落盘失败".into());
+                    push_log_err("共享剪贴板保存失败".into());
                 }
             }
         }
@@ -123,7 +123,7 @@ pub fn flush_persistents() {
     };
     if let Some(json) = ledger {
         if write_secret_atomic(&upload_results_file(), &json).is_err() {
-            push_log_warn("上传回执账本落盘失败，响应丢失重试可能产生重复文件".into());
+            push_receipt_persist_fail();
         }
     }
     // 设备绑定/最近设备/地址簿的常规保存有 3-5s 合并窗口; 退出前必须补一次,

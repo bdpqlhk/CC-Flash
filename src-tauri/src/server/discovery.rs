@@ -366,7 +366,7 @@ pub(crate) fn schedule_device_nickname_save() {
             serde_json::to_vec(&*m).unwrap_or_default()
         };
                 if write_secret_atomic(&path, json.as_slice()).is_err() {
-                    push_log_warn("设备昵称注册表落盘失败".into());
+                    push_log_warn("设备昵称保存失败".into());
                 }
     });
 }
@@ -477,7 +477,7 @@ pub(crate) fn schedule_peer_cache_save() {
             }
         };
                 if write_secret_atomic(&path, &json).is_err() {
-                    push_log_warn("最近设备缓存落盘失败".into());
+                    push_log_warn("最近设备列表保存失败".into());
                 }
     });
 }
@@ -770,7 +770,7 @@ fn fav_write_locked(path: &Path, seq: u64, json: &[u8]) {
     }
     if let Err(e) = write_secret_atomic(path, json) {
         // 持久化失败必须回报: 否则收藏在重启后静默丢失(第三轮终局 P3)
-        push_log_warn(format!("地址簿写盘失败, 重启后需重新添加: {e}"));
+        push_log_warn(format!("地址簿保存失败，重启后需重新添加（{e}）"));
         return;
     }
     fav_saved().store(seq, std::sync::atomic::Ordering::SeqCst);
@@ -1085,7 +1085,7 @@ pub(crate) fn scan_if_silent(manual: bool) {
                 desc.join(", ")
             ),
         );
-        push_log(format!("附近设备零确认，自动扫描网段: {}", desc.join(", ")));
+        push_log(format!("附近设备零确认，自动扫描网段：{}", desc.join("、")));
         send_subnet_probes(&ranges);
     });
 }
@@ -1158,7 +1158,7 @@ pub(crate) fn schedule_peer_bindings_save() {
         };
         // TOFU 绑定表是安全机制: 写失败后重启即回空, 90s 抢注保护窗口静默重开, 必须留痕
         if let Err(e) = write_secret_atomic(&path, &json) {
-            push_log_err(format!("设备绑定表写盘失败, 重启后身份保护将重置: {e}"));
+            push_log_err(format!("设备绑定记录保存失败，重启后身份保护将重置（{e}）"));
         }
     });
 }
@@ -2549,7 +2549,7 @@ pub(crate) fn ensure_discovery() {
             "发现端口 {DISCOVERY_PORT}-{DISCOVERY_PORT_LAST} 均被占用或不可用: {last_err}"
         ));
         push_log_warn(format!(
-            "局域网多播发现不可用(端口 {DISCOVERY_PORT}-{DISCOVERY_PORT_LAST}): {last_err}"
+            "局域网设备发现不可用（端口 {DISCOVERY_PORT}-{DISCOVERY_PORT_LAST}）：{last_err}"
         ));
         return;
     };
@@ -2592,7 +2592,7 @@ pub(crate) fn ensure_discovery() {
         if !joined {
             set_discovery_error("加入局域网多播组失败，其他 CC Flash 设备可能无法自动出现");
             push_log_warn(
-                "局域网多播发现加入组播组失败，其他 CC Flash 设备可能无法自动出现".into(),
+                "局域网设备自动发现不可用，其他 CC Flash 设备可能无法自动出现".into(),
             );
         }
 
@@ -2601,7 +2601,7 @@ pub(crate) fn ensure_discovery() {
             Err(e) => {
                 DISCOVERY_STARTED.store(false, Ordering::SeqCst);
                 set_discovery_error(format!("多播监听初始化失败: {e}"));
-                push_log_warn(format!("局域网多播监听初始化失败: {e}"));
+                push_log_warn(format!("设备发现初始化失败：{e}"));
                 return;
             }
         };
@@ -2982,7 +2982,7 @@ pub(crate) async fn discovery_probe(
                 "探测包发送失败，请检查服务是否运行",
             );
         }
-        push_log(format!("手动单播探测 {ip} ← {peer}"));
+        push_log(format!("手动单播探测 {ip} ← {}", peer_display(&peer)));
         discovery_log_push("probe", &ip.to_string(), "", "手动单播探测".into());
         return Json(serde_json::json!({
             "ok": true, "port": discovery_active_port(), "target": ip.to_string()
@@ -3253,7 +3253,7 @@ pub(crate) fn schedule_upload_results_save() {
                 // 原子写: 直接 write 掉电会留半截 JSON, 启动解析失败按空账本
                 // 处理, 之后响应丢失重试会生成 xxx(1) 重复文件。
                 if write_secret_atomic(&upload_results_file(), &bytes).is_err() {
-                    push_log_warn("上传回执账本落盘失败，响应丢失重试可能产生重复文件".into());
+                    push_receipt_persist_fail();
                 }
             }
         });
@@ -3828,11 +3828,18 @@ pub(crate) async fn log_middleware(
                     remember_ticket(&id, &ticket, peer);
                 }
                 // 分支提前 return 会跳过末尾的请求日志: 一次性分享链接被谁消费必须留审计痕迹
-                // (只记文件路径与状态, 票据值不进日志)
-                push_log(format!(
-                    "{method} /api/download{raw_path} (分享票据) → {} ← {peer}",
-                    res.status().as_u16()
-                ));
+                // (只记文件路径与状态, 票据值不进日志); 失败记 err 级, 面板一行见成败
+                let ticket_name =
+                    percent_encoding::percent_decode_str(&raw_path).decode_utf8_lossy();
+                push_log_lvl_mod(
+                    "文件传输",
+                    if res.status().is_success() { "info" } else { "err" },
+                    format!(
+                        "下载 {ticket_name}（分享链接）→ {} ← {}",
+                        res.status().as_u16(),
+                        peer_display(&peer)
+                    ),
+                );
                 return res;
             }
             // 已消费票据的后续 Range 请求(分段预览/断点续传): 同票、同 IP、同文件、
@@ -4043,9 +4050,11 @@ pub(crate) async fn log_middleware(
         || (path == "/api/upload" && method == "POST" && res.status().is_success())
         // 成功下载同样可被高频刷屏, 挤掉 PIN 锁定等安全事件; 只按来源采样记录
         || (path.starts_with("/api/download/") && res.status().is_success() && !log_admit(peer))
-        // 审计防洪水: 4xx 失败请求按来源限流(每 IPv4/IPv6-/64 每分钟 60 条),
-        // 否则未认证设备可用 2000+ 次 404 把 PIN 锁定/删除等安全事件挤出日志环
-        || (res.status().is_client_error() && !log_admit(peer));
+        // 审计防洪水: 4xx/5xx 失败请求按来源限流(每 IPv4/IPv6-/64 每分钟 60 条),
+        // 否则未认证设备可用 2000+ 次 404 把 PIN 锁定/删除等事件挤出日志环,
+        // handler bug 的 500 循环也能刷满 err 预留环
+        || ((res.status().is_client_error() || res.status().is_server_error())
+            && !log_admit(peer));
     if !noisy {
         let ms = started.elapsed().as_millis();
         let size = res
@@ -4061,18 +4070,79 @@ pub(crate) async fn log_middleware(
         } else {
             format!("{nick}(自称)·{device}")
         };
-        let q = if query.is_empty() {
-            String::new()
+        // 失败请求(4xx/5xx)记 err 级: 面板一行即见成败; err 落独立预留环,
+        // 洪水挤不掉 warn 安全事件。5xx 的采样在上方 noisy 判定里。
+        let level = if res.status().is_client_error() || res.status().is_server_error() {
+            "err"
         } else {
-            format!("?{}", mask_pin(&query))
+            "info"
         };
-        push_log(format!(
-            "{method} {path}{q} → {} {size} {ms}ms ← {} ({who})",
-            res.status().as_u16(),
-            peer
-        ));
+        let (module, line) = match request_desc(method.as_str(), &path) {
+            // 常用端点人话化: "下载 照片.png → 200 · 1.2 MB · 34ms ← 本机（…）"
+            Some((module, d)) => (
+                module,
+                format!(
+                    "{d} → {} · {size} · {ms}ms ← {}（{who}）",
+                    res.status().as_u16(),
+                    peer_display(&peer)
+                ),
+            ),
+            // 未知路径回退原始形态(保留脱敏后的查询串), 归"服务"模块
+            None => {
+                let q = if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("?{}", mask_pin(&query))
+                };
+                (
+                    "服务",
+                    format!(
+                        "{method} {path}{q} → {} {size} {ms}ms ← {}（{who}）",
+                        res.status().as_u16(),
+                        peer_display(&peer)
+                    ),
+                )
+            }
+        };
+        push_log_lvl_mod(module, level, line);
     }
     res
+}
+
+/// 请求行的通俗描述: 常用端点映射人话动词, 未知路径返回 None(调用方按原样记)。
+/// 文件名经百分号解码; 注入消毒(CR/LF 剥除)与长度截断由 push_log_lvl 统一兜底。
+/// 返回 (功能模块, 通俗描述): 模块按请求类别归属, 让模块筛选真正可用。
+fn request_desc(method: &str, path: &str) -> Option<(&'static str, String)> {
+    let tail_name = |prefix: &str| -> Option<String> {
+        let raw = path.strip_prefix(prefix)?;
+        if raw.is_empty() {
+            return None;
+        }
+        Some(percent_encoding::percent_decode_str(raw).decode_utf8_lossy().to_string())
+    };
+    match (method, path) {
+        ("GET", p) if p.starts_with("/api/download/") => {
+            Some(("文件传输", format!("下载 {}", tail_name("/api/download/")?)))
+        }
+        ("DELETE", p) if p.starts_with("/api/delete-bound/") => {
+            Some(("文件传输", format!("删除文件 {}", tail_name("/api/delete-bound/")?)))
+        }
+        ("DELETE", p) if p.starts_with("/api/delete/") => {
+            Some(("文件传输", format!("删除文件 {}", tail_name("/api/delete/")?)))
+        }
+        ("POST", "/api/upload") => Some(("文件传输", "上传文件".into())),
+        ("POST", "/api/upload_cancel") => Some(("文件传输", "取消上传".into())),
+        ("POST", "/api/share-ticket") => Some(("文件传输", "申请分享链接".into())),
+        ("POST", "/api/media-session") => Some(("文件传输", "申请视频播放会话".into())),
+        ("POST", "/api/chat") => Some(("聊天", "发送消息".into())),
+        ("DELETE", p) if p.starts_with("/api/chat/") => Some(("聊天", "删除消息".into())),
+        ("POST", "/api/clipboard") => Some(("剪贴板", "更新共享剪贴板".into())),
+        ("DELETE", "/api/clipboard") => Some(("剪贴板", "清空共享剪贴板".into())),
+        ("POST", "/api/discovery/probe") => Some(("设备发现", "探测局域网设备".into())),
+        ("GET", "/api/receiver-check") => Some(("设备发现", "接收端连通性自检".into())),
+        ("GET", "/ws") => Some(("实时通道", "建立实时通道".into())),
+        _ => None,
+    }
 }
 
 /// P3-1 可测化单测: 纯解析/纯决策层的对抗性用例。

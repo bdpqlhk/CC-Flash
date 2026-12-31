@@ -58,6 +58,7 @@ export const API = {
   info: "/api/info",
   logs: "/api/control/logs",
   logsClear: "/api/control/logs/clear",
+  uiLog: "/api/ui-log",
   ws: "/ws",
 };
 

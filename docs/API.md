@@ -47,8 +47,9 @@
 | GET | `/api/control/status` | 服务状态 | **仅回环** |
 | POST | `/api/control/start` | 启动服务 | **仅回环/壳命令** |
 | POST | `/api/control/stop` | 停止服务 | **仅回环/壳命令** |
-| GET | `/api/control/logs` | 服务日志 | **仅回环** |
+| GET | `/api/control/logs` | 服务日志（环形缓冲 2000 条；条目含 ts/level/module/loc/msg） | **仅回环** |
 | POST | `/api/control/logs/clear` | 清空日志 | **仅回环** |
+| POST | `/api/ui-log` | 前端关键异常上报进服务日志（`{ctx,msg,level}`，level ∈ err/warn/info） | **仅回环** + 全局限流（60 条/分） |
 | GET | `/favicon.ico` | 站点图标 | 内嵌 PNG |
 | GET | `/*` | 静态前端/PWA | CSP/安全头；fallback |
 

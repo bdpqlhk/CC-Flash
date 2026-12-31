@@ -252,7 +252,7 @@ pub(crate) fn pin_admit(peer: std::net::IpAddr, ok: bool) -> bool {
             // 锁定窗从此刻开始(此后窗口内该 IP 一律 429): 桌面日志给出明确安全事件。
             // 次数用 n(含本次)而非自增前值 —— 否则第 8 次失败日志写成 7 次
             push_log_warn(format!(
-                "访问码连续输错 {n} 次，已锁定 {peer}，{}s 内拒绝重试(指数退避)",
+                "访问码连续输错 {n} 次，已暂时拒绝 {peer} 访问（{}s 内不接受重试）",
                 PIN_FAIL_BASE_SECS
             ));
         }
@@ -285,7 +285,7 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
         *access_pin().lock().unwrap_or_else(|e| e.into_inner()) = None;
         clear_share_tickets(); // 关闭保护: 已签发的下载凭证一并作废
         let _ = ws_kick().send(()); // 关闭/开启令牌都重新握手: 旧 WS 不得继续订阅
-        push_log_warn("访问令牌已关闭 —— 局域网设备不再需要配对".into());
+        push_log_warn("访问令牌已关闭：局域网设备不再需要配对即可访问".into());
         return serde_json::json!({ "ok": true });
     }
     let pin = new_pin();
@@ -294,7 +294,7 @@ pub fn set_access_pin_cmd(enable: bool) -> serde_json::Value {
     // 重启后读不到文件，保护静默消失（比没有保护更危险）
     if let Err(e) = install_pin(&pin) {
         push_log_err(format!(
-            "访问令牌开启失败: 无法写入 {} ({e})",
+            "访问令牌开启失败：无法写入 {}（{e}）",
             path.display()
         ));
         return serde_json::json!({

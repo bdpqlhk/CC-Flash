@@ -1210,7 +1210,7 @@ pub fn run() {
                         }
                         Err(e) => {
                             eprintln!("[wft] 服务启动失败: {e}");
-                            crate::server::push_log_err(format!("服务自启动失败: {e}"));
+                            crate::server::push_log_err(format!("服务自启动失败：{e}"));
                         }
                     }
                 });
