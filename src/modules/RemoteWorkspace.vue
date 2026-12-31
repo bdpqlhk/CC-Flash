@@ -182,7 +182,7 @@ const topTitle = computed(() => ({
 })[screen.value] || "远程设备");
 const topSubtitle = computed(() => {
   // 页头形态与消息发送页对齐(12-27 用户口径: 三页页头完全一致); 服务状态由右上角徽标承担
-  if (screen.value === "home") return serviceOnline.value ? "通过连接码或附近设备发现，即可建立远程控制连接" : "请先打开服务中心";
+  if (screen.value === "home") return serviceOnline.value ? "在同一局域网下，通过连接码或附近设备发现，即可建立远程控制连接" : "请先打开服务中心";
   return "连接状态、隐私与系统权限";
 });
 const topPillTone = computed(() => {
