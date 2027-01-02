@@ -20,6 +20,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # 与 ci-build-dmg.sh/release.yml 的显式 features 组合对齐(见 scripts/ 与 workflow)。
 default = ["share-desktop", "share-device-id", "phone-mirror"]
 # 桌面共享控制面：关闭后不注册 viewer 路由，Tauri 命令返回 feature-unavailable。
+# 注意(2027-01-01 深检 P2 记录项): 该 feature 不可单独关闭——engine_pack 依赖
+# phone-mirror 的 component_store/process、controller_window 依赖 share-device-id
+# 的 auto_reconnect，均以 #[cfg(desktop)](无 feature 门)引用；不带这两个 feature
+# 的桌面组合会编译失败。发版矩阵(default/dist-full/android)不受影响；如需真正
+# 可分解，须为上述引用补同款 feature 门控。
 share-desktop = []
 # 设备身份与可信设备库。私钥进入系统安全存储，不写入普通配置文件。
 share-device-id = [

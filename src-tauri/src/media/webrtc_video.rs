@@ -424,10 +424,27 @@ impl Drop for VideoTransport {
             return;
         }
         self.stopped.store(true, Ordering::Release);
-        // 优雅停止: 发 Stop → 宽限 → kill(引擎挂死兜底) → 收尸防僵尸。
-        let _ = self.send_command(&VideoCommand::Stop {
-            v: VIDEO_PROTOCOL_VERSION,
-        });
+        // 优雅停止(尽力而为, 不等待): Stop 写经 detach 线程尝试 —— send_command
+        // 路径(锁内 write_all 无超时)在"引擎挂死 + 管道满"时会永等, Drop 走到
+        // kill 兜底就永远执行不到(2027-01-01 深检 P2)。detach 线程阻塞在写上时
+        // 随引擎 kill 管道断开自然解除; 引擎健康时写立即完成, 优雅停止照常生效。
+        {
+            let stdin = std::sync::Arc::clone(&self.stdin);
+            if let Ok(payload) = serde_json::to_vec(&VideoCommand::Stop {
+                v: VIDEO_PROTOCOL_VERSION,
+            }) {
+                let _ = std::thread::Builder::new()
+                    .name("mirror-engine-stop".into())
+                    .spawn(move || {
+                        let mut guard = stdin.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(stdin) = guard.as_mut() {
+                            let _ = stdin.write_all(&payload);
+                            let _ = stdin.write_all(b"\n");
+                            let _ = stdin.flush();
+                        }
+                    });
+            }
+        }
         std::thread::sleep(STOP_GRACE);
         if let Some(mut child) = self
             .child
@@ -438,7 +455,11 @@ impl Drop for VideoTransport {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = self.stdin.lock().unwrap_or_else(|p| p.into_inner()).take();
+        // try_lock: 拿不到说明 Stop 写线程仍阻塞在管道上, 引擎 kill 后管道断开
+        // 该线程自然退出 —— 主路径绝不等它
+        if let Ok(mut guard) = self.stdin.try_lock() {
+            guard.take();
+        }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }

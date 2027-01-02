@@ -494,6 +494,62 @@ pub async fn share_trusted_device_revoke_cmd(
     }
 }
 
+/// 本地备注名(rename): 仅改本机显示备注(localName), 不影响对方自报名与信任状态。
+/// 空串 = 清除备注(展示回退自报名)。name 长度校验在 trust_store::rename 内。
+#[tauri::command]
+pub async fn share_trusted_device_rename_cmd(
+    window: tauri::WebviewWindow,
+    device_id: String,
+    name: String,
+) -> Value {
+    if let Err(error) = main_window_only(&window) {
+        return error;
+    }
+    #[cfg(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            use super::trust_store::{trust_store_lock, TrustedDeviceStore};
+            let _guard = trust_store_lock();
+            let mut store = match TrustedDeviceStore::load_default() {
+                Ok(store) => store,
+                Err(error) => return error_value(error.code, error.message),
+            };
+            if let Err(error) = store.rename(&device_id, &name) {
+                return error_value(error.code, error.message);
+            }
+            super::supervisor().record_identity_audit(
+                "identity-rename",
+                "ok",
+                format!("device={device_id} nameLen={}", name.trim().chars().count()),
+            );
+            let mut value = store.list_json(false);
+            if let Some(object) = value.as_object_mut() {
+                object.insert("ok".into(), Value::Bool(true));
+                object.insert("renamedDeviceId".into(), Value::String(device_id.clone()));
+            }
+            value
+        })
+        .await
+        .unwrap_or_else(|error| {
+            error_value(
+                "trust-task-failed",
+                format!("重命名可信设备任务执行失败: {error}"),
+            )
+        });
+    }
+    #[cfg(not(all(
+        feature = "share-device-id",
+        not(any(target_os = "android", target_os = "ios"))
+    )))]
+    {
+        let _ = (device_id, name);
+        unavailable()
+    }
+}
+
 #[tauri::command]
 pub async fn share_pairing_create_cmd(window: tauri::WebviewWindow) -> Value {
     if let Err(error) = main_window_only(&window) {

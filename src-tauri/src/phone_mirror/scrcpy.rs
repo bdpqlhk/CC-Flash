@@ -722,15 +722,24 @@ fn write_server_resource(app_data_dir: &Path) -> Result<PathBuf, String> {
 fn spawn_log_reader(mut stream: impl Read + Send + 'static, output: Arc<Mutex<String>>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(&mut stream);
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
-            let mut text = lock_recover(&output);
-            if text.len() >= MAX_LOG_BYTES {
-                text.clear();
+        let mut buf = Vec::new();
+        loop {
+            // 单行硬上限 4KB: read_line 会先把整行读进 String, 设备端一行无换行
+            // 输出即可把宿主内存无界放大(2027-01-01 深检 P2, worker.rs take 同款教训)
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                if buf.len() > 4096 {
+                    buf.truncate(4096);
+                }
+                let mut text = lock_recover(&output);
+                if text.len() >= MAX_LOG_BYTES {
+                    text.clear();
+                }
+                text.push_str(String::from_utf8_lossy(&buf).chars().take(500).collect::<String>().trim_end());
+                text.push('\n');
+            } else {
+                break;
             }
-            text.push_str(line.chars().take(500).collect::<String>().trim_end());
-            text.push('\n');
-            line.clear();
         }
     });
 }

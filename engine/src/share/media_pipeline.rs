@@ -150,7 +150,7 @@ impl MediaPipeline {
                 self.force_keyframe_next = false;
             }
             let timestamp_ms = frame.timestamp.as_millis().min(u64::MAX as u128) as u64;
-            let packet = encoder.encode_rgba(frame.raw, frame.width, frame.height, timestamp_ms)?;
+            let packet = encoder.encode_rgba(&frame.raw, frame.width, frame.height, timestamp_ms)?;
             let packet_ready = packet.is_some();
             let stats = encoder.stats();
             let report_due = self

@@ -330,34 +330,26 @@ fn decompress_to(pack: &Path, out: &Path) -> Result<(), String> {
 /// 引擎不可用时返回 None(调用方降级为静态主屏幕项); 引擎僵死时 5s 超时收割,
 /// 避免调用线程随子进程永久挂起(深检 P2-4)。
 pub(crate) fn list_sources(data_dir: &Path) -> Option<serde_json::Value> {
-    use std::io::Read;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let engine = engine_executable(data_dir)?;
-    let mut child = std::process::Command::new(engine)
+    let mut command = std::process::Command::new(engine);
+    command
         .arg("--list-sources")
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() > deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return None,
-        }
-    };
-    if !status.success() {
+        .stderr(std::process::Stdio::null());
+    // run_with_timeout: 双管道独立线程排空 —— 原实现先 try_wait 后 read stdout,
+    // 枚举 JSON 超过管道缓冲(64KB)时与子进程互等, 多显示器大桌面必然触发
+    // 5s 降级为仅主屏(2027-01-01 深检 P2, process.rs 同款教训)
+    let output = crate::phone_mirror::process::run_with_timeout(
+        command,
+        Duration::from_secs(5),
+        "引擎窗口枚举超时",
+    )
+    .ok()?;
+    if !output.success {
         return None;
     }
-    let mut stdout = String::new();
-    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
-    serde_json::from_str(stdout.trim()).ok()
+    serde_json::from_str(output.stdout.trim()).ok()
 }
 
 #[cfg(test)]

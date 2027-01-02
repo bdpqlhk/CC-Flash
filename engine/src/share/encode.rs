@@ -229,7 +229,7 @@ mod tests {
         let started = Instant::now();
         for index in 0..frames {
             let packet = pipeline
-                .encode_rgba(frame.clone(), 1920, 1080, index * 33)
+                .encode_rgba(&frame.clone(), 1920, 1080, index * 33)
                 .expect("encode HD frame");
             if let Some(packet) = packet {
                 encoded += 1;
@@ -286,7 +286,7 @@ mod tests {
         for frame in 0..5_u64 {
             pipeline.force_keyframe().expect("force keyframe");
             packet = pipeline
-                .encode_rgba(gradient_rgba(128, 72), 128, 72, frame * 33)
+                .encode_rgba(&gradient_rgba(128, 72), 128, 72, frame * 33)
                 .expect("encode");
             if packet.is_some() {
                 break;

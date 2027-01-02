@@ -59,7 +59,9 @@ CI Secrets 只以名称出现：`APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWOR
 
 另有仓库 **Variable**（Settings → Secrets and variables → Actions → Variables，非 Secret）：`ANDROID_RELEASE_CERT_SHA256` —— Android 发布门禁必需（缺失即 android leg 失败），值为 64 位十六进制（无冒号）的 Signer #1 证书 SHA-256 指纹；从历史可信安装包读取（`keytool -printcert -jarfile <apk>`），不要从本次构建取值；更换签名证书时必须同步更新。
 
-Release 说明按安装包的实际校验结果自动标注：macOS Apple Silicon 和 Intel 分别报告最终 DMG/应用签名、公证与票据装订，Windows x64 报告 Authenticode。macOS 可选校验失败或结果缺失、以及 Windows 未配置证书时，仍可按正式版发布，但必须提示未验证项及 Gatekeeper / SmartScreen 风险；全部通过时移除旧提示。已配置 Windows 证书但签名校验失败，或 Windows 校验结果缺失，Release 保持草稿。最终 DMG 结构校验、Android 发布签名和资产清单仍是硬门禁。
+Release 说明按安装包的实际校验结果自动标注：macOS Apple Silicon 和 Intel 分别报告最终 DMG/应用签名、公证与票据装订，Windows x64 报告 Authenticode。macOS 可选校验失败或结果缺失、以及 Windows 未配置证书时，仍可按正式版发布，但必须提示未验证项及 Gatekeeper / SmartScreen 风险；全部通过时移除旧提示。已配置 Windows 证书但签名校验失败，或 Windows 校验结果缺失，Release 保持草稿。最终 DMG 结构校验和资产清单仍是硬门禁。
+
+Android 签名策略（2027-01-01 调整为"报警不阻塞"）：四个 `ANDROID_KEYSTORE_*` Secrets 配齐时走发布证书签名（可覆盖升级）；**任一缺失时不再拒绝构建**——CI 打 `::warning::` 显著警告并回退 debug 证书签 release 包（可安装可分发，但**无法与正式签名包覆盖升级，升级需卸载重装**），`verify-release-apk.py` 经 `ALLOW_DEBUG_SIGNED=1` 放宽证书断言（包名/版本/SDK/ABI/单签名者/v2v3 方案/非 debuggable 照验）。兜底包必须在 Release 说明显著标注。Secrets 补齐后重发即自动恢复发布签名。`ANDROID_RELEASE_CERT_SHA256` Variable 的要求不变。
 
 ## 4. 发版前
 

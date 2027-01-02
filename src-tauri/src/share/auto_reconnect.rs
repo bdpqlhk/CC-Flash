@@ -258,6 +258,13 @@ async fn monitor(app: tauri::AppHandle, mut target: ReconnectTarget, cancel: Arc
         attempt = attempt.saturating_add(1);
         match reconnect(&target).await {
             Ok((share_url, request_id)) => {
+                // reconnect 在飞期间(HTTP 最长 25s)可能已被 stop()/begin()(用户连了新设备)
+                // 打断(cancel 置位): 此时无条件写 running 会覆盖新连接的运行目标,
+                // 且会把控制窗口导航到旧宿主 —— 丢弃本次结果并退出
+                // (2027-01-01 深检 P1: running 槽覆盖竞态)
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
                 target.request_id = request_id;
                 lock_state().running = Some(target.clone());
                 let window = app.get_webview_window(super::controller_window::CONTROLLER_WINDOW_LABEL);
@@ -311,6 +318,9 @@ async fn monitor(app: tauri::AppHandle, mut target: ReconnectTarget, cancel: Arc
                     // 统一收尾; 地址只经发现刷新一次(DHCP 换址), 之后按退避继续拨号
                     if !refreshed_address {
                         refreshed_address = true;
+                        if cancel.load(Ordering::SeqCst) {
+                            return;
+                        }
                         if let Ok(host_url) =
                             refresh_host_url(&target.host_device_id, &target.host_public_key).await
                         {

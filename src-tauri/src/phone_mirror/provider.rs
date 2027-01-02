@@ -332,7 +332,11 @@ impl MirrorProvider for AndroidProvider {
     }
 
     fn shutdown(&self) {
-        self.adb.stop_server();
+        // 不再 kill-server(2027-01-01 深检 P2): 5037 是系统全局共享 server,
+        // 用户可能同时有 Android Studio/其他 adb 工具 —— 退出时杀掉会打断
+        // 它们; 反之外部 kill-server 也只影响进行中的扫描, 投屏会话
+        // (forward/shell) 经独立通道不受影响。CC Flash 自身不驻留 adb 进程。
+        let _ = &self.adb;
     }
 
     fn diagnostics(&self) -> Value {

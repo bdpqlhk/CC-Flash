@@ -294,7 +294,7 @@ impl H264Pipeline {
 
     pub(crate) fn encode_rgba(
         &mut self,
-        raw: Vec<u8>,
+        raw: &[u8],
         width: u32,
         height: u32,
         timestamp_ms: u64,
@@ -309,7 +309,7 @@ impl H264Pipeline {
             self.options.max_width,
             self.options.max_height,
         );
-        let image = resize_rgba(&raw, width, height, target_width, target_height)?;
+        let image = resize_rgba(raw, width, height, target_width, target_height)?;
 
         // BGRA 像素缓冲: RGBA → BGRA 逐行写入(处理 VT 的行 stride)
         let mut pixel_buffer: CVPixelBufferRef = std::ptr::null_mut();
@@ -605,9 +605,11 @@ fn resize_rgba(
     height: u32,
     target_width: u32,
     target_height: u32,
-) -> Result<Vec<u8>, String> {
+) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    // 无缩放分支零拷贝(1080p 每帧约 8MB, 60fps 即 ~500MB/s 白耗带宽);
+    // 消费方只做只读切片, Cow 借用即可(2027-01-01 深检 P2)
     if width == target_width && height == target_height {
-        return Ok(raw.to_vec());
+        return Ok(std::borrow::Cow::Borrowed(raw));
     }
     let img = xcap::image::RgbaImage::from_raw(width, height, raw.to_vec())
         .ok_or_else(|| "无法创建 RGBA 帧".to_string())?;
@@ -617,7 +619,7 @@ fn resize_rgba(
         target_height,
         xcap::image::imageops::FilterType::Triangle,
     );
-    Ok(resized.into_raw())
+    Ok(std::borrow::Cow::Owned(resized.into_raw()))
 }
 
 
@@ -654,7 +656,7 @@ mod vt_tests {
         // 首帧(关键帧): 必须产出含 SPS(NAL type 7) 的 AnnexB 输出
         eprintln!("[vt] 编码首帧…");
         let first = pipeline
-            .encode_rgba(synthetic_frame(1280, 720), 1280, 720, 0)
+            .encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 0)
             .expect("首帧编码失败")
             .expect("首帧必须有输出");
         eprintln!("[vt] 首帧输出 {}B keyframe={}", first.data.len(), first.keyframe);
@@ -669,7 +671,7 @@ mod vt_tests {
 
         // 第二帧(非关键帧): 有输出且无 SPS 前置
         let second = pipeline
-            .encode_rgba(synthetic_frame(1280, 720), 1280, 720, 33)
+            .encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 33)
             .expect("第二帧编码失败")
             .expect("第二帧必须有输出");
         assert!(!second.keyframe, "非强制帧不应为关键帧");
@@ -690,10 +692,10 @@ mod vt_tests {
             max_fps: 30.0,
         })
         .expect("创建失败");
-        pipeline.encode_rgba(synthetic_frame(1280, 720), 1280, 720, 0).expect("首帧").expect("首帧输出");
+        pipeline.encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 0).expect("首帧").expect("首帧输出");
         pipeline.force_keyframe().expect("请求关键帧");
         let forced = pipeline
-            .encode_rgba(synthetic_frame(1280, 720), 1280, 720, 1000)
+            .encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 1000)
             .expect("强关键帧编码失败")
             .expect("强关键帧必须有输出");
         assert!(forced.keyframe, "强关键帧应标记 keyframe");
@@ -714,8 +716,8 @@ mod vt_tests {
             max_fps: 30.0,
         })
         .expect("创建失败");
-        let _ = pipeline.encode_rgba(synthetic_frame(1280, 720), 1280, 720, 0).expect("帧1");
-        let _ = pipeline.encode_rgba(synthetic_frame(1280, 720), 1280, 720, 33).expect("帧2");
+        let _ = pipeline.encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 0).expect("帧1");
+        let _ = pipeline.encode_rgba(&synthetic_frame(1280, 720), 1280, 720, 33).expect("帧2");
         let stats = pipeline.stats();
         assert_eq!(stats.frames, 2);
         assert_eq!(stats.width, 1280);

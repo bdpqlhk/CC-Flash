@@ -348,6 +348,50 @@ pub(crate) fn evict_oldest_nicknames(m: &mut DeviceNickMap) -> bool {
     removed
 }
 
+// ---- 三表持久化仲裁(2027-01-01 深检 P2): peer_bindings(TOFU 安全表)/peer_cache/
+// device_nicknames 与 favorites/upload_results 同款 "快照+取号同临界区 + 专用保存锁 +
+// seq 仲裁" —— 此前三表 PENDING 先清后写且 flush 直写无互斥, 退出/停服 flush 与合并
+// 窗口调度写重叠时旧快照覆盖新快照(bindings 丢绑定 → 90s 抢注保护窗口静默重开) ----
+macro_rules! seq_save_kit {
+    ($saved:ident, $lock:ident) => {
+        pub(crate) fn $saved() -> &'static std::sync::atomic::AtomicU64 {
+            static SAVED: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+            SAVED.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+        }
+        pub(crate) fn $lock() -> &'static Mutex<()> {
+            static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            LOCK.get_or_init(|| Mutex::new(()))
+        }
+    };
+}
+pub(crate) fn persist_take_seq() -> u64 {
+    static SEQ: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    SEQ.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1
+}
+pub(crate) fn persist_write_locked(
+    lock: &Mutex<()>,
+    saved: &std::sync::atomic::AtomicU64,
+    path: &std::path::Path,
+    seq: u64,
+    bytes: &[u8],
+    warn: &str,
+) {
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if saved.load(std::sync::atomic::Ordering::SeqCst) >= seq {
+        return; // 已有更新快照落盘, 旧快照直接丢弃
+    }
+    if let Err(e) = write_secret_atomic(path, bytes) {
+        push_log_warn(format!("{warn}（{e}）"));
+        return;
+    }
+    saved.store(seq, std::sync::atomic::Ordering::SeqCst);
+}
+seq_save_kit!(bindings_saved, bindings_write_lock);
+seq_save_kit!(peer_cache_saved, peer_cache_write_lock);
+seq_save_kit!(nickname_saved, nickname_write_lock);
+
 pub(crate) fn schedule_device_nickname_save() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static PENDING: AtomicBool = AtomicBool::new(false);
@@ -360,14 +404,20 @@ pub(crate) fn schedule_device_nickname_save() {
         let Some(path) = device_nickname_file() else {
             return;
         };
-        // 锁内只序列化, fsync 在锁外: 慢盘上持锁写盘会阻塞 UDP 收包线程的昵称登记
-        let json = {
+        // 锁内只序列化+取号(fsync 在锁外由仲裁写承担): 慢盘上持数据锁写盘会阻塞
+        // UDP 收包线程的昵称登记
+        let (seq, json) = {
             let m = device_nicknames().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*m).unwrap_or_default()
+            (persist_take_seq(), serde_json::to_vec(&*m).unwrap_or_default())
         };
-                if write_secret_atomic(&path, json.as_slice()).is_err() {
-                    push_log_warn("设备昵称保存失败".into());
-                }
+        persist_write_locked(
+            nickname_write_lock(),
+            nickname_saved(),
+            &path,
+            seq,
+            json.as_slice(),
+            "设备昵称保存失败",
+        );
     });
 }
 
@@ -469,16 +519,21 @@ pub(crate) fn schedule_peer_cache_save() {
         let Some(path) = peer_cache_file() else {
             return;
         };
-        let json = {
+        let (seq, json) = {
             let c = peer_cache().lock().unwrap_or_else(|e| e.into_inner());
             match serde_json::to_vec(&*c) {
-                Ok(v) => v,
+                Ok(v) => (persist_take_seq(), v),
                 Err(_) => return,
             }
         };
-                if write_secret_atomic(&path, &json).is_err() {
-                    push_log_warn("最近设备列表保存失败".into());
-                }
+        persist_write_locked(
+            peer_cache_write_lock(),
+            peer_cache_saved(),
+            &path,
+            seq,
+            &json,
+            "最近设备列表保存失败",
+        );
     });
 }
 
@@ -1149,17 +1204,22 @@ pub(crate) fn schedule_peer_bindings_save() {
         let Some(path) = peer_bindings_file() else {
             return;
         };
-        let json = {
+        let (seq, json) = {
             let m = peer_bindings().lock().unwrap_or_else(|e| e.into_inner());
             match serde_json::to_vec(&*m) {
-                Ok(v) => v,
+                Ok(v) => (persist_take_seq(), v),
                 Err(_) => return,
             }
         };
         // TOFU 绑定表是安全机制: 写失败后重启即回空, 90s 抢注保护窗口静默重开, 必须留痕
-        if let Err(e) = write_secret_atomic(&path, &json) {
-            push_log_err(format!("设备绑定记录保存失败，重启后身份保护将重置（{e}）"));
-        }
+        persist_write_locked(
+            bindings_write_lock(),
+            bindings_saved(),
+            &path,
+            seq,
+            &json,
+            "设备绑定记录保存失败，重启后身份保护将重置",
+        );
     });
 }
 
@@ -3232,6 +3292,41 @@ pub(crate) fn upload_results() -> &'static Mutex<HashMap<String, UploadDone>> {
 }
 
 /// 落盘采用 1s 尾随单飞: 批量上传不逐条写盘, 崩溃最多丢最近 1 秒的记录
+// 账本落盘仲裁(2027-01-01 深检 P1): 与 chat/clip/file-events/favorites 同款
+// "快照+取号同临界区 + 专用保存锁 + seq 仲裁" —— 此前本表是全仓库唯一
+// PENDING 先清后写且 flush 直写无互斥的持久化, 旧快照可覆盖新快照,
+// "响应丢失重试"的幂等回执回滚会生成 xxx(1) 重复文件。
+fn upload_results_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+fn upload_results_seq() -> &'static std::sync::atomic::AtomicU64 {
+    static SEQ: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    SEQ.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+}
+fn upload_results_saved() -> &'static std::sync::atomic::AtomicU64 {
+    static SAVED: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    SAVED.get_or_init(|| std::sync::atomic::AtomicU64::new(0))
+}
+/// 快照与取号必须在同一临界区: 分离时在途调度线程可用更大序号标记本快照为已保存
+pub(crate) fn upload_results_snapshot_with_seq() -> Option<(u64, Vec<u8>)> {
+    let m = upload_results().lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::to_vec(&*m).ok().map(|bytes| {
+        (upload_results_seq().fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, bytes)
+    })
+}
+pub(crate) fn upload_results_write_locked(path: &std::path::Path, seq: u64, bytes: &[u8]) {
+    let _g = upload_results_write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if upload_results_saved().load(std::sync::atomic::Ordering::SeqCst) >= seq {
+        return; // 已有更新快照落盘, 旧快照直接丢弃
+    }
+    if write_secret_atomic(path, bytes).is_err() {
+        push_receipt_persist_fail();
+        return;
+    }
+    upload_results_saved().store(seq, std::sync::atomic::Ordering::SeqCst);
+}
+
 pub(crate) fn schedule_upload_results_save() {
     #[cfg(test)]
     return;
@@ -3245,16 +3340,10 @@ pub(crate) fn schedule_upload_results_save() {
             std::thread::sleep(std::time::Duration::from_secs(1));
             // 先放行 pending 再快照: 快照期间的新记录会再排一次, 不丢
             PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
-            let snap: HashMap<String, UploadDone> = {
-                let m = upload_results().lock().unwrap_or_else(|e| e.into_inner());
-                m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-            };
-            if let Ok(bytes) = serde_json::to_vec(&snap) {
-                // 原子写: 直接 write 掉电会留半截 JSON, 启动解析失败按空账本
-                // 处理, 之后响应丢失重试会生成 xxx(1) 重复文件。
-                if write_secret_atomic(&upload_results_file(), &bytes).is_err() {
-                    push_receipt_persist_fail();
-                }
+            if let Some((seq, bytes)) = upload_results_snapshot_with_seq() {
+                // 原子写 + seq 仲裁: 旧快照不覆盖新快照; 掉电留半截 JSON 时
+                // 启动解析失败按空账本处理, 之后响应丢失重试会生成 xxx(1) 重复文件。
+                upload_results_write_locked(&upload_results_file(), seq, &bytes);
             }
         });
     }
@@ -3572,19 +3661,37 @@ pub(crate) fn is_lan_peer(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// 本机网卡地址集合缓存(3s TTL): is_local_source 位于 UDP 收包线程与 HTTP 中间件
+/// 两条高频路径, 逐次 get_if_addrs()(macOS=sysctl 全量网卡枚举)可被高频宣告打满
+/// 单核(2027-01-01 深检 P1疑似)。网卡变化的自愈延迟 ≤3s; 伪造本机源地址需完成
+/// TCP 握手, 3s 窗口不构成绕过面。
+fn local_ip_set_cached() -> std::collections::HashSet<std::net::IpAddr> {
+    static CACHE: OnceLock<Mutex<(Option<std::time::Instant>, std::collections::HashSet<std::net::IpAddr>)>> =
+        OnceLock::new();
+    let mut guard = CACHE
+        .get_or_init(|| Mutex::new((None, std::collections::HashSet::new())))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fresh = guard
+        .0
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
+    if !fresh {
+        let set = if_addrs::get_if_addrs()
+            .map(|ifs| ifs.iter().map(|i| i.ip()).collect())
+            .unwrap_or_default();
+        *guard = (Some(std::time::Instant::now()), set);
+    }
+    guard.1.clone()
+}
+
 pub(crate) fn is_local_source(ip: std::net::IpAddr) -> bool {
     if ip.is_loopback() {
         return true;
     }
-    // 精确匹配本机网卡地址集合。旧实现用"能否 bind 到该地址"判定,
+    // 精确匹配本机网卡地址集合(3s 缓存)。旧实现用"能否 bind 到该地址"判定,
     // 在 net.ipv4.ip_nonlocal_bind=1 等环境下远端地址也能 bind 成功,
     // 会把所有远端请求当本机从而整体绕过访问码。
-    if let Ok(ifs) = if_addrs::get_if_addrs() {
-        if ifs.iter().any(|i| i.ip() == ip) {
-            return true;
-        }
-    }
-    false
+    local_ip_set_cached().contains(&ip)
 }
 
 /// 双栈监听([::])下 IPv4 连接的源地址是 v4-mapped 形态(::ffff:a.b.c.d), 而

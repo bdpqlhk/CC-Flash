@@ -287,7 +287,7 @@ pub(crate) fn spawn_with_ice(
                 )
                 .await
                 {
-                    let _ = event_tx.send(VideoEvent::Error { message: error });
+                    let _ = event_tx.try_send(VideoEvent::Error { message: error });
                 }
             });
         })
@@ -438,8 +438,10 @@ async fn transport_loop(
         .await
         .map_err(|_| "读取手机投屏本地 SDP 超时".to_string())?
         .ok_or_else(|| "无法获取手机投屏本地 SDP".to_string())?;
+    // try_send: 主进程停读 stdout(管道满)时阻塞 send 会拖死 transport 线程,
+    // 引擎退出悬挂(2027-01-01 深检 P2, Connected/Disconnected 同款残留)
     events
-        .send(VideoEvent::Offer {
+        .try_send(VideoEvent::Offer {
             session_id,
             sdp: local.sdp,
         })

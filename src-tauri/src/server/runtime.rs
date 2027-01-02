@@ -435,9 +435,12 @@ fn start_locked(preferred: Option<u16>, generation: u64) -> Result<u16, String> 
             // 写盘失败静默会让端口偏好丢失, 重启后地址漂移、手机上旧地址全失效(遍4中低)
             push_log_warn(format!("端口偏好保存失败，重启后端口可能变化：{e}"));
         }
-        // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警
+        // 运行标记落盘: 异常退出(崩溃/被杀)时残留, 下次启动据此告警。
+        // 写失败静默会让崩溃自检永久失效(残留半截文件只靠 7 天 TTL 兜底), 必须留痕
         let mark = running_mark_file();
-        let _ = std::fs::write(&mark, port.to_string().as_bytes());
+        if let Err(e) = std::fs::write(&mark, port.to_string().as_bytes()) {
+            push_log_warn(format!("运行标记写入失败，异常退出自检将失效：{e}"));
+        }
 
         let (tx, rx) = oneshot::channel::<()>();
         let shown_share = share.clone();

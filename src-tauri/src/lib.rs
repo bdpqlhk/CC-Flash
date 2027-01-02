@@ -763,7 +763,12 @@ pub fn run() {
         share::device_commands::share_nearby_devices_cmd,
         share::device_commands::share_probe_device_cmd,
         share::device_commands::share_trusted_devices_cmd,
+        // ↓ share_* 命令面(2027-01-01 深检 P3 记录): share_create/sources/approve/
+        // connect_*/pairing_*/nearby/probe 等 14 个命令当前前端零调用(配对/会话流程
+        // 已由 HTTP /api/share/v5/* 与被控端自动决策覆盖), 保留为命令面镜像供调试
+        // 与未来移动壳接入; 如确认永久不用可整批删除(连带 device_commands 对应实现)。
         share::device_commands::share_trusted_device_revoke_cmd,
+        share::device_commands::share_trusted_device_rename_cmd,
         share::device_commands::share_pairing_create_cmd,
         share::device_commands::share_pairing_inspect_cmd,
         share::device_commands::share_pairing_join_cmd,

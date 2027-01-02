@@ -66,6 +66,10 @@ pub(crate) struct TrustedDevice {
     #[serde(default)]
     control_auth_version: u8,
     revoked_at_ms: Option<u64>,
+    /// 本地备注名(rename 设置): 展示优先于 name(对方自报, 重连会被覆盖);
+    /// serde default 兼容旧落盘文件, None = 未备注
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -270,6 +274,7 @@ impl TrustedDeviceStore {
                 control_trusted: false,
                 control_auth_version: 0,
                 revoked_at_ms: None,
+                local_name: None,
             };
             apply_trust_level(&mut device, level);
             self.file.devices.push(device);
@@ -323,6 +328,52 @@ impl TrustedDeviceStore {
         device.control_trusted = false;
         device.control_auth_version = 0;
         device.revoked_at_ms = Some(now_ms);
+        device.revision = next_revision;
+        self.file.revision = next_revision;
+        if let Err(error) = write_store_file(&self.path, &self.file) {
+            self.file = previous;
+            return Err(error);
+        }
+        Ok(&self.file.devices[index])
+    }
+
+    /// 本地备注名: 与对方自报的 name 独立持久化 —— 重连(add_or_update)只覆盖
+    /// name/platform 等自报字段, 不动 local_name, 用户备注不会丢失。
+    /// name 为空 = 清除备注(展示回退到自报名)。
+    pub(crate) fn rename(
+        &mut self,
+        device_id: &str,
+        name: &str,
+    ) -> Result<&TrustedDevice, DeviceIdentityError> {
+        if !valid_device_id(device_id) {
+            return Err(DeviceIdentityError::new(
+                "trust-device-id-invalid",
+                "设备 ID 格式无效",
+            ));
+        }
+        let trimmed = name.trim();
+        if trimmed.chars().count() > 40 {
+            return Err(DeviceIdentityError::new(
+                "trust-name-too-long",
+                "备注名过长(最多 40 字)",
+            ));
+        }
+        let index = self
+            .file
+            .devices
+            .iter()
+            .position(|device| device.device_id == device_id)
+            .ok_or_else(|| {
+                DeviceIdentityError::new("trust-device-not-found", "未找到该可信设备")
+            })?;
+        let previous = self.file.clone();
+        let next_revision = self.file.revision.saturating_add(1);
+        let device = &mut self.file.devices[index];
+        device.local_name = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
         device.revision = next_revision;
         self.file.revision = next_revision;
         if let Err(error) = write_store_file(&self.path, &self.file) {
@@ -548,6 +599,7 @@ fn trusted_device_json(device: &TrustedDevice) -> serde_json::Value {
         "viewTrusted": device.view_trusted,
         "controlTrusted": device.control_trusted && device.control_auth_version >= 2,
         "revokedAtMs": device.revoked_at_ms,
+        "localName": device.local_name,
     })
 }
 
@@ -651,6 +703,45 @@ mod tests {
             .add_or_update(peer, TrustLevel::View, 300)
             .expect_err("must stay revoked");
         assert_eq!(error.code, "trust-device-revoked");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn rename_keeps_local_name_across_reconnect_and_allows_clear() {
+        let path = temp_path("rename");
+        let mut store = TrustedDeviceStore::load_path(path.clone()).expect("load");
+        let device = peer(14, "Laptop");
+        store
+            .add_or_update(device.clone(), TrustLevel::Control, 100)
+            .expect("add");
+        // 备注名落盘且 list 暴露 localName
+        store.rename(&device.device_id, "  航坤的笔记本  ").expect("rename");
+        let listed = store.list_json(false);
+        assert_eq!(listed["devices"][0]["localName"], "航坤的笔记本");
+        // 重连(同 id+公钥, 对方改了自报名): 自报 name 更新, local_name 备注不丢
+        let mut renamed_peer = device.clone();
+        renamed_peer.name = "对方自报的新名字".into();
+        store
+            .add_or_update(renamed_peer, TrustLevel::Control, 300)
+            .expect("reconnect");
+        let listed = store.list_json(false);
+        assert_eq!(listed["devices"][0]["localName"], "航坤的笔记本");
+        assert_eq!(listed["devices"][0]["name"], "对方自报的新名字");
+        // 未知设备报错(用另一把公钥派生的合法格式 id)
+        let unknown = peer(15, "Unknown");
+        let error = store
+            .rename(&unknown.device_id, "x")
+            .expect_err("unknown");
+        assert_eq!(error.code, "trust-device-not-found");
+        // 空串清除备注(展示回退自报名)
+        store.rename(&device.device_id, "   ").expect("clear");
+        let listed = store.list_json(false);
+        assert!(listed["devices"][0]["localName"].is_null());
+        // 超长备注拒绝
+        let error = store
+            .rename(&device.device_id, &"长".repeat(41))
+            .expect_err("too long");
+        assert_eq!(error.code, "trust-name-too-long");
         let _ = fs::remove_file(path);
     }
 

@@ -22,8 +22,10 @@ pub(crate) const FRAME_KIND_VIDEO: u8 = 1;
 /// 发一帧, 让引擎 10s 读超时只负责"对端真死"检测, 不再把健康空闲会话误杀
 /// (12-25 P2-1 加超时后实测回归: 静默 ≥10s 即"画面通道已断开")。
 pub(crate) const FRAME_KIND_PING: u8 = 2;
-/// 单帧上限(1080p 关键帧约数百 KiB, 余量防畸形流)。
-pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// 单帧上限。采集侧四源(scrcpy/airplay/iphone/harmony)的原始帧上限均为 16MB ——
+/// 此上限必须 ≥ 采集上限+帧头, 否则超限关键帧在帧写线程被静默丢弃且不触发
+/// waiting_keyframe, IDR 持续超限时画面永久冻结无报错(2027-01-01 深检 P1)。
+pub(crate) const MAX_FRAME_BYTES: usize = 17 * 1024 * 1024;
 /// 帧通道鉴权 token 长度(128bit 随机, ASCII 十六进制)。
 pub(crate) const FRAME_TOKEN_LEN: usize = 32;
 

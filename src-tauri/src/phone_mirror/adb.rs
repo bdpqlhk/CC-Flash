@@ -125,10 +125,6 @@ pub(crate) fn path(&self) -> &Path {
         }
     }
 
-    pub(crate) fn stop_server(&self) {
-        let _ = self.run(&["kill-server"], Duration::from_secs(5));
-    }
-
     pub(crate) fn inventory(&self) -> MirrorInventory {
         let mut inventory = MirrorInventory {
             available: true,

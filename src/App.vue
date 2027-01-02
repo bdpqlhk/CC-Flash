@@ -504,6 +504,10 @@ async function apiFetch(url, opts, timeoutMs = 30000) {
       if (pinRequired && (!isCurrent || isCurrent()) && accessPin.value === usedPin && Date.now() >= pinSnoozeUntil) {
         dropAccessPin();
         needPin.value = true;
+        // 配对挂起时同步取消已排程的 WS 重试: 否则定时器仍会用旧码再握手一次,
+        // 给服务端多喂一条失败计数(正是 scheduleWsRetry 注释要防的场景)
+        clearTimeout(wsRetryTimer);
+        wsRetryTimer = null;
       }
       const err = new Error(
         pinRequired
@@ -2241,7 +2245,12 @@ function offlineGuard() {
 }
 function openDelete(targets, snap) {
   if (offlineGuard()) return;
-  if (!fileActionCurrent(snap)) return;
+  if (!fileActionCurrent(snap)) {
+    // 旧作用域快照(切目录/重启后旧列表): 静默返回会变成"点了没反应"(2027-01-01 深检 P2)
+    showToast("文件列表已变化，请刷新后重新确认删除", "error");
+    loadFiles(true);
+    return;
+  }
   if (!snap.run) {
     showToast("请刷新文件列表后重新确认删除；仍不可用时，请升级接收端", "error");
     loadFiles(true);
@@ -5079,7 +5088,7 @@ async function refreshStatus() {
         <button v-if="(isRealDesktop || PREVIEW_REMOTE) && appModules.isVisible('service')" class="nav-item svc" :class="{ active: view === 'service' }" :title="appModules.title('service')" @click="setView('service')">
           <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.8"/><path d="M6.6 7.2h.01M6.6 16.7h.01"/></svg></span><span class="nav-label">{{ appModules.title("service") }}</span>
         </button>
-        <button v-if="(isRealDesktop || mobileShell || PREVIEW_REMOTE) && appModules.isVisible('settings')" class="nav-item" :class="{ active: view === 'settings' }" :title="appModules.title('settings')" @click="setView('settings')">
+        <button v-if="(isRealDesktop || PREVIEW_REMOTE) && appModules.isVisible('settings')" class="nav-item" :class="{ active: view === 'settings' }" :title="appModules.title('settings')" @click="setView('settings')">
           <span class="ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span><span class="nav-label">{{ appModules.title("settings") }}</span>
         </button>
       </nav>

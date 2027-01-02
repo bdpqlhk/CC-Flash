@@ -204,10 +204,10 @@ const sourceTitle = computed(() =>
   previewMode ? "MacBook Pro · 屏幕 1" : "本机屏幕");
 const deviceRows = computed(() =>
   trustedDevices.value.map((device) => ({
-    initials: (device.name || "设备").slice(0, 2).toUpperCase(),
-    name: device.name || "未命名设备",
-    detail: `${device.platform || "unknown"} · ${shortDeviceId(device.deviceId)}`,
-    badge: device.controlTrusted ? "直接控制" : "需重新授权",
+    initials: (device.localName || device.name || "设备").slice(0, 2).toUpperCase(),
+    name: device.localName || device.name || "未命名设备",
+    // 元信息三段式(参考竞品布局, 2026-12-31 用户拍板): 平台 · 上次连接时间
+    detail: `${device.platform || "unknown"} · 上次连接 ${formatTime(device.lastSeenAtMs)}`,
     device,
   })),
 );
@@ -553,7 +553,7 @@ async function refreshStatus(silent = false) {
         return;
       }
       acceptEndedSession(result.session, {
-        navigate: !["diagnostics", "devices"].includes(screen.value),
+        navigate: screen.value !== "diagnostics",
       });
       return;
     }
@@ -566,16 +566,22 @@ async function refreshStatus(silent = false) {
       toast(error.value, "error", 4200);
     }
   } finally {
-    if (generation === pollGeneration) {
-      refreshing.value = false;
-      loading.value = false;
-    }
+    // refreshing/loading 无条件复位: generation 守卫只管数据落地(旧快照不得覆盖
+    // 新状态) —— control() 会递增 pollGeneration 使在途轮询失效, 若复位也被守卫,
+    // refreshing 永真 → 轮询永久死锁(2027-01-01 遍 2 抓到的遍 1 修复回归)。
+    // 无条件复位的代价只是可能多一个并发只读轮询, 数据安全由上方守卫保证。
+    refreshing.value = false;
+    loading.value = false;
   }
 }
 
 async function control(action) {
   if (!session.value?.sessionId || busy.value) return;
   busy.value = action;
+  // 控制操作会改变会话状态: 使在途轮询(1.2s 前发起)的快照作废 —— 否则轮询落地时
+  // 把已结束/已暂停的会话写回 session, 页面短暂复活"正在控制"并诱导再次断开
+  // (2027-01-01 深检 P1)
+  pollGeneration++;
   try {
     const result = await call("share_control_cmd", {
       sessionId: session.value.sessionId,
@@ -729,6 +735,40 @@ async function loadIdentityInfo() {
     };
     trustedDevices.value = [];
     identityInfo.value.trustedDevices = 0;
+  }
+}
+
+/* 设备备注改名: 行内编辑, Enter/失焦提交, Esc 取消; 空串 = 清除备注回退自报名 */
+const renamingId = ref("");
+const renameDraft = ref("");
+const renameInputEl = ref(null);
+function startRename(device) {
+  renamingId.value = device.device.deviceId;
+  renameDraft.value = device.name;
+  nextTick(() => renameInputEl.value?.focus());
+}
+async function commitRename(device) {
+  if (renamingId.value !== device.deviceId) return;
+  const nextName = renameDraft.value;
+  renamingId.value = "";
+  const current = deviceRows.value.find((row) => row.device.deviceId === device.deviceId);
+  if (!current || nextName === current.name) return;
+  busy.value = `rename:${device.deviceId}`;
+  try {
+    const result = await call("share_trusted_device_rename_cmd", {
+      deviceId: device.deviceId,
+      name: nextName,
+    });
+    if (!result?.ok) {
+      toast(result?.error || "重命名失败", "error", 4200);
+      return;
+    }
+    trustedDevices.value = Array.isArray(result.devices) ? result.devices : [];
+    toast("已更新设备备注");
+  } catch (e) {
+    toast(e?.message || String(e), "error", 4200);
+  } finally {
+    busy.value = "";
   }
 }
 
@@ -1205,13 +1245,36 @@ onUnmounted(() => {
                 <div v-for="device in deviceRows" :key="device.device.deviceId" class="ap-device-row">
                   <span class="ap-avatar">{{ device.initials }}</span>
                   <div class="ap-device-copy">
-                    <b>{{ device.name }}</b>
+                    <template v-if="renamingId === device.device.deviceId">
+                      <input
+                        ref="renameInputEl"
+                        v-model="renameDraft"
+                        class="ap-rename-input"
+                        maxlength="40"
+                        :aria-label="`重命名 ${device.name}`"
+                        @keydown.enter.prevent="commitRename(device.device)"
+                        @keydown.esc.prevent="renamingId = ''"
+                        @blur="commitRename(device.device)"
+                      >
+                    </template>
+                    <template v-else>
+                      <b>{{ device.name }}</b>
+                    </template>
                     <small>{{ device.detail }}</small>
+                    <small v-if="busy === 'trusted-connect'" class="ap-connect-state">正在建立连接，可在此等待或取消…</small>
                   </div>
-                  <button class="ap-btn small primary" type="button" :disabled="!!busy" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
-                    {{ busy === "trusted-connect" ? "连接中…" : "连接" }}
-                  </button>
-                  <button class="ap-btn small" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.device.deviceId}` ? "移除中…" : "移除" }}</button>
+                  <div class="ap-device-actions">
+                    <button class="ap-icon-btn" type="button" :disabled="!!busy" :title="busy === 'trusted-connect' ? '连接中…' : `连接 ${device.name}`" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    </button>
+                    <button v-if="busy === 'trusted-connect'" class="ap-btn small" type="button" @click="cancelTrustedConnect">停止等待</button>
+                    <button class="ap-icon-btn" type="button" :disabled="!!busy" :title="`重命名 ${device.name}`" :aria-label="`重命名 ${device.name}`" @click="startRename(device)">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                    </button>
+                    <button class="ap-icon-btn danger" type="button" :disabled="!!busy" :title="`移除 ${device.name}`" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+                    </button>
+                  </div>
                 </div>
               </div>
               <div v-else class="ap-connect-empty">
@@ -1225,95 +1288,6 @@ onUnmounted(() => {
               </div>
             </section>
 
-          </div>
-        </div>
-
-        <div v-else-if="screen === 'devices'" class="rw-page">
-          <div class="ap-devices-grid">
-            <section class="ap-list-panel" aria-label="我的设备">
-              <div class="ap-section-head"><h2>我的设备</h2><span>{{ deviceRows.length }} 台设备</span></div>
-              <template v-if="deviceRows.length">
-                <div v-for="device in deviceRows" :key="device.device.deviceId" class="ap-trust-row">
-                  <span class="ap-avatar">{{ device.initials }}</span>
-                  <div class="ap-trust-copy">
-                    <b>{{ device.name }} <span class="badge">{{ device.badge }}</span></b>
-                    <small>{{ device.detail }}</small>
-                  </div>
-                  <div class="ap-trust-actions">
-                    <button class="ap-btn small primary" type="button" :disabled="!!busy" :aria-label="`连接 ${device.name}`" @click="handleDeviceConnect(device.device)">
-                      {{ busy === "trusted-connect" ? "连接中…" : "连接" }}
-                    </button>
-                    <button v-if="busy === 'trusted-connect'" class="ap-btn small" type="button" @click="cancelTrustedConnect">停止等待</button>
-                    <button class="ap-btn small danger" type="button" :disabled="!!busy" :aria-label="`移除 ${device.name}`" @click="revokeTrustedDevice(device.device)">{{ busy === `revoke:${device.device.deviceId}` ? "移除中…" : "移除" }}</button>
-                  </div>
-                </div>
-              </template>
-              <div v-else class="ap-empty-copy">
-                <b>还没有连接过的设备</b>
-                <span>输入对方电脑显示的本机连接码，连接成功后自动保存。</span>
-              </div>
-              <div class="ap-quick-connect">
-                <div class="ap-code-row-head">
-                  <span class="ap-code-label">对方的控制码</span>
-                  <button class="ap-code-clear" type="button" aria-label="清空连接码" @click="pairingCodeInput = ''; codeInputEl?.focus()">清空</button>
-                </div>
-                <div
-                  class="ap-code-boxes"
-                  role="group"
-                  aria-label="输入对方 6 位连接码"
-                  @click="codeInputEl?.focus()"
-                >
-                  <span
-                    v-for="(_, i) in 6"
-                    :key="i"
-                    class="ap-code-box"
-                    :class="{ filled: i < pairingCodeInput.length, focus: codeFocused && i === pairingCodeInput.length }"
-                    aria-hidden="true"
-                  >{{ pairingCodeInput[i] || "" }}</span>
-                  <input
-                    ref="codeInputEl"
-                    v-model="pairingCodeInput"
-                    class="ap-code-input"
-                    @input="pairingCodeInput = pairingCodeInput.replace(/\D/g, '').slice(0, 6)"
-                    inputmode="numeric"
-                    autocomplete="one-time-code"
-                    maxlength="6"
-                    aria-label="输入对方 6 位连接码"
-                    @focus="codeFocused = true"
-                    @blur="codeFocused = false"
-                    @keydown.enter.prevent="connectByCode"
-                  >
-                </div>
-                <p class="ap-code-hint">输入对方设备主页上的 6 位连接码</p>
-              </div>
-              <div class="ap-code-actions">
-                <button class="ap-btn primary ap-code-connect" type="button" :disabled="!!busy || !/^\d{6}$/.test(pairingCodeInput)" @click="connectByCode">
-                  {{ busy === "trusted-connect" ? "连接中…" : "连接" }}
-                </button>
-                <button v-if="canCancelConnect" class="ap-btn ap-code-cancel" type="button" @click="cancelConnect">停止等待</button>
-              </div>
-              <p v-show="connectStage" class="ap-code-hint" role="status" aria-atomic="true">{{ connectStage }}</p>
-              <div class="ap-network-note">连接码控制会校验设备签名并自动接通；连接成功后设备保存在列表中，之后一键控制。</div>
-            </section>
-
-            <aside class="ap-network-panel" aria-label="网络与私网">
-              <div class="ap-section-head"><h2>网络</h2><button class="ap-link" type="button" :disabled="!!busy" aria-label="查看网络诊断详情" @click="loadDiagnostics">诊断</button></div>
-              <div class="ap-network-row">
-                <span class="ap-ico"><svg class="icon"><use href="#ri-wifi"/></svg></span>
-                <div><b>局域网直连</b><small>同一局域网 · 连接码直达</small></div>
-                <span class="ap-pill" :class="serviceOnline === null ? 'amber' : serviceOnline ? 'mint' : 'amber'">{{ serviceOnline === null ? "检查中…" : serviceOnline ? "已连接" : "未启动" }}</span>
-              </div>
-              <button class="ap-btn small full" type="button" @click="networkBoundaryOpen = !networkBoundaryOpen">
-                {{ networkBoundaryOpen ? "收起网络边界" : "查看网络边界" }}
-              </button>
-              <div v-if="networkBoundaryOpen" class="ap-network-note">
-                连接码仅在局域网内定位设备；画面与输入通过本地 WebRTC 通道传输。
-              </div>
-              <details class="ap-details">
-                <summary>查看路径详情</summary>
-                <p>两台设备需处于同一局域网，并开启 CC Flash 局域网服务。</p>
-              </details>
-            </aside>
           </div>
         </div>
 
@@ -1645,7 +1619,28 @@ onUnmounted(() => {
 .ap-connect-stage span { color: var(--rw-muted); font-size: 12px; }
 .ap-connect-stage .ap-link { color: var(--accent-text); font-size: 12px; cursor: pointer; }
 .ap-device-list { display: grid; align-content: start; }
-.ap-device-row { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rw-line); }
+.ap-device-row {
+  min-width: 0; display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+  border: 1px solid var(--rw-line); border-radius: 12px; background: var(--bg2);
+  margin-bottom: 10px;
+}
+.ap-device-row:last-of-type { margin-bottom: 0; }
+.ap-device-actions { display: flex; gap: 6px; flex: none; }
+.ap-icon-btn {
+  width: 28px; height: 28px; flex: none; display: grid; place-items: center;
+  border: 1px solid var(--rw-line); border-radius: 8px; background: transparent;
+  color: var(--rw-muted); cursor: pointer; transition: all var(--transition);
+}
+.ap-icon-btn svg { width: 14px; height: 14px; }
+.ap-icon-btn:hover:not(:disabled) { color: var(--rw-text); border-color: var(--accent); background: var(--accent-bg); }
+.ap-icon-btn.danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); background: transparent; }
+.ap-icon-btn:disabled { opacity: 0.45; cursor: default; }
+.ap-rename-input {
+  font: inherit; font-size: 13px; font-weight: 600; padding: 3px 8px;
+  border: 1px solid var(--accent); border-radius: 7px;
+  background: var(--bg2); color: var(--rw-text); width: 240px; max-width: 60vw; outline: none;
+}
+.ap-connect-state { color: var(--rw-blue); }
 .ap-device-row:last-child { border-bottom: 0; }
 .ap-avatar {
   width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 9px;
@@ -1655,20 +1650,12 @@ onUnmounted(() => {
 .ap-device-copy b, .ap-device-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ap-device-copy b { font-size: 12px; }
 .ap-device-copy small { margin-top: 2px; color: var(--rw-muted); font-size: 12px; }
-.ap-empty-copy {
-  min-height: 180px; display: grid; place-content: center; justify-items: center; gap: 6px;
-  margin: 12px 0 8px; padding: 22px 16px; border: 1px dashed var(--rw-line); border-radius: 14px;
-  background: var(--bg2);
-  text-align: center; color: var(--rw-muted); font-size: 12px;
-}
 .ap-empty-icon {
   width: 42px; height: 42px; display: grid; place-items: center; margin-bottom: 4px;
   border-radius: 12px; background: var(--rw-blue-bg); color: var(--rw-blue);
 }
 .ap-empty-icon .icon { width: 20px; height: 20px; }
-.ap-empty-copy b { color: var(--rw-text); font-size: 13px; }
-.ap-empty-copy .ap-btn { margin-top: 6px; }
-.ap-list-panel, .ap-network-panel, .ap-diag-panel, .ap-settings-panel {
+.ap-diag-panel, .ap-settings-panel {
   min-width: 0; border: 1px solid var(--rw-line); border-radius: 16px; background: var(--card);
 }
 .ap-details { margin-top: 10px; border: 1px solid var(--rw-line); border-radius: 9px; background: var(--bg2); }
@@ -1678,7 +1665,6 @@ onUnmounted(() => {
 .ap-details[open] summary::before { content: "−"; }
 .ap-details p { margin: 0; padding: 0 11px 11px; color: var(--rw-muted); font-size: 12px; line-height: 1.65; }
 .ap-inline-note { margin: 8px 0 0; color: var(--warning); font-size: 11px; line-height: 1.55; }
-.ap-network-note { margin-top: 14px; padding: 11px; border: 1px solid var(--rw-line); border-radius: 9px; background: var(--bg2); color: var(--rw-muted); font-size: 12px; line-height: 1.6; }
 .ap-diagnostic-metrics {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px;
   margin: 2px 11px 11px;
@@ -1687,25 +1673,8 @@ onUnmounted(() => {
 .ap-diagnostic-metrics span, .ap-diagnostic-metrics b { display: block; }
 .ap-diagnostic-metrics span { color: var(--rw-muted); font-size: 11px; }
 .ap-diagnostic-metrics b { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 650 11px/1.4 var(--rw-mono); }
-.ap-devices-grid, .ap-diag-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 18px; }
-.ap-list-panel, .ap-network-panel, .ap-diag-panel, .ap-settings-panel { padding: 18px; }
-.ap-trust-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--rw-line); }
-.ap-trust-row:last-of-type { border-bottom: 0; }
-.ap-trust-copy { min-width: 0; flex: 1; }
-.ap-trust-copy b { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.ap-trust-copy small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rw-muted); font-size: 12px; }
-.badge { display: inline-flex; align-items: center; padding: 2px 6px; border: 1px solid var(--rw-line); border-radius: 99px; background: var(--bg2); color: var(--rw-muted); font-size: 11.5px; font-weight: 700; }
-.ap-trust-actions { display: flex; gap: 6px; }
-.ap-empty-copy button { margin-top: 5px; }
-.ap-network-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--rw-line); }
-.ap-network-row:last-of-type { border-bottom: 0; }
-.ap-network-row .ap-ico { width: 30px; height: 30px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 7px; background: var(--rw-blue-bg); color: var(--rw-blue); }
-.ap-network-row.active .ap-ico { background: var(--rw-mint-bg); color: var(--success); }
-.ap-network-row .icon { width: 15px; height: 15px; }
-.ap-network-row > div { min-width: 0; flex: 1; }
-.ap-network-row b, .ap-network-row small { display: block; }
-.ap-network-row b { font-size: 12px; }
-.ap-network-row small { margin-top: 2px; color: var(--rw-muted); font-size: 11px; }
+.ap-diag-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 18px; }
+.ap-diag-panel, .ap-settings-panel { padding: 18px; }
 .ap-diag-card { padding: 14px 0; border-top: 1px solid var(--rw-line); }
 .ap-diag-card:first-of-type { margin-top: 4px; }
 .ap-diag-card.mint { border-top-color: color-mix(in srgb, var(--success) 48%, var(--rw-line)); }
@@ -1772,8 +1741,7 @@ onUnmounted(() => {
   color: var(--danger);
 }
 .ap-link { color: var(--accent-text); }
-.ap-pill,
-.badge {
+.ap-pill {
   border-color: var(--card-border);
   background: var(--bg2);
   color: var(--text2);
@@ -1792,8 +1760,6 @@ onUnmounted(() => {
 .ap-dot.amber,
 .ap-dot.danger { background: var(--danger); box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 16%, transparent); }
 
-.ap-list-panel,
-.ap-network-panel,
 .ap-diag-panel,
 .ap-settings-panel {
   border-color: var(--card-border);
@@ -1803,8 +1769,6 @@ onUnmounted(() => {
 .ap-host-section,
 .ap-connect-section,
 .ap-setting-row,
-.ap-trust-row,
-.ap-network-row,
 .ap-device-row,
 .ap-audit-list > div,
 .ap-diag-card {
@@ -1831,24 +1795,14 @@ onUnmounted(() => {
 .ap-ico .icon,
 .ap-avatar .icon,
 .ap-empty-icon .icon { color: currentColor; }
-.ap-network-row.active .ap-ico {
-  border-color: color-mix(in srgb, var(--success) 38%, var(--card-border));
-  background: var(--success-bg);
-  color: var(--success);
-}
+
 
 .ap-status-row,
 .ap-details summary { color: var(--text2); }
-.ap-details,
-.ap-network-note { border-color: var(--card-border); background: var(--bg2); }
+.ap-details { border-color: var(--card-border); background: var(--bg2); }
 .ap-details p,
-.ap-network-note,
 .ap-inline-note { color: var(--text2); }
 .ap-inline-note { color: var(--warning); }
-.ap-empty-copy {
-  border-color: var(--card-border);
-  background: var(--bg2);
-}
 
 .ap-diag-stats { color: var(--text2); }
 
@@ -1889,7 +1843,7 @@ onUnmounted(() => {
   .ap-connect-section { min-height: 260px; }
 }
 @media (max-width: 900px) {
-  .ap-devices-grid, .ap-diag-grid { grid-template-columns: 1fr; }
+  .ap-diag-grid { grid-template-columns: 1fr; }
   .app-content.ap-home-content { max-width: 100%; }
   .rw-page.ap-home-page { min-height: 0; }
   .ap-host-main { grid-template-columns: auto minmax(220px, 1fr); }

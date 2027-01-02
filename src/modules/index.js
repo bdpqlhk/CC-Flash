@@ -17,7 +17,10 @@ const APP_MODULES = [
   }),
   defineModule("service", {
     title: "服务中心", order: 20,
-    available: ({ isDesktop, previewMobile }) => isDesktop === true || previewMobile === true,
+    // 收紧为 isRealDesktop(2027-01-01 深检 P3 门控漂移): 移动壳无任何
+    // setView("service") 路径且模板层拒绝, registry 层放行是潜伏死分支
+    available: ({ isRealDesktop, previewMobile }) =>
+      isRealDesktop === true || previewMobile === true,
   }),
   defineModule("settings", {
     title: "CC设置", order: 30,

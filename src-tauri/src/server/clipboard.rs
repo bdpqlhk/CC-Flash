@@ -117,33 +117,51 @@ pub fn flush_persistents() {
             }
         }
     }
-    let ledger = {
-        let m = upload_results().lock().unwrap_or_else(|e| e.into_inner());
-        serde_json::to_vec(&*m).ok()
-    };
-    if let Some(json) = ledger {
-        if write_secret_atomic(&upload_results_file(), &json).is_err() {
-            push_receipt_persist_fail();
-        }
+    // 账本: 快照+取号同临界区, 经专用保存锁与在途调度写互斥(2027-01-01 深检 P1)
+    if let Some((seq, bytes)) = crate::server::discovery::upload_results_snapshot_with_seq() {
+        crate::server::discovery::upload_results_write_locked(&crate::server::discovery::upload_results_file(), seq, &bytes);
     }
     // 设备绑定/最近设备/地址簿的常规保存有 3-5s 合并窗口; 退出前必须补一次,
     // 否则最后几秒的收藏/TOFU 绑定会丢(2026-12-03 深查 P3)。
+    // peer_bindings(TOFU 安全表)/peer_cache: 快照+取号同临界区, 经保存锁与合并窗口
+    // 调度写互斥 —— 退出直写不再被旧快照覆盖, 也不覆盖更新的调度快照
+    // (2027-01-01 深检 P2, favorites/upload_results 同款)
     if let Some(path) = peer_bindings_file() {
-        let json = {
+        let (seq, json) = {
             let m = peer_bindings().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*m).ok()
+            (
+                crate::server::discovery::persist_take_seq(),
+                serde_json::to_vec(&*m).ok(),
+            )
         };
         if let Some(json) = json {
-            let _ = write_secret_atomic(&path, &json);
+            crate::server::discovery::persist_write_locked(
+                crate::server::discovery::bindings_write_lock(),
+                crate::server::discovery::bindings_saved(),
+                &path,
+                seq,
+                &json,
+                "设备绑定记录保存失败，重启后身份保护将重置",
+            );
         }
     }
     if let Some(path) = peer_cache_file() {
-        let json = {
+        let (seq, json) = {
             let m = peer_cache().lock().unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*m).ok()
+            (
+                crate::server::discovery::persist_take_seq(),
+                serde_json::to_vec(&*m).ok(),
+            )
         };
         if let Some(json) = json {
-            let _ = write_secret_atomic(&path, &json);
+            crate::server::discovery::persist_write_locked(
+                crate::server::discovery::peer_cache_write_lock(),
+                crate::server::discovery::peer_cache_saved(),
+                &path,
+                seq,
+                &json,
+                "最近设备列表保存失败",
+            );
         }
     }
     // 地址簿: 走统一 flush(与 favorites_save 的 300ms 合并线程互斥), 防旧快照覆盖
@@ -153,14 +171,24 @@ pub fn flush_persistents() {
     // 设备昵称/端口缓存(300ms 合并窗口): 退出前补写, 否则重启后恢复列表示
     // 旧昵称/旧端口(第二轮深检 P3)
     if let Some(path) = crate::server::discovery::device_nickname_file() {
-        let json = {
+        let (seq, json) = {
             let m = crate::server::discovery::device_nicknames()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            serde_json::to_vec(&*m).ok()
+            (
+                crate::server::discovery::persist_take_seq(),
+                serde_json::to_vec(&*m).ok(),
+            )
         };
         if let Some(json) = json {
-            let _ = write_secret_atomic(&path, &json);
+            crate::server::discovery::persist_write_locked(
+                crate::server::discovery::nickname_write_lock(),
+                crate::server::discovery::nickname_saved(),
+                &path,
+                seq,
+                &json,
+                "设备昵称保存失败",
+            );
         }
     }
 }

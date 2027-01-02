@@ -14,7 +14,7 @@ const INTRO_FAQS = [
   { q: "文件会上传到外网吗？", a: "不会。服务只监听你的电脑/手机，所有传输都在局域网内，不经过第三方服务器；断外网也能用。" },
   { q: "关闭窗口后服务会停吗？", a: "不会。关窗只是收进托盘，服务继续运行；真正退出请走托盘菜单。Android 用 connectedDevice 前台服务 + Wi-Fi/CPU 锁保活，并在首次启动申请忽略电池优化；从最近任务划掉 App 会停止保活并释放锁。" },
   { q: "支持哪些平台？", a: "macOS、Windows、Android App，以及电脑/手机浏览器。Windows 安装包使用 WebView2 引导器，Windows 10/11 通常已自带运行时；iOS 暂无原生包，用 Safari 打开电脑地址即可。" },
-  { q: "远程设备怎么用？", a: "远程设备是桌面版（macOS/Windows）之间的屏幕共享与远程控制：控制方发起邀请，受控方确认授权后对方才能看到画面；开启键鼠控制需要再次授权，且输入权限只在本次会话有效期内生效，可随时暂停、恢复或安全结束。局域网内直连，不提供公网中继，画面数据不做任何中转存储。共享引擎为独立能力包，使用对应功能时按提示下载（联网一次，之后离线可用）。" },
+  { q: "远程设备怎么用？", a: "远程设备是桌面版（macOS/Windows）之间的屏幕共享与远程控制：控制方发起邀请，受控方确认授权后对方才能看到画面；开启键鼠控制需要再次授权，且输入权限只在本次会话有效期内生效，可随时暂停、恢复或安全结束。局域网内直连，不提供公网中继，画面数据不做任何中转存储。共享引擎为独立能力包，使用对应功能时按提示下载（联网一次，之后离线可用）。连过的设备会自动保存，可在设备列表里本地备注重命名、一键重连。" },
   { q: "手机投屏支持哪些手机？", a: "Android 手机支持 USB 与无线两种方式；鸿蒙手机走原生投屏组件；iPhone/iPad 用无线投送，电脑端作为 AirPlay 接收器，可自定义接收名并开启四位 PIN。安装包保持轻量，鸿蒙与 iPhone 无线组件在使用对应功能时按提示下载（联网一次，之后离线可用），Android USB/无线投屏不受影响。" },
   { q: "能同时发给多台设备吗？", a: "可以。设备页/设备栏点「多选」，勾选多台后发送文本或拖入文件，会依次投递到每台设备；部分失败时草稿与未成功设备会保留，下一次发送不会重复发给已成功的设备。" },
   { q: "文件消息刷新后会丢吗？", a: "不会。上传成功的文件会记录为本机服务的文件消息（最近 200 条），刷新浏览器或重启 App 后聊天时间线仍保留；传输历史也落盘保存（桌面端重启不丢），删除文件时卡片同步消失。" },
@@ -188,8 +188,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="13" height="10" rx="2"/><path d="M15 8h5a2 2 0 012 2v8a2 2 0 01-2 2h-6a2 2 0 01-2-2v-2"/><path d="M6 18h5"/><path d="M8.5 20.5 6 18l2.5-2.5"/></svg></div>
           <h3>远程设备</h3>
-          <p>两台装了 CC Flash 的电脑互为远近端：一端发起「共享桌面」，另一端凭连接码或局域网发现接入，实时观看对方画面；经授权后可远程键鼠控制，输入权限只在本次会话有效期内生效，随时暂停、恢复或安全结束。WebRTC 端到端加密，仅支持同一局域网内直连，不提供公网中继。采集与推流引擎为独立能力包（使用对应功能时按提示下载，约 1-2MB，一次下载之后离线可用），主包保持轻量。</p>
-          <div class="tags"><span class="tag">远程桌面</span><span class="tag">授权控制</span><span class="tag">WebRTC 加密</span><span class="tag">局域网直连</span></div>
+          <p>两台装了 CC Flash 的电脑互为远近端：一端发起「共享桌面」，另一端凭连接码或局域网发现接入，实时观看对方画面；经授权后可远程键鼠控制，输入权限只在本次会话有效期内生效，随时暂停、恢复或安全结束。连过的设备可本地备注重命名，一眼认出哪台是谁。WebRTC 端到端加密，仅支持同一局域网内直连，不提供公网中继。采集与推流引擎为独立能力包（使用对应功能时按提示下载，约 1-2MB，一次下载之后离线可用），主包保持轻量。</p>
+          <div class="tags"><span class="tag">远程桌面</span><span class="tag">授权控制</span><span class="tag">设备备注</span><span class="tag">WebRTC 加密</span><span class="tag">局域网直连</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><path d="M2 12a8 8 0 018 8"/><path d="M2 16a4 4 0 014 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg></div>
@@ -200,8 +200,8 @@ onUnmounted(() => {
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
           <h3>服务中心</h3>
-          <p>启停服务、端口自动顺延、共享目录与磁盘余量集中管理。桌面常驻/悬浮二维码随时扫码，实时日志与六套配色一键切换；可导出完整日志与脱敏诊断包。访问令牌开启后，局域网连续试码会进入主机级延迟（1/2/5s），轮换源地址也无法全速爆破。</p>
-          <div class="tags"><span class="tag">服务控制</span><span class="tag">悬浮扫码</span><span class="tag">多主题配色</span><span class="tag">诊断包</span></div>
+          <p>启停服务、端口自动顺延、共享目录与磁盘余量集中管理。桌面常驻/悬浮二维码随时扫码，实时日志失败一眼可辨（错误红色、按功能模块筛选）、六套配色一键切换；可导出完整日志与脱敏诊断包。访问令牌开启后，局域网连续试码会进入主机级延迟（1/2/5s），轮换源地址也无法全速爆破。</p>
+          <div class="tags"><span class="tag">服务控制</span><span class="tag">悬浮扫码</span><span class="tag">日志可读化</span><span class="tag">多主题配色</span><span class="tag">诊断包</span></div>
         </div>
         <div class="card">
           <div class="cico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></div>

@@ -640,8 +640,15 @@ async function scan() {
     return true;
   }
   try {
+    // 门面 invoke 加超时竞速: 后端扫描挂起时 loading 永真、canStart 恒 false
+    // (2027-01-01 深检 P2; 同文件 doStartMirror 已有 45s 竞速同款)
     const result = normalizeResult(
-      await invoke("phone_mirror_scan_cmd"),
+      await Promise.race([
+        invoke("phone_mirror_scan_cmd"),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("设备检测超时，请重新检测或检查连接线")), 45_000),
+        ),
+      ]),
       "手机设备检测失败",
     );
     if (epoch !== scanEpoch || disposed) return false;
@@ -663,8 +670,23 @@ async function retryInterruptedMirror() {
   if (busy.value || loading.value) return;
   const device = activeDevice.value;
   if (device?.transport === "airplay") return startAirplayReceiver();
-  // iPhone 中断重试 = 直接重拉会话（此前走 scan() 只刷后台列表，页面无变化，像"没反应"）
-  if (device?.platform === "ios") return startMirror(device);
+  // iPhone/Android 中断重试 = 直接重拉会话（此前安卓走 scan() 只刷后台列表，页面无变化，像"没反应"——
+  // 与 iOS 同一实锤，2026-12-31 用户复现）。设备已不在就绪列表(USB 断开)时先重扫给出可见原因，
+  // 不再静默穿过 doStartMirror 的 status 门槛。
+  if (device?.platform === "ios" || device?.platform === "android") {
+    if (device.status !== "ready") return scan();
+    await startMirror(device);
+    // 刚失败的会话存在停止收尾竞态窗口(后端 TOCTOU 兜底报"会话已被停止"):
+    // 旧会话 stop 与新会话 start 并发时新会话会被摘除 —— 延迟后自动重试一次,
+    // 仍失败则把最终原因交给页面展示, 不无限循环
+    if (state.value === "failed" && !disposed) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      if (state.value === "failed" && !busy.value && !loading.value && !disposed) {
+        return startMirror(device);
+      }
+    }
+    return;
+  }
   if (device?.platform !== "harmony") return scan();
   const key = deviceKey(device);
   if (!(await scan())) return;
@@ -2364,6 +2386,9 @@ onUnmounted(() => {
   disposed = true;
   stopStartTimer();
   stopTelemetryTimer();
+  // 录屏收尾定时器链(2s finalize)同样随卸载清除: 避免卸载后 toast/保存弹窗
+  // 在已销毁视图上继续触发(2027-01-01 深检 P2; 录屏文件本身的收尾走 beforeunload)
+  clearRecordingTimers();
   window.removeEventListener("pagehide", handlePageHide);
   window.removeEventListener("blur", handleWindowBlur);
   window.removeEventListener("keydown", handleKeydown);

@@ -562,6 +562,9 @@ impl RemotePhone {
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         active.video.start_remote_viewer(&active.session_id)?;
+        // 待办(2027-01-01 深检 P2): 远端从 GOP 中间接入会短暂花屏(依赖采集端
+        // IDR 周期兜底)。理想修法 = 把采集侧 AdaptiveControl 的关键帧请求标志
+        // 接入 ActiveSession(跨线程句柄设计), 本轮不展开。
         active.remote = RemoteSlot::Waiting(tx);
         Ok((Self {
             id: active.session_id.clone(),

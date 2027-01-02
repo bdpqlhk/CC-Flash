@@ -58,8 +58,16 @@ impl ArcflowIphoneControl {
                 let ready = ControlCapabilities::pointer(true, true);
                 let dispatch = move |event| {
                     let result = bridge.send(event);
-                    if result.is_err() {
-                        terminate_child_slot(&failure_slot, StopMode::Immediate);
+                    if let Err(error) = &result {
+                        // 仅通道死亡(写失败/读端断开)才杀进程并置 failed; 单次回复
+                        // 超时(锁屏/springboard 卡顿/USB 抖动, >8s)不杀 —— 杀掉会让
+                        // 本场操控永久不可用而观看仍正常(2027-01-01 深检 P2)。超时
+                        // 丢失的是单次事件, 迟到回复被 send 的 id 过滤跳过, 无污染。
+                        // 契约: send 的两类错误文案在此判定, 改文案须同步。
+                        let channel_dead = !error.contains("等待回复超时");
+                        if channel_dead {
+                            terminate_child_slot(&failure_slot, StopMode::Immediate);
+                        }
                     }
                     result
                 };

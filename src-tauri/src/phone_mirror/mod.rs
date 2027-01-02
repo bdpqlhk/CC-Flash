@@ -33,7 +33,7 @@ pub(crate) mod manager;
 #[cfg(all(feature = "phone-mirror", desktop))]
 mod model;
 #[cfg(all(feature = "phone-mirror", desktop))]
-mod process;
+pub(crate) mod process;
 #[cfg(all(feature = "phone-mirror", desktop))]
 mod provider;
 #[cfg(all(feature = "phone-mirror", desktop))]

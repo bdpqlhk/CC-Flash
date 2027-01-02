@@ -64,7 +64,7 @@ type LatestFrame = (std::sync::Arc<Vec<u8>>, u32, u32);
 struct Shared {
     latest: Mutex<Option<LatestFrame>>,
     last_encode: Arc<Mutex<Instant>>,
-    encode_tx: mpsc::Sender<EncodeMsg>,
+    encode_tx: mpsc::SyncSender<EncodeMsg>,
 }
 
 enum EncodeMsg {
@@ -92,9 +92,11 @@ fn encode_worker(
     let mut last_frame = Instant::now() - Duration::from_secs(3600);
     loop {
         let emitted = |stdout: &Arc<Mutex<std::io::Stdout>>, packet: &[u8]| -> bool {
-            let frame = framed(packet);
+            // 线协议单层封装由 emit 完成([len u32][pts u64][AnnexB], 与模块头注释和
+            // 主进程 harmony.rs 读取侧一致)。此前先 framed 再 emit 造成双重封装,
+            // 每帧 payload 前多 12 字节内头 → 鸿蒙画面数据错乱(2027-01-01 深检 P0)。
             let mut out = stdout.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if emit(&mut out, &frame).is_err() {
+            if emit(&mut out, packet).is_err() {
                 return false;
             }
             *last_encode.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
@@ -110,7 +112,7 @@ fn encode_worker(
                 }
                 encoder.force_keyframe()?;
                 last_keyframe = Instant::now();
-                match encoder.encode_rgba(rgba.as_ref().clone(), width, height, pts_ms) {
+                match encoder.encode_rgba(&rgba, width, height, pts_ms) {
                     Ok(Some(packet)) => {
                         if !emitted(&stdout, &packet.data) {
                             return Ok(());
@@ -131,7 +133,7 @@ fn encode_worker(
                     encoder.force_keyframe()?;
                     last_keyframe = Instant::now();
                 }
-                match encoder.encode_rgba(rgba.as_ref().clone(), width, height, pts_ms) {
+                match encoder.encode_rgba(&rgba, width, height, pts_ms) {
                     Ok(Some(packet)) => {
                         if !emitted(&stdout, &packet.data) {
                             return Ok(()); // 宿主收尾, 正常退出
@@ -154,19 +156,13 @@ fn emit(out: &mut std::io::Stdout, frame: &[u8]) -> std::io::Result<()> {
     out.flush()
 }
 
-fn framed(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 12);
-    let pts_us = 0u64;
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(&pts_us.to_be_bytes());
-    out.extend_from_slice(data);
-    out
-}
-
 /// 桥主入口(引擎 main 按 argv0 基名/`--harmony-bridge` 分发进入)。
 pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
     let plan = quality_plan(quality_mode);
-    let (encode_tx, encode_rx) = mpsc::channel::<EncodeMsg>();
+    // 有界通道 + 丢新帧: VT 编码停滞(GPU 争抢/假死, 1 帧/s)时旧实现以手机侧
+    // 30fps × 8-64MB/帧无界积压 → 引擎 OOM(2027-01-01 深检 P1)。容量 4 = 约
+    // 133ms @30fps 的编码缓冲, 队列满即丢最新帧(静屏重发会补关键帧)。
+    let (encode_tx, encode_rx) = mpsc::sync_channel::<EncodeMsg>(4);
     let start = Instant::now();
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
 
@@ -207,7 +203,7 @@ pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
             {
                 continue;
             }
-            let _ = tick_shared.encode_tx.send(EncodeMsg::StaticRepeat { rgba, width, height });
+            let _ = tick_shared.encode_tx.try_send(EncodeMsg::StaticRepeat { rgba, width, height });
         })
         .map_err(|error| format!("静屏重发线程启动失败: {error}"))?;
 
@@ -279,7 +275,47 @@ pub fn run(quality_mode: u64, snapshot_dir: &str) -> Result<(), String> {
     }
 }
 
+/// 扫描 JPEG 段结构取 SOF0/1/2 声明的宽高(解压前预检; 解析失败返回 None 按拒收处理)
+fn jpeg_dimensions(jpeg: &[u8]) -> Option<(u32, u32)> {
+    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return None; // 非 SOI 开头
+    }
+    let mut i = 2usize;
+    while i + 4 <= jpeg.len() {
+        if jpeg[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = jpeg[i + 1];
+        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) {
+            i += 2; // SOI/RST 无长度段
+            continue;
+        }
+        let len = u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
+        if len < 2 || i + 2 + len > jpeg.len() {
+            return None;
+        }
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            if i + 9 > jpeg.len() {
+                return None;
+            }
+            let height = u16::from_be_bytes([jpeg[i + 5], jpeg[i + 6]]) as u32;
+            let width = u16::from_be_bytes([jpeg[i + 7], jpeg[i + 8]]) as u32;
+            return Some((width, height));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
 fn bootstrap(shared: &Arc<Shared>, jpeg: &[u8], scale: usize) -> Result<(), String> {
+    // 解压炸弹预检: 先扫 JPEG SOF 段拿真实宽高, 超 8192 直接拒绝 —— 不让声明
+    // 超大尺寸的压缩后小 JPEG 进解码器(2027-01-01 深检 P2; image 0.25 默认
+    // Limits 非严格且无公开的 with_limits)
+    match jpeg_dimensions(jpeg) {
+        Some((w, h)) if w <= 8192 && h <= 8192 => {}
+        _ => return Err(fail("鸿蒙引导帧尺寸无效")),
+    }
     let image = image::load_from_memory(jpeg)
         .map_err(|error| fail(&format!("鸿蒙引导帧解码失败: {error}")))?;
     if !(2..=8192).contains(&image.width()) || !(2..=8192).contains(&image.height()) {
@@ -291,7 +327,8 @@ fn bootstrap(shared: &Arc<Shared>, jpeg: &[u8], scale: usize) -> Result<(), Stri
     let rgba = std::sync::Arc::new(scaled.to_rgba8().into_raw());
     *shared.latest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
         Some((std::sync::Arc::clone(&rgba), scaled.width(), scaled.height()));
-    let _ = shared.encode_tx.send(EncodeMsg::Frame { rgba, width: scaled.width(), height: scaled.height(), pts_ms: 0 });
+    // 满即丢该帧(解码→编码有界通道的背压): 静屏重发 IDR 会补画面, 不阻塞解码主循环
+            let _ = shared.encode_tx.try_send(EncodeMsg::Frame { rgba, width: scaled.width(), height: scaled.height(), pts_ms: 0 });
     Ok(())
 }
 

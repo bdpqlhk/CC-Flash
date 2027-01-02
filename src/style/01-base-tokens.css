@@ -459,9 +459,9 @@ body.pet-bg-clear { overflow: hidden; background: transparent; }
 
 .url-state .dots { display: inline-flex; align-items: center; gap: 3px; }
 
-.url-state .dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .45; }
+.url-state .dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; }
 
-.url-state.run .dots i { box-shadow: 0 0 4px currentColor; animation: dotWave 1.2s ease-in-out infinite; }
+.url-state.run .dots i { animation: dotWave 1.2s ease-in-out infinite; }
 
 .url-state.run .dots i:nth-child(2) { width: 7px; height: 7px; animation-delay: .18s; }
 
@@ -506,8 +506,8 @@ body.pet-bg-clear { overflow: hidden; background: transparent; }
 
 
 @keyframes dotWave {
-    0%, 100% { transform: scale(0.55); opacity: 0.4; box-shadow: 0 0 2px currentColor; }
-    40%      { transform: scale(1.2);  opacity: 1;   box-shadow: 0 0 10px currentColor; }
+    0%, 100% { transform: scale(0.8); opacity: 0.55; }
+    40%      { transform: scale(1);   opacity: 1; }
 }
 
 

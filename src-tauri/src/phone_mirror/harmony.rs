@@ -773,8 +773,17 @@ fn spawn_log_reader(mut stderr: impl Read + Send + 'static, errors: SyncSender<S
     let recent_for_errors = Arc::clone(&recent);
     thread::spawn(move || {
         let mut reader = BufReader::new(&mut stderr);
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|count| count > 0) {
+        let mut raw = Vec::new();
+        loop {
+            // 单行硬上限 4KB: 防设备端一行无换行输出把宿主内存无界放大
+            raw.clear();
+            if !reader.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+                break;
+            }
+            if raw.len() > 4096 {
+                raw.truncate(4096);
+            }
+            let line = String::from_utf8_lossy(&raw).into_owned();
             let trimmed = line.trim();
             if !trimmed.is_empty() {
                 let mut tail = recent
@@ -816,7 +825,6 @@ fn spawn_log_reader(mut stderr: impl Read + Send + 'static, errors: SyncSender<S
                     let _ = errors.try_send(message);
                 }
             }
-            line.clear();
         }
     });
 }

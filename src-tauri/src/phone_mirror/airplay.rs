@@ -419,8 +419,17 @@ fn spawn_receiver_log_reader(
 ) {
     thread::spawn(move || {
         let mut reader = BufReader::new(&mut stderr);
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|count| count > 0) {
+        let mut raw = Vec::new();
+        loop {
+            // 单行硬上限 4KB: 防一行无换行输出把宿主内存无界放大(2027-01-01 深检)
+            raw.clear();
+            if !reader.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+                break;
+            }
+            if raw.len() > 4096 {
+                raw.truncate(4096);
+            }
+            let line = String::from_utf8_lossy(&raw).into_owned();
             let trimmed = line.trim();
             if let Some(pin) = trimmed.strip_prefix("ARCFLOW_AIRPLAY_PIN:") {
                 let pin = pin.trim();
@@ -435,7 +444,6 @@ fn spawn_receiver_log_reader(
                 // try_send: 通道满(重复端口错误刷屏)时丢行, 不反压阻塞 stderr 读线程
                 let _ = errors.try_send("AirPlay 接收端口被占用或 Bonjour 注册失败".into());
             }
-            line.clear();
         }
     });
 }
@@ -449,7 +457,6 @@ fn spawn_bridge_log_reader(mut stderr: impl Read + Send + 'static, errors: SyncS
             if let Some(message) = trimmed.strip_prefix("AirPlay video bridge:") {
                 let _ = errors.send(message.trim().chars().take(1024).collect());
             }
-            line.clear();
         }
     });
 }

@@ -18,7 +18,7 @@
 - **对话式传输**：文件与消息共用一条时间线，上传即出现文件卡片，支持实时进度、取消、重试、批量文件组、Markdown 消息与未读状态。
 - **文件能力**：拖拽 / 点击 / 粘贴 / 整个文件夹上传；大文件流式直传；同名文件自动顺延不覆盖；下载支持 Range 断点续传；浏览器端文件下载后卡片置灰，分享/复制出来的链接只有纯地址（开启访问令牌时为一次性票据链接）。
 - **附近设备**：同一局域网内自动发现 CC Flash 节点；跨网段时自动扫描本机与历史设备所在网段，默认自动扫描本机所在 /16（覆盖同 LAN 不同 VLAN/网段）与历史设备所在 /24，无需填写任何网段；收藏设备写入地址簿后换网段也能找到；点设备即可直发，支持多选、手动 `IP:端口` 与 `#短代码` 发送；能听到但连不上的设备标为「无法连接」并禁止误发，故障诊断里有按设备的发现日志。
-- **远程设备（仅桌面 App）**：两台装了 CC Flash 的电脑互为远近端——一端发起共享桌面，另一端凭连接码或局域网发现接入，实时观看对方画面；授权后可远程键鼠控制，输入权限只在本次会话有效期内生效，可随时暂停、恢复或安全结束。WebRTC 端到端加密；仅支持同一局域网内直连，不提供公网中继。采集/编码/推流引擎与手机投屏共用，首次使用时按功能提示从内置组件仓库下载（约 1.4 MB，一次下载后离线可用）。
+- **远程设备（仅桌面 App）**：两台装了 CC Flash 的电脑互为远近端——一端发起共享桌面，另一端凭连接码或局域网发现接入，实时观看对方画面；授权后可远程键鼠控制，输入权限只在本次会话有效期内生效，可随时暂停、恢复或安全结束；连过的设备可本地备注重命名，一眼认出哪台是谁。WebRTC 端到端加密；仅支持同一局域网内直连，不提供公网中继。采集/编码/推流引擎与手机投屏共用，首次使用时按功能提示从内置组件仓库下载（约 1.4 MB，一次下载后离线可用）。
 - **手机投屏（仅桌面 App）**：Android 手机 USB / 无线投屏（支持 Android 11+ 无线配对）；鸿蒙走原生投屏组件，支持无线调试 IP 直连；iPhone / iPad 无线投送（AirPlay 接收，可自定义接收名并开启四位 PIN）。注意：AirPlay 接收组件仅提供 Apple Silicon 版本，Intel Mac 不含该功能；鸿蒙投屏组件当前也仅提供 macOS 版（Windows 适配就绪、HDC 工具组件待供料，暂不可用）。投屏组件按需下载：主包保持轻量（macOS DMG 约 3 MB），首次点击鸿蒙/iPhone 无线投屏等功能时弹确认框列出所需组件，一键下载（内置组件仓库 Gitee 源，可在设置覆盖；联网一次后离线可用）；adb/hdc 调试工具严格使用应用下载的组件，不依赖本机环境；Android 投屏不受影响。
 - **桌面悬浮码**：屏幕边缘常驻二维码圆点，扫码即开；支持多显示器、贴边吸附和服务状态提示。
 - **语音输入（仅桌面 App）**：输入框麦克风点击开始/再点结束，边说边出字（讯飞实时语音转写·大模型版，中英混说），**开箱即用、零配置**——语音经本机服务转发到官方云端代理完成识别，上游密钥只存云端、不进前端与本机；云端侧按来源 IP 限流防滥用。
@@ -46,10 +46,10 @@
 
 | 平台 | 文件 | 下载量 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `CC-Flash_v1.3.3.7_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.7/CC-Flash_v1.3.3.7_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
-| **macOS (Intel)** | `CC-Flash_v1.3.3.7_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.7/CC-Flash_v1.3.3.7_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
-| **Windows** | `CC-Flash_v1.3.3.7_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.7/CC-Flash_v1.3.3.7_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
-| **Android** | `CC-Flash-v1.3.3.7-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.7/CC-Flash-v1.3.3.7-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
+| **macOS (Apple Silicon)** | `CC-Flash_v1.3.3.8_aarch64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.8/CC-Flash_v1.3.3.8_aarch64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | M1 / M2 / M3 / M4 芯片 |
+| **macOS (Intel)** | `CC-Flash_v1.3.3.8_x64.dmg` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.8/CC-Flash_v1.3.3.8_x64.dmg?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Intel 芯片机型 |
+| **Windows** | `CC-Flash_v1.3.3.8_x64-setup.exe` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.8/CC-Flash_v1.3.3.8_x64-setup.exe?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | Windows 10 / 11 64 位 |
+| **Android** | `CC-Flash-v1.3.3.8-android-arm64-v8a.apk` | ![](https://img.shields.io/github/downloads/bdpqlhk/CC-Flash/v1.3.3.8/CC-Flash-v1.3.3.8-android-arm64-v8a.apk?style=flat-square&label=%E4%B8%8B%E8%BD%BD) | ARM64 设备（Android 7.0+） |
 
 前往 [Releases 页面](https://github.com/bdpqlhk/CC-Flash/releases/latest) 下载最新版本；iOS / iPadOS 用 Safari 打开电脑地址即可，无需安装包；Linux 参考[构建文档](docs/BUILDING.md)从源码构建。
 

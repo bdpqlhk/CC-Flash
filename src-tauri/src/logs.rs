@@ -338,7 +338,12 @@ mod file_log {
             return;
         }
         let state = FILE_STATE.get_or_init(|| Mutex::new(None));
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        // try_lock: 拿不到锁说明上一条正在写且可能挂起(网络盘场景) —— 丢弃本条
+        // 不排队, 避免"一条挂起拖死所有记日志的线程"(2027-01-01 深检 P2)
+        let mut guard = match state.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
         if guard.is_none() {
             let Some(dir) = log_dir() else {
                 return; // data_dir 未就绪: 不禁用, 下条日志再试
