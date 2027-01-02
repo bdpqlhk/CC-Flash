@@ -108,7 +108,7 @@ impl H264Pipeline {
 
     pub(crate) fn encode_rgba(
         &mut self,
-        raw: Vec<u8>,
+        raw: &[u8],
         width: u32,
         height: u32,
         timestamp_ms: u64,
@@ -123,7 +123,8 @@ impl H264Pipeline {
             self.options.max_width,
             self.options.max_height,
         );
-        let image = RgbaImage::from_raw(width, height, raw)
+        // from_raw 消耗 Vec: 借用入参需此拷贝(Windows 软编路径; VT 主路径已零拷贝)
+        let image = RgbaImage::from_raw(width, height, raw.to_vec())
             .ok_or_else(|| "无法创建 RGBA 帧".to_string())?;
         let image = if target_width != width || target_height != height {
             resize(&image, target_width, target_height, FilterType::Triangle)
